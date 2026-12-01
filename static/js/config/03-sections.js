@@ -2046,6 +2046,50 @@ function createSystemUpdateSection() {
         return wrap;
     }
 
+    // The simulation runs in the background on the server, as the full upgrade
+    // itself does: the POST only starts it and the payload arrives as an
+    // upgrade_preview_done socket event. A single long request used to hit
+    // whatever timeout sat between browser and Pi on a cold package cache,
+    // which answered with an HTML page instead of the preview.
+    //
+    // Resolves with the payload, or {success: false, message} on any failure.
+    // The server gives apt 180 s; the wait here is longer so a slow apt run
+    // still reports its own error rather than a client-side timeout.
+    function _requestUpgradePreview() {
+        const socket = window.configSocket;
+        if (!socket) {
+            return Promise.resolve({ success: false, message: 'no socket connection' });
+        }
+        return new Promise(resolve => {
+            let timer = null;
+            const finish = (result) => {
+                socket.off('upgrade_preview_done', onDone);
+                clearTimeout(timer);
+                resolve(result);
+            };
+            const onDone = (data) => finish(data || { success: false, message: 'empty response' });
+            socket.on('upgrade_preview_done', onDone);
+            timer = setTimeout(() => finish({
+                success: false,
+                message: (window.translations?.upgrade_preview_timeout
+                          || 'no result after 4 minutes')
+            }), 240000);
+
+            fetch('/api/system/upgrade-preview', { method: 'POST' })
+                .then(async r => {
+                    // A proxy or gateway can answer with an HTML page; report
+                    // its status rather than a JSON parse error.
+                    if (!(r.headers.get('content-type') || '').includes('application/json')) {
+                        finish({ success: false, message: `HTTP ${r.status} ${r.statusText}`.trim() });
+                        return;
+                    }
+                    const data = await r.json();
+                    if (!data.success) finish(data);
+                })
+                .catch(err => finish({ success: false, message: String(err) }));
+        });
+    }
+
     _registerUpdateLockable(fullBtn);
     fullBtn.addEventListener('click', async () => {
         const t = window.translations || {};
@@ -2055,13 +2099,7 @@ function createSystemUpdateSection() {
         fullBtn.disabled = true;
         const original = fullBtn.textContent;
         fullBtn.textContent = t.checking || 'Checking…';
-        let preview = null;
-        try {
-            const r = await fetch('/api/system/upgrade-preview');
-            preview = await r.json();
-        } catch (err) {
-            preview = { success: false, message: String(err) };
-        }
+        const preview = await _requestUpgradePreview();
         fullBtn.disabled = false;
         fullBtn.textContent = original;
 
