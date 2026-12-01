@@ -349,13 +349,6 @@ def register(self):
     # "keep the connection stable" — but this backfired because Android
     # then expected real internet and disconnected when it failed.
 
-    @self.app.route('/generate_204')
-    @self.app.route('/hotspot-detect.html')
-    @self.app.route('/ncsi.txt')
-    @self.app.route('/connecttest.txt')
-    @self.app.route('/library/test/success.html')  # iOS
-    @self.app.route('/success.txt')                # macOS Sonoma
-    @self.app.route('/canonical.html')             # Windows 11
     def _absolute_setup_url():
         """Build an absolute http://<hotspot-ip>:<port>/setup URL.
 
@@ -374,6 +367,13 @@ def register(self):
         port = self._get_web_port()
         return f'http://{hotspot_ip}:{port}/setup'
 
+    @self.app.route('/generate_204')
+    @self.app.route('/hotspot-detect.html')
+    @self.app.route('/ncsi.txt')
+    @self.app.route('/connecttest.txt')
+    @self.app.route('/library/test/success.html')  # iOS
+    @self.app.route('/success.txt')                # macOS Sonoma
+    @self.app.route('/canonical.html')             # Windows 11
     def captive_portal_redirect():
         # No-store: prevents a client that cached this response on a
         # previous captive network from skipping the probe on ours.
