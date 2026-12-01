@@ -1719,9 +1719,7 @@ def register(self):
         entries = parse_apt_requirements(os.path.join(PROJECT_ROOT, 'apt-requirements.txt'))
         return set(package_names(entries)) | set(PYTHON_PINS)
 
-    @self.app.route('/api/system/upgrade-preview', methods=['GET'])
-    @require_auth(self.auth_manager)
-    def get_upgrade_preview():
+    def _upgrade_preview_payload():
         """What a full upgrade would change, for the confirmation dialog.
 
         The removal list is the reason this exists. `apt upgrade` cannot remove
@@ -1736,14 +1734,14 @@ def register(self):
         """
         upgrade, install, remove, error = _simulate_dist_upgrade_detailed()
         if error:
-            return jsonify({'success': False, 'message': error}), 500
+            return {'success': False, 'message': error}
         protected = _protected_packages()
         blocked = sorted({p['name'] for p in remove} & protected)
 
         def _by_name(packages):
             return sorted(packages, key=lambda p: p['name'])
 
-        return jsonify({
+        return {
             'success': True,
             'upgrade': _by_name(upgrade),
             'install': _by_name(install),
@@ -1753,7 +1751,41 @@ def register(self):
             'blocked': blocked,
             'pinned': pinned_versions(parse_apt_requirements(
                 os.path.join(PROJECT_ROOT, 'apt-requirements.txt'))),
-        })
+        }
+
+    @self.app.route('/api/system/upgrade-preview', methods=['POST'])
+    @require_auth(self.auth_manager)
+    def start_upgrade_preview():
+        """Start the preview in the background; the result arrives over the socket.
+
+        `apt-get -s dist-upgrade` reads every package list, and on a Pi Zero
+        with a cold page cache that outlasts what a browser, proxy or tunnel
+        will wait for one HTTP response - the reply came back as someone
+        else's HTML timeout page. Run it the way the full upgrade runs: return
+        at once and emit `upgrade_preview_done` with the payload when apt is
+        done. A second click while one is running joins it rather than
+        starting another simulation.
+        """
+        if getattr(self, '_apt_running', False) or getattr(self, '_update_running', False):
+            return jsonify({'success': False, 'message': 'An update is already in progress'}), 409
+        if getattr(self, '_preview_running', False):
+            return jsonify({'success': True, 'message': 'Preview already running'})
+
+        def _run():
+            self._preview_running = True
+            try:
+                payload = _upgrade_preview_payload()
+            except Exception as exc:
+                from mempaper_app import _safe_error
+                payload = {'success': False,
+                           'message': _safe_error(exc, 'Could not simulate the full upgrade')}
+            finally:
+                self._preview_running = False
+            if self.socketio:
+                self.socketio.emit('upgrade_preview_done', payload, room='authenticated')
+
+        threading.Thread(target=_run, daemon=True).start()
+        return jsonify({'success': True, 'message': 'Preview started'})
 
     @self.app.route('/api/system/full-upgrade', methods=['POST'])
     @require_auth(self.auth_manager)
