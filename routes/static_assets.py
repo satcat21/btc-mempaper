@@ -29,11 +29,19 @@ def register(self):
             print(f"❌ Error adding CORS headers: {type(e).__name__}: {str(e)}")
             traceback.print_exc()
 
-        # Cache static assets (icons, CSS, JS, fonts) for 24 hours
+        # Code (JS, CSS) is revalidated on every load; icons and fonts are
+        # cached for 24 hours. The URLs carry no version, so a day-long cache
+        # kept running the previous release's scripts against the updated
+        # server after an update - the full-upgrade preview then sent its old
+        # GET to a POST-only route and showed Flask's 405 page as a JSON
+        # error. send_file answers with ETag and Last-Modified, so an
+        # unchanged file costs a 304, not a download.
         try:
             path = request.path
             if path.startswith('/static/') and not path.startswith('/static/memes/'):
-                if path.endswith(('.svg', '.css', '.js', '.png', '.woff', '.woff2', '.ttf')):
+                if path.endswith(('.css', '.js')):
+                    response.headers.setdefault('Cache-Control', 'no-cache')
+                elif path.endswith(('.svg', '.png', '.woff', '.woff2', '.ttf')):
                     response.headers.setdefault('Cache-Control', 'public, max-age=86400, must-revalidate')
         except Exception:
             pass
