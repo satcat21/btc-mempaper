@@ -100,9 +100,14 @@ try:
     print(c.get('tor_socks_host', '127.0.0.1') or '127.0.0.1')
     print(c.get('tor_socks_port', 9050) or 9050)
     print(c.get('number_format', 'eu') or 'eu')
-    # Set when three consecutive refresh failures switched the panel off. It is
-    # what separates a display the operator disabled from one that broke.
-    print(str(c.get('eink_auto_disabled', False)).lower())
+    # The app's own error state, kept beside the config rather than in it: set
+    # after three consecutive refresh failures, while the operator's switch
+    # stays on and the panel is retried once per block.
+    try:
+        with open('${PROJECT_DIR}/cache/display_state.json') as f:
+            print(str(json.load(f).get('state') == 'error').lower())
+    except Exception:
+        print('false')
 except Exception:
     print('mempool.space'); print('443'); print('false'); print('none'); print('true')
     print('false'); print('127.0.0.1'); print('9050'); print('eu')
@@ -118,7 +123,7 @@ PYEOF
     TOR_SOCKS_HOST=$(printf '%s' "$_raw" | sed -n '7p')
     TOR_SOCKS_PORT=$(printf '%s' "$_raw" | sed -n '8p')
     NUMBER_FORMAT=$(printf '%s' "$_raw"  | sed -n '9p')
-    DISP_AUTO_OFF=$(printf '%s' "$_raw" | sed -n '10p')
+    DISP_ERROR=$(printf '%s' "$_raw"    | sed -n '10p')
     [ "$NUMBER_FORMAT" = "us" ] || NUMBER_FORMAT="eu"
     : "${TOR_SOCKS_HOST:=127.0.0.1}" "${TOR_SOCKS_PORT:=9050}"
 fi
@@ -423,14 +428,15 @@ unset -f _shorten_host
 
 # Display state, as a dot rather than a word in brackets: the two rows above
 # already carry their state that way, and "(enabled)" beside a device name says
-# nothing the colour cannot. Three states, because "off" has two very different
-# meanings - green is on, red is a panel the app switched off after three failed
-# refreshes, grey is one the operator turned off.
+# nothing the colour cannot. The display has three states:
+# green is enabled, red is the error state (switched on, but three
+# refreshes in a row failed and it is being retried per block), grey is a
+# display the operator turned off.
 _DL="${DEVICE_NAME}"
-if [ "$DISP_ON" = "true" ] || [ "$DISP_ON" = "True" ]; then
-    _DD="${_G}"
-elif [ "$DISP_AUTO_OFF" = "true" ]; then
+if { [ "$DISP_ON" = "true" ] || [ "$DISP_ON" = "True" ]; } && [ "$DISP_ERROR" = "true" ]; then
     _DD="${_RE}"
+elif [ "$DISP_ON" = "true" ] || [ "$DISP_ON" = "True" ]; then
+    _DD="${_G}"
 else
     _DD="${_GY}"
     [ "${DEVICE_NAME}" = "none" ] && _DL="not configured"

@@ -1906,8 +1906,14 @@ function _displayErrorText(message) {
 }
 
 function _setDisplayHint(hint, state, message) {
-    // state: 'ok' | 'error'
-    if (state === 'error') {
+    // state: 'ok' | 'error' (one failed refresh) | 'error_state' (the display
+    // has entered the error state and is retried on every new block)
+    if (state === 'error_state') {
+        hint.style.color = 'var(--danger,#ef4444)';
+        const template = window.translations?.display_error_state
+            || 'E-ink display in error state, retried on every new block. Last error: {message}';
+        hint.textContent = template.replace('{message}', message || 'unknown error');
+    } else if (state === 'error') {
         hint.style.color = 'var(--danger,#ef4444)';
         hint.textContent = _displayErrorText(message);
     } else {
@@ -1931,7 +1937,9 @@ async function _enhanceDisplaySelect() {
     }
 
     const statusData = await fetch('/api/display/status').then(r => r.ok ? r.json() : null).catch(() => null);
-    _setDisplayHint(hint, statusData?.error ? 'error' : 'ok', statusData?.error);
+    const hintState = statusData?.display_state === 'error' ? 'error_state'
+        : (statusData?.error && statusData?.display_state !== 'disabled') ? 'error' : 'ok';
+    _setDisplayHint(hint, hintState, statusData?.error);
 }
 
 // ── System Package Update ────────────────────────────────────

@@ -267,22 +267,27 @@ refused by a hidden service listening on 80.
 | **Display Height** | `display_height` | Number | Resolution Height (pixels) -- Auto-set by device selection | Automatically determined from the selected device. Held landscape-native; the canvas is always rendered portrait |
 > **Changing the display model is not possible from this page.** The selector shows the configured model read-only; it can download missing drivers for that model, but not switch to another. Run `sudo -u mempaper .venv/bin/python tools/configure_display.py` on the Pi — it updates the model, downloads the matching drivers and sets the resolution. Re-running `install.sh` also works; it calls the same script.
 
-### Automatic disable and recovery
+### Display states and recovery
 
-Three consecutive refresh failures — a wrong driver, an SPI error, a dead panel —
-switch `e-ink-display-connected` off and persist it, so the device stops retrying
-a display that cannot work.
+The e-ink display is in one of three states:
 
-**The next service restart or reboot turns it back on and tries again.** Without
-that, a transient fault leaves the panel dark permanently and the only cure is
-the dashboard, which is no help on a device handed to someone who never logs in.
-A retry costs at most three failed refreshes before the threshold trips again, so
-a genuinely dead panel does not spin.
+| State | How it gets there | What the display does |
+| :--- | :--- | :--- |
+| **Enabled** | `e-ink-display-connected` switched on | Refreshes on every new block and on every change that affects the image |
+| **Error** | Three refreshes in a row failed while enabled: a wrong driver, an SPI error, a wedged or dead panel | One refresh attempt per new block, about every 10 minutes, with a fresh driver process and a full clear pass. The first one that succeeds returns it to **Enabled** |
+| **Disabled** | `e-ink-display-connected` switched off in Settings, from Enabled or from Error | Nothing at all: no refreshes, no retries, the driver process is stopped. The panel keeps the last image it was given |
 
-Only an automatic disable is retried. Switching the display off yourself in
-Settings clears `eink_auto_disabled`, and a reboot then leaves it off — your
-choice is never overridden. The marker is also cleared the moment a refresh
-succeeds.
+**Error recovers by itself.** Only the operator's switch is a setting. The
+error state is the app's own finding and is kept in `cache/display_state.json`,
+not in the config, so neither a config save nor the dashboard can turn it into
+a disabled display. It survives a restart, and a restart or reboot in the error
+state tries the panel once straight after booting, then per block as before.
+A dead panel therefore costs one failed refresh per block and never blocks the
+web dashboard, which keeps showing the current image throughout.
+
+Saving other settings leaves the error state as it is. Switching the display
+off and on again clears it, and starts the display afresh as Enabled.
+The SSH login banner shows the state as a green, red or grey dot.
 
 ---
 
@@ -634,8 +639,7 @@ made while the service is running can be overwritten without warning.
 | `xpub_bootstrap_increment` | Number | `10` | `1`–`50` addresses | Addresses per step during bootstrap search |
 | `font_regular` | String | `static/fonts/Roboto-Regular.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to regular font file |
 | `font_bold` | String | `static/fonts/Roboto-Bold.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to bold font file |
-| `eink_auto_disabled` | Boolean | `false` | `true`, `false` — written by the app, not normally set by hand | Set when three consecutive refresh failures switch the display off, so startup knows the shutdown was automatic rather than the operator's choice. See [Display hardware](#display-hardware) |
-| `eink_auto_reboot` | Boolean | `true` | `true`, `false` | Last rung of the e-ink recovery ladder. A refresh that runs beyond 300 s has not reached the panel, and neither a service restart nor a fresh driver process clears that state — only a reboot does. Rate-limited to once every 6 hours and never triggered by a merely slow refresh, so a device with a healthy panel never reaches it. Set to `false` to be told in the log instead. See [Automatic disable and recovery](#automatic-disable-and-recovery) |
+| `eink_auto_reboot` | Boolean | `true` | `true`, `false` | Last rung of the e-ink recovery ladder. A refresh that runs beyond 300 s has not reached the panel, and neither a service restart nor a fresh driver process clears that state — only a reboot does. Rate-limited to once every 6 hours and never triggered by a merely slow refresh, so a device with a healthy panel never reaches it. Set to `false` to be told in the log instead. See [Display states and recovery](#display-states-and-recovery) |
 | `meme_sync_schedule_randomised` | Boolean | *(set by `install.sh`)* | `true`, `false` | Marks that the installer has already picked a random day and hour for this device, so a later install run leaves your schedule alone. See [Meme sync](#meme-sync) |
 
 A value outside its accepted range is **discarded, not clamped**: the range-checked

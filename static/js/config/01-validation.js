@@ -807,7 +807,8 @@ function closeMemeModal() {
                 }
                 if (data.status !== 'error') return;
                 const t = window.translations || {};
-                if (hint) _setDisplayHint(hint, 'error', data.message);
+                if (hint) _setDisplayHint(hint,
+                    data.display_state === 'error' ? 'error_state' : 'error', data.message);
                 _buildLiveToast(
                     [_toastIcon('error'), ' ' + (t.toast_error || 'Error')],
                     [_displayErrorText(data.message)],

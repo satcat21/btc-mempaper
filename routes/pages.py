@@ -123,8 +123,8 @@ def register(self):
         if self._is_setup_mode_enabled() and not self.auth_manager.is_authenticated():
             return redirect(url_for('setup_wifi_page'))
 
-        display_status = "enabled" if self.e_ink_enabled else "disabled"
-        display_icon = "🖥️" if self.e_ink_enabled else "🚫"
+        display_status = self._display_state()
+        display_icon = {"enabled": "🖥️", "error": "⚠️"}.get(display_status, "🚫")
 
         # Get current language
         lang = self.config.get("language", "en")

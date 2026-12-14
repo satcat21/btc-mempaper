@@ -387,9 +387,6 @@ class ConfigManager:
             "display_width": 800,
             "display_height": 480,
             "e-ink-display-connected": True,
-            # Set only when repeated failures switch the display off; startup
-            # retries such a device so it can recover without dashboard access.
-            "eink_auto_disabled": False,
             "omni_device_name": "epd7in3f",
             "public_dashboard": False,
             # --- Info blocks ---

@@ -33,7 +33,6 @@ def validate_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
     bool_settings = [
         "prioritize_large_scaled_meme",
         "e-ink-display-connected",
-        "eink_auto_disabled",
         "show_btc_price_block",
         "show_countdown_block",
         "show_halving_block",
@@ -66,13 +65,10 @@ def validate_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         if setting in config:
             validated[setting] = bool(config[setting])
 
-    # Reaching validation means a human saved the config, so whatever they chose
-    # for the display is deliberate. Drop the auto-disable marker: startup only
-    # retries a display *we* switched off, and must never override the operator.
-    # The auto-disable path itself writes through save_config(), which does not
-    # validate, so its own marker survives.
-    if "e-ink-display-connected" in config:
-        validated["eink_auto_disabled"] = False
+    # eink_auto_disabled was dropped: the display's error state is the app's
+    # own runtime finding and lives in cache/display_state.json, out of reach
+    # of config validation (see services/display_worker.py). Validation starts
+    # from the defaults, so the old key falls out of a config on its next save.
 
     # Special handling for wallet_balance_addresses_with_comments (list of objects)
     if "wallet_balance_addresses_with_comments" in config:

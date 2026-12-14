@@ -487,12 +487,14 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         print("⚙️ Block monitor initialized (sync and monitoring will start in background)")
         
         # Check e-Paper display configuration
-        self._retry_auto_disabled_display()
-        self.e_ink_enabled = self.config.get("e-ink-display-connected", True)
-        if self.e_ink_enabled:
-            print("⚙️ e-Paper display enabled")
-        else:
+        # Sets self.e_ink_enabled from the operator's switch and any error
+        # state the previous run left behind.
+        self._display_switch = self.config.get("e-ink-display-connected", True)
+        self._load_display_state()
+        if self._display_state() == 'disabled':
             print("⚙️ e-Paper display disabled - running in display-less mode")
+        elif self._display_state() == 'enabled':
+            print("⚙️ e-Paper display enabled")
         
         # Image caching variables
         self.current_image_path = "cache/current.png"  # High-quality web image
@@ -1752,9 +1754,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 self.current_block_hash,
                 use_new_meme=True
             )
-        elif (self._pending_boot_refresh and self.e_ink_enabled
+        elif (self._pending_boot_refresh
               and not self._onboarding_connected_active
-              and os.path.exists(self.current_eink_image_path)):
+              and os.path.exists(self.current_eink_image_path)
+              # A start in the error state spends its first retry here, so a
+              # reboot brings a recovered panel back straight away.
+              and (self.e_ink_enabled or self._retry_display_in_error())):
             # Cached image is already current for this block, but we still
             # owe the user a refresh push to confirm the device came back
             # up after a reboot or a fresh install.
@@ -1955,17 +1960,33 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         lang = self.config.get("language", "en")
         self.translations = translations.get(lang, translations["en"])
 
-        # Update e-ink display status
-        was_enabled = self.e_ink_enabled
-        self.e_ink_enabled = self.config.get("e-ink-display-connected", True)
-
-        # Switched back on: start from a clean slate. The error that got it
-        # auto-disabled belongs to the attempt before, and left in place the
-        # settings page reported it as current straight after Save, while the
-        # next refresh went on to work.
-        if self.e_ink_enabled and not was_enabled:
+        # Update e-ink display state. Only a change of the operator's switch
+        # touches the error state: saving other settings leaves it, and its
+        # once-per-block retry, as they are.
+        was_switched_on = getattr(self, '_display_switch', True)
+        self._display_switch = self.config.get("e-ink-display-connected", True)
+        if self._display_switch != was_switched_on:
+            # Either way the slate is clean. Switched on, the display starts
+            # out enabled, with three failures before it would enter the error
+            # state. Switched off - from enabled or from error - it is off
+            # completely: no refreshes, no retries, and the panel keeps the
+            # last image it was given.
             self._last_display_error = None
             self._consecutive_display_failures = 0
+            self._set_display_fault(None)
+            if not self._display_switch:
+                print("🖥️ e-Paper display switched off — releasing the panel")
+
+                def _release_panel():
+                    # Wait for an in-flight push rather than cutting it off,
+                    # then let the worker's exit handler free the GPIO lines.
+                    with self._display_worker_lock:
+                        self._kill_display_worker(self._display_worker)
+
+                threading.Thread(target=_release_panel, daemon=True).start()
+        else:
+            self.e_ink_enabled = bool(self._display_switch
+                                      and not getattr(self, '_display_fault', None))
 
         # Restart the persistent display worker if the display type changed - the
         # worker reads config once at its startup (see lib/display_worker.py) and
@@ -3229,9 +3250,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # generation after the 60s timer will push the correct image.
         if self._onboarding_connected_active:
             print('⏭️ Skipping e-ink update — onboarding connected screen is active')
-        elif self.e_ink_enabled and not skip_epaper:
+        elif not skip_epaper and (self.e_ink_enabled
+                                  or self._retry_display_in_error()):
             current_eink_height = getattr(self, 'last_eink_block_height', 0) or 0
-            if int(block_height or 0) != int(current_eink_height) or force_eink:
+            if (int(block_height or 0) != int(current_eink_height) or force_eink
+                    or getattr(self, '_display_fault', None)):
                 threading.Thread(
                     target=self._display_on_epaper_async,
                     args=(self._eink_worker_path(), block_height, block_hash),

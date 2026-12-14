@@ -130,16 +130,9 @@ class DisplayWorkerMixin:
                     # The panel is behaving, so the recovery history stops
                     # counting against the next genuine fault.
                     self._clear_reboot_state()
-                    # The display works again, so drop the retry marker; otherwise
-                    # a later user disable would look like an auto-disable and be
-                    # undone by the next reboot.
-                    if self.config.get('eink_auto_disabled'):
-                        try:
-                            self.config_manager.set('eink_auto_disabled', False)
-                            self.config_manager.save_config()
-                            self.config['eink_auto_disabled'] = False
-                        except Exception as _e:
-                            print(f"⚠️ Could not clear the display retry marker: {_e}")
+                    if getattr(self, '_display_fault', None):
+                        print("✅ e-Paper display recovered — leaving the error state")
+                        self._set_display_fault(None)
 
                     # Update block tracking if this result is still current
                     if block_height and block_hash:
@@ -320,11 +313,20 @@ class DisplayWorkerMixin:
         except Exception:
             pass
 
-    # Consecutive display failures (timeout, worker died, etc.) before auto-disabling.
-    # A single failure is often a one-off hiccup (transient hardware busy-line stall,
-    # a killed subprocess) rather than a real misconfiguration — give it a few natural
-    # retries (one per new block) before giving up and requiring manual reconfiguration.
+    # Consecutive display failures (timeout, worker died, etc.) before the display
+    # enters the error state. A single failure is often a one-off hiccup (transient
+    # hardware busy-line stall, a killed subprocess) rather than a real fault.
     DISPLAY_FAILURE_DISABLE_THRESHOLD = 3
+
+    # The display has three states. Enabled and disabled are the operator's
+    # switch, e-ink-display-connected in the config. Error is the app's own
+    # finding that the panel is failing, and lives here instead: config saves
+    # validate and normalise what they write, and the auto-disable marker that
+    # used to share the config was wiped by its own save, leaving a broken panel
+    # indistinguishable from a switched-off one - dark until someone noticed.
+    # Kept on disk so that the error survives a restart and the SSH banner can
+    # show it; a restart in error retries on the first block like any other.
+    DISPLAY_FAULT_PATH = os.path.join('cache', 'display_state.json')
 
     # A refresh beyond this has not behaved: a 13.3" panel takes around 35s and
     # a 7.3" less, so this is twice the slowest healthy run. Reaching it costs a
@@ -448,34 +450,91 @@ class DisplayWorkerMixin:
         except Exception as e:
             print(f"⚠️ Could not reboot: {e}")
 
-    def _retry_auto_disabled_display(self):
-        """Give an auto-disabled display one more chance on this start.
+    # ── Display state: enabled / disabled / error ──────────────────
 
-        The auto-disable is persisted, so without this a transient fault — a
-        wrong driver path, an SPI glitch, a cable reseated since — leaves the
-        panel dark permanently, and the only cure is the dashboard. A device
-        handed to someone who never logs in would stay broken forever.
+    def _display_state(self):
+        """'disabled' (operator's switch off), 'error' or 'enabled'."""
+        if not self.config.get('e-ink-display-connected', True):
+            return 'disabled'
+        return 'error' if getattr(self, '_display_fault', None) else 'enabled'
 
-        Only an auto-disable is retried. A display the operator switched off
-        carries no marker and stays off, so a reboot never overrides them.
-        Retrying costs at most three failed refreshes per start before the
-        threshold trips again, so a genuinely dead panel does not spin.
+    def _set_display_fault(self, fault):
+        """Enter (a dict) or leave (None) the error state, and persist it.
+
+        self.e_ink_enabled follows: it means "push to the panel now", which is
+        the operator's switch with the error state taken out.
         """
-        if self.config.get('e-ink-display-connected', True):
-            return
-        if not self.config.get('eink_auto_disabled', False):
-            return
+        self._display_fault = fault
+        self.e_ink_enabled = bool(self.config.get('e-ink-display-connected', True)
+                                  and fault is None)
         try:
-            self.config_manager.set('e-ink-display-connected', True)
-            self.config_manager.set('eink_auto_disabled', False)
-            self.config_manager.save_config()
-            self.config['e-ink-display-connected'] = True
-            self.config['eink_auto_disabled'] = False
-            self._consecutive_display_failures = 0
-            print("🔁 e-Paper display was auto-disabled after earlier failures — "
-                  "re-enabling to retry on this start.")
-        except Exception as _e:
-            print(f"⚠️ Could not re-enable the auto-disabled display: {_e}")
+            if fault is None:
+                if os.path.exists(self.DISPLAY_FAULT_PATH):
+                    os.remove(self.DISPLAY_FAULT_PATH)
+            else:
+                from utils.atomic_io import atomic_write_json
+                os.makedirs(os.path.dirname(self.DISPLAY_FAULT_PATH) or '.', exist_ok=True)
+                atomic_write_json(self.DISPLAY_FAULT_PATH, {'state': 'error', **fault})
+        except OSError as e:
+            # Only the restart and the SSH banner lose out; the state in memory
+            # is what the running app goes by.
+            print(f"⚠️ Could not record the display state: {e}")
+
+    def _load_display_state(self):
+        """Startup: pick up an error state the previous run left behind.
+
+        A display the operator has switched off is off, whatever the last run
+        found, so its stale error is dropped rather than retried.
+        """
+        fault = None
+        try:
+            with open(self.DISPLAY_FAULT_PATH, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and data.get('state') == 'error':
+                fault = {'since': float(data.get('since') or time.time()),
+                         'attempts': int(data.get('attempts') or 0),
+                         'message': str(data.get('message') or '')}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as e:
+            print(f"⚠️ Ignoring an unreadable display state file: {e}")
+        if fault and not self.config.get('e-ink-display-connected', True):
+            fault = None
+        self._set_display_fault(fault)
+        if fault:
+            print("⚠️ e-Paper display is in the error state from the last run — "
+                  "retrying it on the first block.")
+
+    def _retry_display_in_error(self):
+        """Give a display in the error state one refresh. Called per new block.
+
+        Returns True when the caller should push this block to the panel. One
+        try per block - roughly every ten minutes - is gentle on hardware that
+        is already misbehaving, and still brings it back without a restart or
+        anyone opening the dashboard once the fault clears: a power dip, a
+        panel slow to come up after an outage, a cable reseated.
+
+        Never applies to a display the operator switched off.
+        """
+        fault = getattr(self, '_display_fault', None)
+        if not fault or not self.config.get('e-ink-display-connected', True):
+            return False
+        if not self._display_worker_lock.acquire(blocking=False):
+            return False  # a refresh is still running; the next block tries
+        try:
+            # Start from a fresh driver: the worker left over from the failures
+            # may still hold the panel in whatever state made it fail.
+            self._kill_display_worker(getattr(self, '_display_worker', None))
+        finally:
+            self._display_worker_lock.release()
+        fault['attempts'] = fault.get('attempts', 0) + 1
+        self._set_display_fault(fault)  # persist the count; stays in error
+        self._force_display_clear = True
+        # One failure is enough to settle it until the next block.
+        self._consecutive_display_failures = self.DISPLAY_FAILURE_DISABLE_THRESHOLD - 1
+        print(f"🔁 e-Paper display is in the error state — retry {fault['attempts']} "
+              f"on this block.")
+        return True
 
     def _emit_display_error(self, message):
         self._last_display_error = {'message': message, 'timestamp': time.time()}
@@ -483,34 +542,24 @@ class DisplayWorkerMixin:
 
         if self._consecutive_display_failures < self.DISPLAY_FAILURE_DISABLE_THRESHOLD:
             print(f"⚠️ Display error ({self._consecutive_display_failures}/{self.DISPLAY_FAILURE_DISABLE_THRESHOLD} "
-                  f"before auto-disable): {message}")
-        else:
-            # Auto-disable the display to stop repeated failures (wrong driver, SPI error, etc.)
-            try:
-                if self.config_manager.get('e-ink-display-connected'):
-                    self.config_manager.set('e-ink-display-connected', False)
-                    # Record that *we* switched it off, not the operator. Startup
-                    # retries an auto-disable so a device with no dashboard access
-                    # can recover on a reboot; a deliberate user disable has no
-                    # marker and is therefore left alone.
-                    self.config_manager.set('eink_auto_disabled', True)
-                    self.config_manager.save_config()
-                    # save_config() suppresses this process's own file-watcher for a couple
-                    # of seconds (to avoid the self-reload it would otherwise trigger), so the
-                    # usual external-change callback that refreshes self.e_ink_enabled never
-                    # fires here. Without this, self.e_ink_enabled stays True in memory even
-                    # though the config now says the display is disabled, and every future
-                    # block keeps retrying (and re-failing) a display that's supposedly off.
-                    self.e_ink_enabled = False
-                    self.config['e-ink-display-connected'] = False
-                    print(f"⚠️ Display auto-disabled after {self._consecutive_display_failures} consecutive "
-                          f"failures — will retry once on the next restart or reboot.")
-            except Exception as _e:
-                print(f"⚠️ Could not auto-disable display: {_e}")
+                  f"before the error state): {message}")
+        elif self.config.get('e-ink-display-connected', True):
+            # Error state: stop pushing every refresh at a panel that keeps
+            # failing (wrong driver, SPI error, a wedged controller). The
+            # operator's switch is left as it is; one retry per block follows.
+            fault = getattr(self, '_display_fault', None)
+            if fault is None:
+                fault = {'since': time.time(), 'attempts': 0}
+                print(f"⚠️ e-Paper display entered the error state after "
+                      f"{self._consecutive_display_failures} consecutive failures — "
+                      f"retrying once per new block.")
+            fault['message'] = message
+            self._set_display_fault(fault)
         if hasattr(self, 'socketio'):
             self.socketio.emit('display_update', {
                 'status': 'error',
                 'message': message,
+                'display_state': self._display_state(),
                 'display_disabled': not self.e_ink_enabled,
                 'timestamp': time.time()
             })
