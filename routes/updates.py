@@ -717,18 +717,34 @@ def register(self):
                     cwd=project_dir, capture_output=True, text=True
                 ).stdout.split()
 
+            # The date of each tagged commit, for the tags already here, read in
+            # one git call. One `git log` per tag cost a process start each,
+            # which on a Pi Zero added seconds to every load of this list.
+            # %(*authordate) is the commit behind an annotated tag and is empty
+            # for a lightweight one, where %(authordate) is the commit's own -
+            # so exactly one of the two is ever set.
+            local_tag_dates = {}
+            try:
+                out = subprocess.run(
+                    ['git', 'for-each-ref',
+                     '--format=%(refname:strip=2)%09%(*authordate:iso-strict)%(authordate:iso-strict)',
+                     'refs/tags'],
+                    cwd=project_dir, capture_output=True, text=True, timeout=30
+                )
+                for line in out.stdout.splitlines():
+                    name, _, date = line.partition('\t')
+                    local_tag_dates[name] = date.strip()
+            except (subprocess.SubprocessError, OSError):
+                pass
+
             listed = {r['tag'] for r in result}
             for tag_name in remote_tags:
                 ver = _parse_version(tag_name)
                 if tag_name in listed or (ver is not None and ver < min_version):
                     continue
                 listed.add(tag_name)
-                # The date of the tagged commit, when the tag is already here.
-                # A tag only the remote has yet shows without one.
-                date_str = subprocess.run(
-                    ['git', 'log', '-1', '--format=%aI', f'refs/tags/{tag_name}', '--'],
-                    cwd=project_dir, capture_output=True, text=True
-                ).stdout.strip()
+                # A tag only the remote has yet shows without a date.
+                date_str = local_tag_dates.get(tag_name, '')
                 result.append({
                     'tag': tag_name,
                     'name': tag_name,

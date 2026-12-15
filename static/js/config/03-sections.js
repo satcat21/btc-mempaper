@@ -760,7 +760,7 @@ function createSoftwareUpdateSection() {
     // where it read as the thing to press.
     versionRow.innerHTML = `
         <span class="update-version-label">${window.translations?.current_version || 'Current version'}:</span>
-        <span class="update-version-value" id="update-current-version">...</span>
+        <span class="update-version-value loading" id="update-current-version"></span>
         <a href="#" target="_blank" rel="noopener" class="update-github-link" id="update-repo-link" style="display:none">View on GitHub</a>
         <button type="button" class="check-updates-btn" id="check-updates-btn">${window.translations?.check_for_updates || 'Check for Updates'}</button>
     `;
@@ -794,7 +794,18 @@ function createSoftwareUpdateSection() {
     updateBtn.textContent = window.translations?.install_now || 'Install';
     updateBtn.disabled = true;
 
-    selectorRow.appendChild(select);
+    // A <select> cannot hold an animated element, so the spinner sits over its
+    // left edge, beside the "Loading releases..." text, while the wrap is
+    // marked .loading.
+    const selectWrap = document.createElement('div');
+    selectWrap.className = 'update-select-wrap';
+    const selectSpinner = document.createElement('span');
+    selectSpinner.className = 'update-loading-spinner';
+    selectSpinner.setAttribute('aria-hidden', 'true');
+    selectWrap.appendChild(selectSpinner);
+    selectWrap.appendChild(select);
+
+    selectorRow.appendChild(selectWrap);
     selectorRow.appendChild(updateBtn);
     wrapper.appendChild(selectorRow);
 
@@ -909,31 +920,60 @@ function _syncInstallButton(selectEl, btn) {
     }
 }
 
-async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
-
+// A response read as JSON, or an error that says what came back instead. A
+// proxy timeout or a restarting service answers with an HTML page, and the
+// bare SyntaxError from .json() said nothing about which.
+async function _fetchUpdateJson(url) {
+    const resp = await fetch(url, { cache: 'no-store' });
     try {
-        // Fetch current version and releases in parallel
-        const [versionResp, releasesResp] = await Promise.all([
-            fetch('/api/update/current'),
-            fetch('/api/update/releases')
-        ]);
+        return await resp.json();
+    } catch (_) {
+        throw new Error(`HTTP ${resp.status}`);
+    }
+}
 
-        const versionData = await versionResp.json();
-        const releasesData = await releasesResp.json();
+function _setUpdateLoading(el, on) {
+    el?.classList.toggle('loading', !!on);
+}
 
-        // Display current version
+async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
+    // The installed version is two local git calls; the release list asks the
+    // remote's API and runs ls-remote over the network, which on a Pi Zero
+    // takes many seconds and sometimes fails. Waiting for both together kept
+    // the version at "..." for the whole of the slow one, and a failed release
+    // list replaced a perfectly good version with "unknown". Each now shows
+    // as soon as it is known, and fails on its own.
+    const selectWrap = selectEl.closest('.update-select-wrap');
+    _setUpdateLoading(versionEl, true);
+    _setUpdateLoading(selectWrap, true);
+    if (versionEl) versionEl.textContent = '';
+
+    const versionPromise = _fetchUpdateJson('/api/update/current')
+        .catch(err => ({ success: false, message: err.message }));
+    const releasesPromise = _fetchUpdateJson('/api/update/releases');
+
+    const versionData = await versionPromise;
+    _setUpdateLoading(versionEl, false);
+    if (versionEl) {
         if (versionData.success) {
             const tag = versionData.current_tag;
             const commit = versionData.current_commit;
-            if (versionEl) {
-                versionEl.textContent = tag ? `${tag} (${commit})` : commit;
-            }
+            versionEl.textContent = tag ? `${tag} (${commit})` : commit;
+            versionEl.title = '';
+        } else {
+            console.error('Failed to load current version:', versionData.message);
+            versionEl.textContent = window.translations?.version_unknown || 'unknown';
+            versionEl.title = versionData.message || '';
         }
-        // Recorded before the dropdown is filled, so the first _syncInstallButton
-        // below already knows what is running. A checkout that is not exactly on
-        // a tag leaves this empty, which correctly means "nothing matches" and
-        // keeps every release installable.
-        selectEl.dataset.installedTag = (versionData.success && versionData.current_tag) || '';
+    }
+    // Recorded before the dropdown is filled, so the first _syncInstallButton
+    // below already knows what is running. A checkout that is not exactly on
+    // a tag leaves this empty, which correctly means "nothing matches" and
+    // keeps every release installable.
+    selectEl.dataset.installedTag = (versionData.success && versionData.current_tag) || '';
+
+    try {
+        const releasesData = await releasesPromise;
 
         // Update repo link dynamically
         if (releasesData.success && releasesData.repo_url) {
@@ -1018,16 +1058,29 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
                     8000
                 );
             }
+        } else if (releasesData.success) {
+            _setUpdateSelectMessage(selectEl, window.translations?.no_releases_found || 'No releases found');
         } else {
-            selectEl.innerHTML = '<option disabled selected>No releases found</option>';
+            _setUpdateSelectMessage(selectEl,
+                (window.translations?.releases_load_failed || 'Failed to load releases')
+                + (releasesData.message ? ': ' + releasesData.message : ''));
         }
     } catch (err) {
-        console.error('Failed to load update data:', err);
-        selectEl.innerHTML = '<option disabled selected>Failed to load releases</option>';
-        if (versionEl) {
-            versionEl.textContent = 'unknown';
-        }
+        console.error('Failed to load releases:', err);
+        _setUpdateSelectMessage(selectEl,
+            (window.translations?.releases_load_failed || 'Failed to load releases') + ': ' + err.message);
+    } finally {
+        _setUpdateLoading(selectWrap, false);
     }
+}
+
+function _setUpdateSelectMessage(selectEl, text) {
+    selectEl.innerHTML = '';
+    const opt = document.createElement('option');
+    opt.disabled = true;
+    opt.selected = true;
+    opt.textContent = text;
+    selectEl.appendChild(opt);
 }
 
 // ── A running update: button lock and minimize-to-toast ─────────────────

@@ -3103,9 +3103,52 @@ body.dark-mode .wifi-badge-saved {
     align-items: center;
 }
 
-.update-release-select {
+.update-select-wrap {
+    position: relative;
     flex: 1;
     min-width: 0;
+}
+
+.update-release-select {
+    width: 100%;
+    min-width: 0;
+}
+
+/* Spinner over the select's left edge while releases load; the select's text
+   moves right to make room for it. */
+.update-loading-spinner {
+    display: none;
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    margin-top: -7px;
+    border: 2px solid var(--border-color, #333);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: update-spin 0.8s linear infinite;
+    pointer-events: none;
+    z-index: 1;
+}
+.update-select-wrap.loading .update-loading-spinner {
+    display: block;
+}
+.update-select-wrap.loading .update-release-select {
+    padding-left: 32px;
+}
+
+/* The installed version while it is being read: a spinner in place of text. */
+.update-version-value.loading::before {
+    content: '';
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--border-color, #333);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: update-spin 0.8s linear infinite;
+    vertical-align: middle;
 }
 
 /* The rebuild dialog's secondary action, beside Close. Same box as the primary
@@ -3557,6 +3600,10 @@ body.dark-mode .modal-title-icon {
 
     .update-selector-row {
         flex-direction: column;
+    }
+
+    .update-select-wrap {
+        width: 100%;
     }
 
     .update-install-btn {
