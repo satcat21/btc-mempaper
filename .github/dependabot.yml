@@ -1,0 +1,56 @@
+# Dependabot opens a PR when a newer release or a security fix lands for a
+# pinned dependency, instead of waiting for someone to run the bump procedure
+# in docs/MAINTENANCE_GUIDE.md.
+#
+# Enable "Dependabot alerts" and "Dependabot security updates" in the
+# repository's Settings > Code security for the security half of this to work.
+#
+# Every pin must install on a Pi Zero 1 WH (ARMv6) and run under gevent's
+# monkey-patching. Dependabot checks neither, so a PR is a proposal: run
+# tools/check_wheels.py and the test steps of the maintenance guide first.
+#
+# apt-requirements.txt is not covered: Dependabot has no apt support, and
+# .github/workflows/check-apt-pins.yml watches those pins instead.
+
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    groups:
+      # Pillow and gevent are built from source on ARMv6, since piwheels'
+      # builds crash there with SIGILL, which takes 20-40 minutes each and
+      # needs a real Pi Zero to test. One PR each, never batched.
+      #
+      # Declared first and excluded below: the general group would otherwise
+      # take any minor or patch bump of them along with everything else.
+      armv6-source-builds:
+        patterns: ["pillow", "gevent"]
+      # One PR for routine minor and patch bumps instead of a dozen.
+      python-minor-patch:
+        update-types: ["minor", "patch"]
+        exclude-patterns: ["pillow", "gevent"]
+    ignore:
+      # Held at 6.x: watchdog 7 rewrote SkipRepeatsQueue.put to read
+      # self.maxsize > 0 and self.mutex. Under gevent, queue.Queue is gevent's
+      # queue, which stores an unbounded maxsize as None and has no mutex, so
+      # the config file watcher died on its first event. Raise only after
+      # testing under gevent.
+      - dependency-name: watchdog
+        update-types: ["version-update:semver-major"]
+      # Held at 6.0.0: no ARMv6 wheel is published after it, so any newer
+      # release is a source build on every Pi Zero install.
+      - dependency-name: psutil
+    labels: ["dependencies"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    labels: ["dependencies", "ci"]
