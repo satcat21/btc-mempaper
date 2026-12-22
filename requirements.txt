@@ -22,7 +22,10 @@ idna==3.22  # transitive via requests; >=3.15 for PYSEC-2026-215
 python-dotenv==1.2.4
 websocket-client==1.9.2
 werkzeug==3.1.9
-watchdog==7.1.1
+# Held: 7.x SkipRepeatsQueue.put reads self.maxsize > 0 and self.mutex, which
+# gevent's monkey-patched queue.Queue lacks (unbounded maxsize is None), so the
+# config file watcher thread dies on its first event. Test under gevent before raising.
+watchdog==6.0.0
 argon2-cffi==25.1.0
 pilmoji==2.0.5
 
