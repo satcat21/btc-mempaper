@@ -86,6 +86,10 @@ except ImportError:
 from lib.mempool_api import MempoolAPI
 
 
+class BalanceFetchError(Exception):
+    """An address balance could not be fetched: unknown, not 0 BTC."""
+
+
 class WalletBalanceAPI:
     # Class-level lock and tracking for gap limit detection (shared across all instances)
     _gap_limit_lock = threading.Lock()
@@ -456,7 +460,14 @@ class WalletBalanceAPI:
                     last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
                     
                     for i, addr in enumerate(monitoring_addresses):
-                        current_balance = self.get_address_balance(addr)
+                        try:
+                            current_balance = self.get_address_balance(addr, strict=True)
+                        except BalanceFetchError:
+                            # Unreachable is not 0 BTC: keep the cached total and
+                            # check again on the next scan.
+                            total_balance = cache_data.get('total_balance', 0.0)
+                            print(f"⚠️ [EXTENDED] Could not check monitored addresses - keeping cached balance {total_balance:.8f} BTC")
+                            return total_balance
                         current_monitored_balances[addr] = current_balance
                         cached_balance = cached_balances.get(addr, 0.0)
                         
@@ -512,27 +523,33 @@ class WalletBalanceAPI:
             # Calculate balances for all addresses
             address_balances = {}
             funded_addresses = []
+            failed_addresses = []
             total_balance = 0.0
-            
+            previous_total = cache_data.get('total_balance') if cache_data else None
+
             print(f"🚀 [BALANCE] Scanning {_count(len(addresses), 'address', 'addresses')} for XPUB balance calculation...")
-            
+
             # Use parallel processing for better performance
             import concurrent.futures
             def fetch_address_balance(address):
                 try:
-                    balance = self.get_address_balance(address)
+                    balance = self.get_address_balance(address, strict=True)
                     if balance > 0:
                         print(f"💰 [BALANCE] Found balance: {address[:10]}...{address[-10:]} = {balance:.8f} BTC")
                     return address, balance
                 except Exception as e:
-                    print(f"⚠️ [BALANCE] Error fetching balance for {address}: {e}")
-                    return address, 0.0
-            
+                    if not isinstance(e, BalanceFetchError):
+                        print(f"⚠️ [BALANCE] Error fetching balance for {address}: {e}")
+                    return address, None
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(addresses), 10)) as executor:
                 future_to_address = {executor.submit(fetch_address_balance, addr): addr for addr in addresses}
-                
+
                 for future in concurrent.futures.as_completed(future_to_address):
                     address, balance = future.result()
+                    if balance is None:
+                        failed_addresses.append(address)
+                        continue
                     address_balances[address] = balance
                     try:
                         balance_float = float(balance)
@@ -542,7 +559,17 @@ class WalletBalanceAPI:
                     if balance_float > 0:
                         funded_addresses.append(address)
                         total_balance += balance_float
-            
+
+            if failed_addresses:
+                # A partial sum would be cached as the balance for 50 days.
+                # Cache nothing and let the next scan try again.
+                print(f"⚠️ [BALANCE] {_count(len(failed_addresses), 'address', 'addresses')} could not be checked - balance cache left unchanged, retrying next scan")
+                if previous_total is not None:
+                    print(f"   Keeping previous balance {previous_total:.8f} BTC")
+                    return previous_total
+                print(f"   No previous balance - showing partial result {total_balance:.8f} BTC")
+                return total_balance
+
             # Sort addresses by derivation index to determine monitoring range
             address_list = self._addresses_in_derivation_order(xpub, addresses)
             
@@ -557,7 +584,8 @@ class WalletBalanceAPI:
                 # Collect address categories
                 for i, address in enumerate(address_list):
                     try:
-                        balance = self.get_address_balance(address)
+                        # Fetched just above; asking again only adds a request that can fail
+                        balance = address_balances.get(address, 0.0)
                         # Check if address was ever used (has transaction history)
                         addr_usage_info = self.get_address_usage_info(address)
                         tx_count = addr_usage_info.get('tx_count', 0)
@@ -984,13 +1012,15 @@ class WalletBalanceAPI:
         
         return address_set
     
-    def get_address_balance(self, address: str) -> float:
+    def get_address_balance(self, address: str, strict: bool = False) -> float:
         """
         Get confirmed BTC balance (in BTC) of a single address.
-        
+
         Args:
             address: Bitcoin address
-            
+            strict: Raise BalanceFetchError when the request fails, instead of
+                returning 0.0, for callers that would cache the result
+
         Returns:
             Balance in BTC
         """
@@ -1031,8 +1061,10 @@ class WalletBalanceAPI:
             funded = data['chain_stats']['funded_txo_sum']
             spent = data['chain_stats']['spent_txo_sum']
             return (funded - spent) / 1e8
-        except requests.exceptions.ReadTimeout:
+        except requests.exceptions.ReadTimeout as e:
             print(f"⚠️ Timeout fetching balance for {address[:10]}... - skipping")
+            if strict:
+                raise BalanceFetchError(address) from e
             return 0.0
         except Exception as e:
             if isinstance(e, requests.exceptions.HTTPError) and e.response.status_code == 504:
@@ -1043,8 +1075,10 @@ class WalletBalanceAPI:
             if isinstance(e, requests.exceptions.HTTPError):
                 print(f"   Status Code: {e.response.status_code}")
                 print(f"   Response: {e.response.text[:200]}")
+            if strict:
+                raise BalanceFetchError(address) from e
             return 0.0
-    
+
     def get_address_usage_info(self, address: str) -> Dict:
         """
         Get detailed usage information for a single address.
