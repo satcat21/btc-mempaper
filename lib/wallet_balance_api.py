@@ -94,6 +94,16 @@ class WalletBalanceAPI:
     # Class-level lock and tracking for gap limit detection (shared across all instances)
     _gap_limit_lock = threading.Lock()
     _active_gap_limit_detection = set()
+    # One balance calculation per xpub at a time, across all instances: every
+    # ImageRenderer has its own WalletBalanceAPI, so two overlapping wallet
+    # scans otherwise each ran the same full rescan.
+    _xpub_balance_locks = {}
+    _xpub_balance_locks_guard = threading.Lock()
+
+    @classmethod
+    def _xpub_balance_lock(cls, xpub: str) -> threading.Lock:
+        with cls._xpub_balance_locks_guard:
+            return cls._xpub_balance_locks.setdefault(xpub, threading.Lock())
 
     def get_batch_address_usage_info(self, addresses: List[str], batch_size: int = None) -> List[Dict]:
         """
@@ -371,6 +381,14 @@ class WalletBalanceAPI:
             return False
     
     def get_optimized_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
+        """
+        get_optimized_xpub_balance, one xpub at a time. A caller that waits on
+        another's rescan then finds the cache it wrote and returns from it.
+        """
+        with self._xpub_balance_lock(xpub):
+            return self._get_optimized_xpub_balance(xpub, startup_mode)
+
+    def _get_optimized_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
         """
         Get XPUB balance using optimized monitoring strategy:
         - Full scan cached for configurable days (default: 50 days)

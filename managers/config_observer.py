@@ -287,6 +287,11 @@ class AsyncAddressCacheManager:
             cache_key: Cache key in format "xpub...:count"
             addresses: List of addresses to cache
         """
+        existing = self.cache.get(cache_key)
+        if isinstance(existing, dict) and existing.get('addresses') == addresses:
+            # A caller that waited on another scan's result hands the same list
+            # back: rewriting it only costs a disk write and a log line.
+            return
         self.cache[cache_key] = {
             'addresses': addresses,
             'timestamp': time.time(),
