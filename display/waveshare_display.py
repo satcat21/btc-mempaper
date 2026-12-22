@@ -31,6 +31,53 @@ _DISPLAY_CONFIGS = [
     ('epd13in3k', 'epd13in3k', []),
 ]
 
+class _ButtonAsPlainInput:
+    """Stands in for gpiozero.Button while a Waveshare epdconfig is loaded.
+
+    The 7.3F epdconfig opens the panel's BUSY line as gpiozero.Button. A Button
+    enables edge detection, and with the lgpio pin factory that starts a thread
+    polling the line every 0.5 ms for as long as the display worker lives - on
+    a Pi Zero about 17% of the CPU and a full point of load average, spent while
+    the panel is idle. Button also adds a hold-watcher thread of its own.
+
+    The driver only ever reads .value in a sleep loop (ReadBusyH), so edges are
+    never used: a plain InputDevice reads the same value with neither thread.
+    The file is downloaded from Waveshare by tools/configure_display.py, so the
+    swap is made here, when it is loaded, rather than by editing it.
+    """
+
+    def __init__(self, gpiozero):
+        self._input_device = gpiozero.InputDevice
+
+    def __call__(self, pin=None, *, pull_up=True, active_state=None,
+                 pin_factory=None, **_button_only):
+        # Button's own default is pull_up=True; keep it, so a driver that
+        # leaves it out still reads the same polarity.
+        return self._input_device(pin, pull_up=pull_up, active_state=active_state,
+                                  pin_factory=pin_factory)
+
+
+def _exec_epdconfig(spec, module):
+    """Run a Waveshare epdconfig module with gpiozero.Button made a plain input.
+
+    Only for the duration of the module's own code, which is where the driver
+    creates its pins; gpiozero itself is put back as it was afterwards.
+    """
+    try:
+        import gpiozero
+    except ImportError:
+        gpiozero = None
+    if gpiozero is None:
+        spec.loader.exec_module(module)
+        return
+    original = gpiozero.Button
+    gpiozero.Button = _ButtonAsPlainInput(gpiozero)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        gpiozero.Button = original
+
+
 def _import_display_isolated(module_name, subdir, fallback_paths, _retried=False):
     """Import a display module with its own isolated epdconfig.
 
@@ -79,7 +126,7 @@ def _import_display_isolated(module_name, subdir, fallback_paths, _retried=False
             epdconfig_mod.__package__ = _pkg
             sys.modules[f"{_pkg}.epdconfig"] = epdconfig_mod
             sys.modules['epdconfig'] = epdconfig_mod
-            spec.loader.exec_module(epdconfig_mod)
+            _exec_epdconfig(spec, epdconfig_mod)
             pkg_stub.epdconfig = epdconfig_mod
 
         driver_path = os.path.join(driver_dir, f'{module_name}.py')
