@@ -63,7 +63,7 @@ XPUB_DERIVATION_INCREMENT = 20         # How many addresses to add per standard 
 
 # Optional import for async cache - graceful fallback if not available
 try:
-    from managers.config_observer import AsyncAddressCacheManager
+    from managers.config_observer import get_async_cache_manager
     ASYNC_CACHE_AVAILABLE = True
 except ImportError:
     ASYNC_CACHE_AVAILABLE = False
@@ -211,8 +211,10 @@ class WalletBalanceAPI:
                 self.use_unified_cache = False
         
         if self.use_async_cache:
-            # Use async cache manager for optimal performance (address derivation)
-            self.async_cache_manager = AsyncAddressCacheManager()
+            # Use async cache manager for optimal performance (address derivation).
+            # Shared across the process: one is built per WalletBalanceAPI otherwise,
+            # and each starts a worker thread that never ends.
+            self.async_cache_manager = get_async_cache_manager()
         
         # Always initialize fallback cache (needed for _get_cached_addresses method)
         if not self.use_async_cache:

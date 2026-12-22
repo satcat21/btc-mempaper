@@ -1858,8 +1858,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         """Clear the async address cache for removed addresses. Returns True if anything was cleared."""
         cleared = False
         try:
-            from managers.config_observer import AsyncAddressCacheManager
-            async_cache = AsyncAddressCacheManager()
+            from managers.config_observer import get_async_cache_manager
+            async_cache = get_async_cache_manager()
 
             # Clear cache entries for each removed address
             for address in removed_addresses:

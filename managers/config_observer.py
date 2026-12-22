@@ -145,9 +145,38 @@ class ConfigurationObserver:
             print(f"🛑 Stopped monitoring {self.config_file}")
 
 
+_shared_cache_manager = None
+_shared_cache_manager_lock = threading.Lock()
+
+
+def get_async_cache_manager() -> 'AsyncAddressCacheManager':
+    """The one AsyncAddressCacheManager of this process.
+
+    Every manager starts a worker thread that lives as long as the process,
+    and the callers that need one - each WalletBalanceAPI, and through it each
+    ImageRenderer - are rebuilt on every config change and every wallet scan.
+    Constructing a manager each time leaked a worker per block: after a week,
+    hundreds of them on a Pi Zero, enough to hold the CPU near 100%. They also
+    each held their own copy of the cache, so a rebuild in one was invisible
+    to the others. Sharing one fixes both.
+    """
+    global _shared_cache_manager
+    with _shared_cache_manager_lock:
+        if _shared_cache_manager is None:
+            _shared_cache_manager = AsyncAddressCacheManager()
+        return _shared_cache_manager
+
+
 class AsyncAddressCacheManager:
-    """Manages asynchronous address derivation and caching."""
-    
+    """Manages asynchronous address derivation and caching.
+
+    Use get_async_cache_manager() rather than constructing one: each instance
+    owns a worker thread.
+    """
+
+    # Put on the queue by stop_worker(); the worker exits when it takes it.
+    _STOP = {"type": "stop"}
+
     def __init__(self, cache_file: str = "cache/async_wallet_address_cache.sensitive.json"):
         """
         Initialize async cache manager.
@@ -451,22 +480,21 @@ class AsyncAddressCacheManager:
     
     def _worker_loop(self):
         """Main worker loop for processing async tasks."""
-        # Worker thread started silently
-        
-        while not self.stop_event.is_set():
+        # Blocks until there is work, with no timeout: an idle worker costs
+        # nothing. Polling once a second instead woke every worker for no
+        # reason, and under gevent on a Pi Zero each wake-up is not free.
+        # stop_worker() ends the wait by queueing _STOP.
+        while True:
+            work_item = self.work_queue.get()
             try:
-                # Wait for work with timeout
-                work_item = self.work_queue.get(timeout=1.0)
-                
+                if work_item is self._STOP:
+                    return
                 if work_item["type"] == "rebuild_cache":
                     self._rebuild_cache(work_item["config"])
-                
-                self.work_queue.task_done()
-                
-            except queue.Empty:
-                continue
             except Exception as e:
                 print(f"⚠️ Error in cache worker: {e}")
+            finally:
+                self.work_queue.task_done()
     
     def start_worker(self):
         """Start the async worker thread."""
@@ -482,6 +510,7 @@ class AsyncAddressCacheManager:
         """Stop the async worker thread."""
         if self.is_running:
             self.stop_event.set()
+            self.work_queue.put(self._STOP)
             if self.worker_thread:
                 self.worker_thread.join(timeout=5.0)
             self.is_running = False
@@ -535,7 +564,7 @@ class WalletConfigurationManager:
             config_file: Path to configuration file
         """
         self.config_file = config_file
-        self.cache_manager = AsyncAddressCacheManager()
+        self.cache_manager = get_async_cache_manager()
         self.observer = ConfigurationObserver(config_file, self.cache_manager)
         
         # Set up initial cache
