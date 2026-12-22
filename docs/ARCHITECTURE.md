@@ -414,8 +414,6 @@ btc-mempaper/
 |
 |-- display/                     Display Drivers & Config
 |   |-- waveshare_display.py     Native Waveshare driver integration
-|   |-- show_image.py            Image display handler
-|   |-- prepare_image.py         Image preparation pipeline
 |   +-- drivers/                 Bundled Waveshare EPD drivers (MIT)
 |       |-- epd13in3E.py         13.3" 6-color driver
 |       |-- epd7in3f.py          7.3" 7-color driver

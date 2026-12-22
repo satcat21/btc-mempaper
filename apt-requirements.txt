@@ -20,15 +20,8 @@ python3-pip
 # tools/upgrade_python.sh owns moving it.
 python3-dev=3.13.5-1
 
-# Autotools: numpy's source build on ARM needs them (patchelf bootstrap)
-autoconf
-automake
-libtool
-
 # Imaging
 python3-pil
-python3-numpy
-libopenblas0  # numpy runtime, not bundled in the pip wheel
 
 # Codec libraries for Pillow source builds
 libopenjp2-7

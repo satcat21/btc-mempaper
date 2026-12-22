@@ -702,7 +702,7 @@ PIP_PIWHEELS="--extra-index-url https://www.piwheels.org/simple"
 step "Step 3/9 — Installing Python dependencies"
 
 # piwheels is what makes an ARM install possible at all: PyPI publishes no
-# armv6l wheels, so dropping it turns numpy, cryptography and gevent into
+# armv6l wheels, so dropping it turns cryptography and gevent into
 # multi-hour source builds. But its archive hosts intermittently refuse a single
 # file with 403 or 404, and pip treats a failed download of the candidate it
 # chose as fatal rather than trying another - so one bad file takes the whole

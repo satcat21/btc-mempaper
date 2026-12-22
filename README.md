@@ -73,7 +73,7 @@ The memes on this display come from **[einundzwanzig-memes.space](https://einund
     </td>
     <td>
       <strong>SOFTWARE</strong><br/>
-      Python backend (Flask + Jinja2, Flask-SocketIO, Gunicorn/gevent, Pillow/numpy)<br/>
+      Python backend (Flask + Jinja2, Flask-SocketIO, Gunicorn/gevent, Pillow)<br/>
       Web frontend (Vanilla JS + Socket.IO)<br/>
     </td>
   </tr>

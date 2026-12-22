@@ -198,7 +198,6 @@ directly rather than trusting a clean start:
 ```bash
 .venv/bin/python -c "import gevent.ssl; print('gevent ok')"
 .venv/bin/python -c "from PIL import Image; import io; b=io.BytesIO(); Image.new('RGB',(1,1)).save(b,'WEBP'); print('pillow webp ok')"
-.venv/bin/python -c "import numpy; print('numpy', numpy.__version__)"
 .venv/bin/python -c "import cryptography, psutil, babel; print('imports ok')"
 
 curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' http://localhost:5000/
@@ -253,7 +252,7 @@ python tools/check_wheels.py --platform linux_armv6l --python cp313 --arm-level 
 ```
 
 ```
-numpy                  2.2.5        OK       ARMv6
+cryptography           51.0.1       OK       ARMv6
 psutil                 7.2.2        BUILDS   no wheel published for this platform; newest safe: 6.0.0
 ```
 

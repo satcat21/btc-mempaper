@@ -24,11 +24,6 @@ websocket-client==1.9.2
 werkzeug==3.1.9
 watchdog==7.1.1
 argon2-cffi==25.1.0
-schedule==1.2.2
-# Held: piwheels builds newer releases for ARMv8 under armv6l/armv7l names,
-# forcing a long source build on 32-bit Pis. Before raising, run
-# `python -m utils.wheel_platform` on an ARMv6 device.
-numpy==2.2.5
 pilmoji==2.0.5
 
 gunicorn==27.0.1
