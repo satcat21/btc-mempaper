@@ -380,21 +380,26 @@ def register(self):
 
     # ── Device Power Management API ────────────────────────────────────
 
-    def _wait_for_display_idle(action, timeout=120):
+    def _wait_for_display_idle(action, timeout=None):
         """Block until no e-ink refresh is in flight, or the wait runs out.
 
         Cutting power part-way through a refresh leaves the waveform unfinished
         and DC bias sitting on the pixels, which is the one thing an e-ink panel
-        must not be subjected to. A 13.3" panel takes over half a minute, and
-        these routes previously powered off two seconds after the click.
+        must not be subjected to. A 13.3" panel takes over a minute on a Pi
+        Zero, and these routes previously powered off two seconds after the
+        click.
 
         Bounded rather than an unconditional wait: the vendor driver's busy-pin
         polling has no timeout of its own, so a panel that has stopped answering
         would otherwise make the device impossible to turn off from the web UI.
+        The bound is the refresh budget itself - anything shorter gives up while
+        a refresh that is still within its allowance holds the panel.
         """
         lock = getattr(self, '_display_worker_lock', None)
         if lock is None:
             return
+        if timeout is None:
+            timeout = getattr(self, 'DISPLAY_REFRESH_TIMEOUT_SECS', 240)
         if lock.acquire(timeout=timeout):
             lock.release()
             print(f"✅ Display idle — safe to {action}")

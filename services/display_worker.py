@@ -47,13 +47,13 @@ class DisplayWorkerMixin:
             # Non-blocking: if a display is already running, don't queue a second
             # worker call right behind it. Two full hardware refreshes back-to-back
             # (e.g. a settings change firing moments after a block-triggered refresh)
-            # can leave the panel's BUSY line stuck, hanging the driver indefinitely —
-            # that's what caused a 120s timeout that required a service restart to
-            # clear on 2026-07-16. Just remember to refresh once more when free.
+            # can leave the panel's BUSY line stuck, hanging the driver until the
+            # refresh budget runs out. Just remember to refresh once more when free.
             if priority:
-                # Waits, where an ordinary refresh would have given up. The
-                # timeout is the same 120s the worker itself is given.
-                if not self._display_worker_lock.acquire(timeout=120):
+                # Waits, where an ordinary refresh would have given up, for as
+                # long as the worker itself is given.
+                if not self._display_worker_lock.acquire(
+                        timeout=self.DISPLAY_REFRESH_TIMEOUT_SECS):
                     print('⚠️ Priority refresh gave up waiting for the panel')
                     self._priority_display_pending = False
                     return
@@ -89,11 +89,12 @@ class DisplayWorkerMixin:
                     self._emit_display_error(str(e))
                     return
 
+                budget = self.DISPLAY_REFRESH_TIMEOUT_SECS
                 try:
-                    result = self._display_worker_results.get(timeout=120)
+                    result = self._display_worker_results.get(timeout=budget)
                 except queue.Empty:
                     device_name = self.config.get("omni_device_name", "unknown")
-                    print(f"❌ E-paper display timed out after 120s")
+                    print(f"❌ E-paper display timed out after {budget}s")
                     print(f"   The selected display driver '{device_name}' may be incorrect.")
                     print(f"   Run: python tools/configure_display.py")
                     # Kill the stuck worker rather than abandoning it — an orphaned
@@ -102,8 +103,8 @@ class DisplayWorkerMixin:
                     # use" and silently falls back to no-hardware mode from then on.
                     self._kill_display_worker(worker)
                     self._emit_display_error(
-                        f'Display timed out after 120s. The driver "{device_name}" may be incorrect. '
-                        f'Check Settings → Display.'
+                        f'Display timed out after {budget}s. The driver "{device_name}" '
+                        f'may be incorrect. Check Settings → Display.'
                     )
                     return
 
@@ -328,10 +329,23 @@ class DisplayWorkerMixin:
     # show it; a restart in error retries on the first block like any other.
     DISPLAY_FAULT_PATH = os.path.join('cache', 'display_state.json')
 
-    # A refresh beyond this has not behaved: a 13.3" panel takes around 35s and
-    # a 7.3" less, so this is twice the slowest healthy run. Reaching it costs a
+    # How long a single push to the panel may take before the app stops waiting
+    # for it. The budget has to cover the slowest supported combination: a 13.3"
+    # panel on a Pi Zero 1 W needs around 67s for a plain refresh and another
+    # ~31s when a blanking pass comes first, on one ARMv6 core that is also
+    # running the web app, Tor and the relay sockets. Too small a budget turns a
+    # healthy slow panel into a permanent error state, because every retry then
+    # fails for want of time rather than for any fault.
+    DISPLAY_REFRESH_TIMEOUT_SECS = 240
+
+    # A refresh beyond this has not behaved. SPI carries no acknowledgement, so
+    # a refresh the panel ignored still reports success - an abnormal duration
+    # is the only signal there is. It must sit clear of what a healthy push
+    # costs under load (a 13.3" panel on a Pi Zero 1 W: ~67s plain, ~100s with a
+    # blanking pass) or healthy refreshes get treated as faults, and the
+    # recovery that follows makes the next one slower still. Reaching it costs a
     # fresh worker process and a blanking pass on the next push.
-    DISPLAY_SLOW_REFRESH_SECS = 80
+    DISPLAY_SLOW_REFRESH_SECS = 150
 
     # And beyond this, nothing legitimate is happening. The run that wedged a
     # panel in the field took 857s. Separate from the threshold above because
@@ -529,7 +543,13 @@ class DisplayWorkerMixin:
             self._display_worker_lock.release()
         fault['attempts'] = fault.get('attempts', 0) + 1
         self._set_display_fault(fault)  # persist the count; stays in error
-        self._force_display_clear = True
+        # A blanking pass only on the way in. It costs roughly as much again as
+        # the refresh it precedes, so asking for one on every retry can put the
+        # pair beyond the budget on a slow panel - and then no retry can ever
+        # succeed, whatever the panel is doing. A pass that did not help the
+        # first time will not help the twentieth either.
+        if fault['attempts'] == 1:
+            self._force_display_clear = True
         # One failure is enough to settle it until the next block.
         self._consecutive_display_failures = self.DISPLAY_FAILURE_DISABLE_THRESHOLD - 1
         print(f"🔁 e-Paper display is in the error state — retry {fault['attempts']} "
