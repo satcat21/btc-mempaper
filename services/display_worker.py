@@ -73,6 +73,13 @@ class DisplayWorkerMixin:
                     self._emit_display_error(str(e))
                     return
 
+                # Starting a worker costs ~9s of interpreter and driver import
+                # on an ARMv6 Pi, and that is not panel time. Timed separately
+                # so the judgement below is made on what the panel actually did:
+                # a refresh that follows a worker restart would otherwise be
+                # inflated by exactly that startup, which is the case the
+                # recovery ladder judges most harshly.
+                panel_start = time.time()
                 try:
                     _cmd = {"image_path": image_path}
                     # Set by the recovery ladder after an abnormal refresh, and
@@ -109,6 +116,7 @@ class DisplayWorkerMixin:
                     return
 
                 display_duration = time.time() - display_start
+                panel_duration = time.time() - panel_start
 
                 if result.get("worker_died"):
                     print(f"❌ Display worker died unexpectedly")
@@ -116,14 +124,14 @@ class DisplayWorkerMixin:
                     self._emit_display_error("Worker process died")
                     return
 
-                if result.get("success") and display_duration > self.DISPLAY_SLOW_REFRESH_SECS:
+                if result.get("success") and panel_duration > self.DISPLAY_SLOW_REFRESH_SECS:
                     # The driver returned success, but took far longer than this
                     # panel ever needs. SPI carries no acknowledgement and e-ink
                     # cannot be read back, so a refresh the panel ignored still
                     # reports success in a normal-looking time - which means the
                     # abnormal one is the only moment the fault is visible at
                     # all. Spend it.
-                    self._recover_display(worker, display_duration)
+                    self._recover_display(worker, panel_duration)
                 elif result.get("success"):
                     print(f"✅ E-paper display completed in {display_duration:.2f}s")
                     self._last_display_error = None  # clear any previous error
@@ -331,9 +339,9 @@ class DisplayWorkerMixin:
 
     # How long a single push to the panel may take before the app stops waiting
     # for it. The budget has to cover the slowest supported combination: a 13.3"
-    # panel on a Pi Zero 1 W needs around 67s for a plain refresh and another
-    # ~31s when a blanking pass comes first, on one ARMv6 core that is also
-    # running the web app, Tor and the relay sockets. Too small a budget turns a
+    # panel on a Pi Zero 1 W needs around 71s of panel time for a plain refresh
+    # and another ~31s when a blanking pass comes first, on one ARMv6 core that
+    # is also running the web app, Tor and the relay sockets. Too small a budget turns a
     # healthy slow panel into a permanent error state, because every retry then
     # fails for want of time rather than for any fault.
     DISPLAY_REFRESH_TIMEOUT_SECS = 240
@@ -341,7 +349,7 @@ class DisplayWorkerMixin:
     # A refresh beyond this has not behaved. SPI carries no acknowledgement, so
     # a refresh the panel ignored still reports success - an abnormal duration
     # is the only signal there is. It must sit clear of what a healthy push
-    # costs under load (a 13.3" panel on a Pi Zero 1 W: ~67s plain, ~100s with a
+    # costs under load (a 13.3" panel on a Pi Zero 1 W: ~71s plain, ~102s with a
     # blanking pass) or healthy refreshes get treated as faults, and the
     # recovery that follows makes the next one slower still. Reaching it costs a
     # fresh worker process and a blanking pass on the next push.
