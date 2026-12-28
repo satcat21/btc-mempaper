@@ -124,16 +124,19 @@ class DisplayWorkerMixin:
                     self._emit_display_error("Worker process died")
                     return
 
-                if result.get("success") and panel_duration > self.DISPLAY_SLOW_REFRESH_SECS:
+                slow_threshold = self._slow_refresh_threshold()
+                if result.get("success") and panel_duration > slow_threshold:
                     # The driver returned success, but took far longer than this
                     # panel ever needs. SPI carries no acknowledgement and e-ink
                     # cannot be read back, so a refresh the panel ignored still
                     # reports success in a normal-looking time - which means the
                     # abnormal one is the only moment the fault is visible at
                     # all. Spend it.
-                    self._recover_display(worker, panel_duration)
+                    self._recover_display(worker, panel_duration, slow_threshold)
                 elif result.get("success"):
                     print(f"✅ E-paper display completed in {display_duration:.2f}s")
+                    # Only healthy refreshes calibrate the threshold.
+                    self._record_refresh_time(panel_duration)
                     self._last_display_error = None  # clear any previous error
                     self._consecutive_display_failures = 0
                     # The panel is behaving, so the recovery history stops
@@ -346,14 +349,39 @@ class DisplayWorkerMixin:
     # fails for want of time rather than for any fault.
     DISPLAY_REFRESH_TIMEOUT_SECS = 240
 
-    # A refresh beyond this has not behaved. SPI carries no acknowledgement, so
-    # a refresh the panel ignored still reports success - an abnormal duration
-    # is the only signal there is. It must sit clear of what a healthy push
-    # costs under load (a 13.3" panel on a Pi Zero 1 W: ~71s plain, ~102s with a
-    # blanking pass) or healthy refreshes get treated as faults, and the
-    # recovery that follows makes the next one slower still. Reaching it costs a
-    # fresh worker process and a blanking pass on the next push.
+    # What counts as an abnormal refresh, until this device has told us. SPI
+    # carries no acknowledgement, so a refresh the panel ignored still reports
+    # success - an abnormal duration is the only signal there is. Sized for the
+    # slowest supported combination (a 13.3" panel on a Pi Zero 1 W: ~71s plain,
+    # ~102s with a blanking pass), because a threshold below what a healthy push
+    # costs marks a working panel faulty, and the recovery that follows makes
+    # the next push slower still. Replaced by the measured threshold below once
+    # enough healthy refreshes have been seen.
     DISPLAY_SLOW_REFRESH_SECS = 150
+
+    # Rather than one constant for panels whose healthy refresh differs by an
+    # order of magnitude - ~71s for a 13.3" on a Pi Zero 1 W, a few seconds for
+    # a small panel on a Pi 4 - the threshold is measured from this device's own
+    # healthy refreshes. A number tuned for the slowest device is so loose on
+    # the fastest that a panel ignoring its refreshes is never noticed, which is
+    # the whole point of the check.
+    #
+    # Only refreshes judged healthy are recorded. Feeding an abnormal one back
+    # in would raise the median that judged it, and the detector would learn to
+    # accept the fault it is there to catch.
+    DISPLAY_REFRESH_FACTOR = 2.5
+    DISPLAY_REFRESH_HISTORY_LEN = 10
+    DISPLAY_REFRESH_HISTORY_MIN = 5
+
+    # Below this the threshold is jitter, not evidence: a panel that normally
+    # finishes in a few seconds would otherwise be called faulty by any ordinary
+    # scheduling hiccup on a single core.
+    DISPLAY_REFRESH_FLOOR_SECS = 30
+
+    # Kept on disk so a restart does not go back to the fallback above and spend
+    # another DISPLAY_REFRESH_HISTORY_MIN blocks - roughly an hour - before the
+    # threshold fits the hardware again.
+    DISPLAY_REFRESH_HISTORY_PATH = os.path.join('cache', 'display_refresh_times.json')
 
     # And beyond this, nothing legitimate is happening. The run that wedged a
     # panel in the field took 857s. Separate from the threshold above because
@@ -378,6 +406,75 @@ class DisplayWorkerMixin:
     # deliberately write the graceful marker that excludes them from it.
     DISPLAY_REBOOT_STATE_PATH = os.path.join('cache', '.eink-recovery-reboot')
 
+    # ── Refresh-time history: what is normal on this device ────────
+
+    def _refresh_history(self):
+        """This device's recent healthy panel durations, newest last."""
+        device = self.config.get('omni_device_name')
+        hist = getattr(self, '_refresh_times', None)
+        # The panel can be changed while the app runs, so the window held in
+        # memory is only this panel's.
+        if hist is not None and getattr(self, '_refresh_times_device', None) == device:
+            return hist
+        hist = []
+        try:
+            with open(self.DISPLAY_REFRESH_HISTORY_PATH, encoding='utf-8') as fh:
+                data = json.load(fh)
+            # Durations measured on one panel say nothing about another, and the
+            # panel is the operator's to change in Settings. A history from the
+            # device that was there before would judge the new one on the old
+            # one's pace - far too loose after a 13.3" is swapped for a 7.3".
+            if isinstance(data, dict) and data.get('device') == device:
+                hist = [float(v) for v in data.get('times') or []
+                        if isinstance(v, (int, float)) and v > 0]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as e:
+            print(f"⚠️ Ignoring an unreadable refresh history: {e}")
+        hist = hist[-self.DISPLAY_REFRESH_HISTORY_LEN:]
+        self._refresh_times = hist
+        self._refresh_times_device = device
+        return hist
+
+    def _record_refresh_time(self, seconds):
+        """Remember a healthy panel duration, keeping the window bounded."""
+        hist = self._refresh_history()
+        hist.append(float(seconds))
+        del hist[:-self.DISPLAY_REFRESH_HISTORY_LEN]
+        try:
+            from utils.atomic_io import atomic_write_json
+            os.makedirs(os.path.dirname(self.DISPLAY_REFRESH_HISTORY_PATH) or '.',
+                        exist_ok=True)
+            atomic_write_json(self.DISPLAY_REFRESH_HISTORY_PATH,
+                              {'device': self.config.get('omni_device_name'),
+                               'times': [round(v, 2) for v in hist]})
+        except OSError as e:
+            # The window in memory still serves this run; only a restart loses it.
+            print(f"⚠️ Could not record the refresh time: {e}")
+
+    def _slow_refresh_threshold(self):
+        """The duration beyond which a refresh on this device has not behaved.
+
+        A multiple of the median of recent healthy refreshes, so the check fits
+        whatever panel and Pi this device happens to be. The median, not the
+        mean: one refresh that ran long before the ladder caught it would drag a
+        mean up and loosen the very check that flagged it.
+
+        Never above the budget a refresh is given - a threshold the duration
+        cannot reach would retire the check silently, leaving the timeout as the
+        only detector and abnormal-but-finishing refreshes invisible.
+        """
+        hist = self._refresh_history()
+        if len(hist) < self.DISPLAY_REFRESH_HISTORY_MIN:
+            return self.DISPLAY_SLOW_REFRESH_SECS
+        ordered = sorted(hist)
+        mid = len(ordered) // 2
+        median = (ordered[mid] if len(ordered) % 2
+                  else (ordered[mid - 1] + ordered[mid]) / 2)
+        return max(self.DISPLAY_REFRESH_FLOOR_SECS,
+                   min(median * self.DISPLAY_REFRESH_FACTOR,
+                       self.DISPLAY_REFRESH_TIMEOUT_SECS))
+
     def _read_reboot_state(self):
         """(timestamp, count) of recovery reboots so far, or (None, 0)."""
         import json as _json
@@ -395,7 +492,7 @@ class DisplayWorkerMixin:
         except OSError:
             pass
 
-    def _recover_display(self, worker, display_duration):
+    def _recover_display(self, worker, display_duration, threshold=None):
         """Escalate after a refresh that ran far outside its normal duration.
 
         Three rungs, cheapest first, mirroring utils/tor_recovery:
@@ -410,8 +507,10 @@ class DisplayWorkerMixin:
              that a restart leaves untouched.
         """
         device_name = self.config.get("omni_device_name", "unknown")
-        print(f"⚠️ E-paper refresh took {display_duration:.0f}s — far beyond what "
-              f"'{device_name}' needs. Treating it as a failure.")
+        threshold = threshold if threshold is not None else self._slow_refresh_threshold()
+        print(f"⚠️ E-paper refresh took {display_duration:.0f}s — beyond the "
+              f"{threshold:.0f}s this device needs for '{device_name}'. "
+              f"Treating it as a failure.")
 
         self._kill_display_worker(worker)
         self._force_display_clear = True
