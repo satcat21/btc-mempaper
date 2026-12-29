@@ -376,14 +376,44 @@ function _setWalletRowScanning(row, scanning, detail) {
             note.className = 'wallet-scan-note';
             display.parentElement.appendChild(note);
         }
-        note.textContent = detail || '';
-        note.title = window.translations?.wallet_scan_running
+        // The spinner alone marks the row. What it means, and how far the scan
+        // has got, are a tooltip on both the spinner and the figure, so the
+        // figure keeps the full width of its cell at its normal size.
+        const running = window.translations?.wallet_scan_running
             || 'Still looking for addresses with a balance. The figure shown is what has been found so far.';
+        const tip = detail ? `${running} (${detail})` : running;
+        note.textContent = '';
+        note.title = tip;
+        display.title = tip;
         display.classList.add('wallet-balance-provisional');
     } else {
         if (note) note.remove();
         display.classList.remove('wallet-balance-provisional');
+        // Put back the settled-value tooltip rather than clearing it, so the
+        // order in which a caller settles the row cannot leave the scanning
+        // text behind on a figure that is no longer provisional.
+        display.title = window.translations?.wallet_balance_live || 'Live balance data';
     }
+}
+
+function _beginWalletRowScan(row) {
+    /* Start a row from zero so the figure climbs as funded addresses are
+       found, instead of sitting at the previous total - which looks settled
+       and is exactly the number the user asked to have re-checked. The old
+       value is kept so a scan that ends without reporting this row can put it
+       back, rather than leaving a funded wallet reading zero. */
+    const display = row.querySelector('.wallet-balance-display');
+    if (!display) return;
+    if (display.dataset.realValue !== undefined) {
+        display.dataset.preScanValue = display.dataset.realValue;
+    }
+    _setWalletBalanceText(display, (0).toFixed(8));
+    _setWalletRowScanning(row, true);
+}
+
+function _settleWalletRow(display) {
+    /* A real figure has arrived, so there is nothing to put back. */
+    if (display) delete display.dataset.preScanValue;
 }
 
 function _handleWalletScanProgress(data) {
@@ -393,6 +423,7 @@ function _handleWalletScanProgress(data) {
     const display = row.querySelector('.wallet-balance-display');
     if (display && typeof data.balance_btc === 'number') {
         _setWalletBalanceText(display, data.balance_btc.toFixed(8));
+        _settleWalletRow(display);
     }
     if (data.done) {
         _setWalletRowScanning(row, false);
@@ -721,15 +752,23 @@ function closeMemeModal() {
                 }
             });
 
-            // Live wallet balance updates from backend
+            // A scan has ended, however it ended
             socket.on('wallet_scan_finished', function() {
                 // Backstop for rows the per-key progress events did not settle,
                 // so a scan that ends without reporting every row still clears.
                 document.querySelectorAll('.wallet-table tbody tr').forEach(row => {
+                    const display = row.querySelector('.wallet-balance-display');
+                    if (display && display.dataset.preScanValue !== undefined) {
+                        // Nothing reported this row, so the zero it was started
+                        // at is not its balance - put back what it had.
+                        _setWalletBalanceText(display, display.dataset.preScanValue);
+                        delete display.dataset.preScanValue;
+                    }
                     _setWalletRowScanning(row, false);
                 });
             });
 
+            // Live wallet balance updates from backend
             socket.on('wallet_balance_updated', function(data) {
                 if (window._suppressWalletUpdates) return;
                 const tbody = document.querySelector('.wallet-table tbody');
@@ -754,6 +793,7 @@ function closeMemeModal() {
                     if (!display) return;
                     const bal = entry.balance_btc || entry.balance || entry.cached_balance || 0;
                     _setWalletBalanceText(display, bal.toFixed(8));
+                    _settleWalletRow(display);
                     display.style.color = 'var(--accent)';
                     display.style.opacity = '1';
                     display.title = 'Live balance data';

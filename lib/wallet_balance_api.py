@@ -207,27 +207,51 @@ class WalletBalanceAPI:
         Returns:
             List of usage info dicts for each address
         """
-        # Same pacing as a balance lookup: these hit the same endpoint and
-        # name the same addresses, so a burst of them groups a wallet just as
-        # plainly. Order is kept because the caller matches results by index.
-        results = []
+        # Who answers decides the pacing. These hit the same endpoint and name
+        # the same addresses as a balance lookup, so against an instance that
+        # is not the user's own a burst of them groups a wallet just as plainly
+        # and they go one at a time, spaced apart, each on its own circuit.
+        # The user's own instance is told everything anyway, and this is the
+        # path a gap limit scan spends nearly all of its time in, so there it
+        # runs many at once with no pacing at all.
+        # Results stay in the order asked for, because the caller matches them
+        # to addresses by index.
+        results: List[Optional[Dict]] = [None] * len(addresses)
         private = self._instance_is_private()
         isolate = not private and bool(self.mempool_proxies)
-        asked = 0
+
+        to_ask = []
         for i, address in enumerate(addresses):
             remembered = self._remembered_as_unused(address)
             if remembered is not None:
-                results.append(remembered)
-                continue
-            if asked:
-                time.sleep(0.05 if private else self._lookup_pause())
-            asked += 1
-            proxies = (build_isolated_mempool_proxies(self.config)
-                       if isolate else None)
-            info = self.get_address_usage_info(address, proxies=proxies)
-            self._remember_usage(address, info)
-            results.append(info)
-        skipped = len(addresses) - asked
+                results[i] = remembered
+            else:
+                to_ask.append(i)
+
+        if to_ask and private:
+            import concurrent.futures
+            workers = min(len(to_ask), PRIVATE_LOOKUP_WORKERS)
+
+            def _ask(index):
+                return index, self.get_address_usage_info(addresses[index])
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for index, info in pool.map(_ask, to_ask):
+                    results[index] = info
+                    # Recorded here rather than in the worker, so the shared
+                    # usage memory is only ever written from one thread.
+                    self._remember_usage(addresses[index], info)
+        else:
+            for n, index in enumerate(to_ask):
+                if n:
+                    time.sleep(self._lookup_pause())
+                proxies = (build_isolated_mempool_proxies(self.config)
+                           if isolate else None)
+                info = self.get_address_usage_info(addresses[index], proxies=proxies)
+                self._remember_usage(addresses[index], info)
+                results[index] = info
+
+        skipped = len(addresses) - len(to_ask)
         if skipped:
             print(f"   💤 {_count(skipped, 'address', 'addresses')} already known "
                   f"to have no history - not asked again")
@@ -2196,30 +2220,39 @@ class WalletBalanceAPI:
             print(f"📊 Wallet scan: {_count(len(user_xpubs), 'extended key')}, "
                   f"{_count(len(user_addresses), 'address', 'addresses')}")
             
-            # 1. Fetch all addresses from all XPUBs/ZPUBs
+            # 1. Ask about the plain addresses first. Each is a single lookup,
+            # while deriving an extended key's addresses can run for minutes
+            # against an instance that paces them - so looking them up in that
+            # order left a one-call row marked as still scanning for the whole
+            # of the derivation, with nothing to show for the wait.
+            # Each is reported as it settles, keyed by the address itself: the
+            # balance broadcast at the end carries only the funded ones and is
+            # matched to rows by the key they carry, so an address sitting at
+            # zero appears in nothing that would otherwise unmark its row.
+            address_balance_by_addr = {}
+            for address in user_addresses:
+                balance = self.get_address_balance(address)
+                address_balance_by_addr[address] = balance
+                self._report_scan_progress(address, balance, 1,
+                                           1 if balance > 0 else 0, True, total=1)
+
+            # 2. Fetch all addresses from all XPUBs/ZPUBs
             all_xpub_addresses = set()
             for xpub in user_xpubs:
                 xpub_addresses = self.get_xpub_addresses(xpub)
                 all_xpub_addresses.update(xpub_addresses)
             
-            # 2. Filter out duplicate addresses that belong to any XPUB/ZPUB  
+            # 3. Filter out duplicate addresses that belong to any XPUB/ZPUB  
             filtered_addresses = [addr for addr in user_addresses if addr not in all_xpub_addresses]
             duplicates_count = len(user_addresses) - len(filtered_addresses)
             
             if duplicates_count > 0:
                 print(f"⚙️ Filtered out {duplicates_count} duplicate addresses already covered by XPUB/ZPUB")
             
-            # 3. Fetch balances for filtered addresses with comments
+            # 4. Keep the balances of the addresses no extended key covers
             address_balances = []
             for address in filtered_addresses:
-                balance = self.get_address_balance(address)
-                # Report the plain addresses too, keyed by the address itself.
-                # The settled-balance broadcast carries only the funded ones and
-                # is matched to rows by position, so an address sitting at zero
-                # is absent from it: without an event of its own, a row marked
-                # as scanning has nothing that would ever unmark it.
-                self._report_scan_progress(address, balance, 1,
-                                           1 if balance > 0 else 0, True, total=1)
+                balance = address_balance_by_addr[address]
                 if balance > 0:  # Only include addresses with positive balance
                     # Find comment for this address
                     comment = "Address"
@@ -2234,7 +2267,7 @@ class WalletBalanceAPI:
                         "comment": comment
                     })
             
-            # 4. Fetch balances for XPUBs/ZPUBs with comments (in parallel)
+            # 5. Fetch balances for XPUBs/ZPUBs with comments (in parallel)
             import concurrent.futures
             
             def fetch_single_xpub_balance(xpub_info):

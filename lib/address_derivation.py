@@ -15,6 +15,7 @@ have to ask for both.
 import hashlib
 import hmac
 import threading
+import time
 from typing import Dict, List, Tuple, Optional
 import struct
 
@@ -26,31 +27,59 @@ _G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
       0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
 
 # Every derivation multiplies the same point G, so G is multiplied once, up
-# front, by every 4-bit digit at every 4-bit position. A scalar multiply is then
-# 64 table lookups and additions with no doublings. The additions run in
+# front, by every digit at every digit position. A scalar multiply is then one
+# table lookup and addition per digit with no doublings. The additions run in
 # Jacobian coordinates, which need no modular inverse until the very end: the
 # affine formulas spent one 256-bit exponentiation per step, ~380 per address,
 # and on a Pi Zero that was seconds of CPU for each address.
-_WINDOW = 4
+#
+# The window trades table size for digits: 6 bits means 43 rows of 63 points
+# instead of 64 rows of 15, and a third fewer additions per address. The table
+# is built once per process and a wallet scan derives hundreds of addresses
+# under it, so the larger build pays for itself well inside a single scan.
+_WINDOW = 6
 _G_TABLE: Optional[List[List[Tuple[int, int]]]] = None
 _G_TABLE_LOCK = threading.Lock()
 
 
-def _affine_add(p1, p2):
-    if p1 is None:
-        return p2
-    if p2 is None:
-        return p1
-    x1, y1 = p1
-    x2, y2 = p2
-    if x1 == x2:
-        if (y1 + y2) % _P == 0:
-            return None
-        s = 3 * x1 * x1 * pow(2 * y1, -1, _P) % _P
-    else:
-        s = (y2 - y1) * pow(x2 - x1, -1, _P) % _P
-    x3 = (s * s - x1 - x2) % _P
-    return (x3, (s * (x1 - x3) - y1) % _P)
+# Deriving addresses is arithmetic with no I/O in it, and the server runs on a
+# single cooperatively scheduled worker that only changes task when something
+# waits on I/O. A long derivation therefore holds the whole process: the
+# settings page's socket stops being answered mid-scan, times out, and drops -
+# which is why a scan could finish correctly while the page that asked for it
+# never heard, and showed the right figure only after a reload.
+# Standing aside every so often costs almost nothing and keeps the socket,
+# the web server and the display worker answering while a scan runs.
+_YIELD_EVERY = 16
+
+
+def _breathe() -> None:
+    """Let anything else that is waiting run."""
+    time.sleep(0)
+
+
+def _batch_inverse(values: List[int]) -> List[int]:
+    """
+    The modular inverse of every value, for the cost of one inversion.
+
+    Montgomery's trick: the running products let each inverse be recovered
+    with a few multiplications once the product of them all has been inverted.
+    An inversion is a 256-bit exponentiation and a multiplication is not, so
+    for a batch of any size this is worth far more than it costs.
+    """
+    if not values:
+        return []
+    prefix = []
+    acc = 1
+    for v in values:
+        prefix.append(acc)
+        acc = acc * v % _P
+    inv = pow(acc, -1, _P)
+    out = [0] * len(values)
+    for i in range(len(values) - 1, -1, -1):
+        out[i] = prefix[i] * inv % _P
+        inv = inv * values[i] % _P
+    return out
 
 
 def _g_table() -> List[List[Tuple[int, int]]]:
@@ -58,15 +87,32 @@ def _g_table() -> List[List[Tuple[int, int]]]:
     if _G_TABLE is None:
         with _G_TABLE_LOCK:
             if _G_TABLE is None:
-                table = []
-                base = _G
-                for _ in range(256 // _WINDOW):
-                    row = [base]
-                    for _ in range((1 << _WINDOW) - 2):
-                        row.append(_affine_add(row[-1], base))
-                    table.append(row)
-                    base = _affine_add(row[-1], base)  # 2^WINDOW * base
-                _G_TABLE = table
+                # Enough rows to cover a 256-bit scalar. Dividing without
+                # rounding up drops the top digits whenever the window does
+                # not divide 256, which derives wrong addresses in silence.
+                rows = (256 + _WINDOW - 1) // _WINDOW
+                per_row = (1 << _WINDOW) - 1
+                flat = []            # every entry, Jacobian
+                base = _G            # affine base of the current row
+                for r in range(rows):
+                    point = (base[0], base[1], 1)
+                    row = [point]
+                    for _ in range(per_row - 1):
+                        point = _jacobian_add_affine(point, base)
+                        row.append(point)
+                    flat.extend(row)
+                    _breathe()
+                    if r + 1 < rows:
+                        # 2^WINDOW * base, affine, to build the next row from.
+                        base = _to_affine(_jacobian_add_affine(row[-1], base))
+                # One inversion for every entry rather than one per entry.
+                invs = _batch_inverse([pt[2] for pt in flat])
+                affine = []
+                for (x, y, _z), zinv in zip(flat, invs):
+                    zinv2 = zinv * zinv % _P
+                    affine.append((x * zinv2 % _P, y * zinv2 * zinv % _P))
+                _G_TABLE = [affine[i * per_row:(i + 1) * per_row]
+                            for i in range(rows)]
     return _G_TABLE
 
 
@@ -97,6 +143,43 @@ def _jacobian_add_affine(p, q):
     v = x1 * hh % _P
     x3 = (r * r - hhh - 2 * v) % _P
     return (x3, (r * (v - x3) - y1 * hhh) % _P, z1 * h % _P)
+
+
+_PARENT_POINTS: dict = {}
+_PARENT_POINTS_LOCK = threading.Lock()
+_MAX_PARENT_POINTS = 64
+
+
+def _parent_point(parent_key: bytes) -> Tuple[int, int]:
+    """
+    The public key as a curve point, decompressing it at most once.
+
+    Recovering y from x is a 256-bit exponentiation, and every address under
+    one chain is derived from the same parent - so doing it per address spent
+    an exponentiation apiece to recompute an answer that never changed.
+    """
+    point = _PARENT_POINTS.get(parent_key)
+    if point is not None:
+        return point
+    if len(parent_key) != 33:
+        raise ValueError("Invalid public key format")
+    x = int.from_bytes(parent_key[1:], 'big')
+    y_squared = (pow(x, 3, _P) + 7) % _P
+    y = pow(y_squared, (_P + 1) // 4, _P)
+    if y % 2 != parent_key[0] - 2:
+        y = _P - y
+    point = (x, y)
+    with _PARENT_POINTS_LOCK:
+        if len(_PARENT_POINTS) >= _MAX_PARENT_POINTS:
+            _PARENT_POINTS.clear()
+        _PARENT_POINTS[parent_key] = point
+    return point
+
+
+def _compress_point(point: Tuple[int, int]) -> bytes:
+    """A curve point in compressed SEC form."""
+    x, y = point
+    return bytes([0x02 if y % 2 == 0 else 0x03]) + x.to_bytes(32, 'big')
 
 
 def _to_affine(p):
@@ -297,30 +380,36 @@ class AddressDerivation:
         if child_key_int >= _N:
             raise ValueError("Invalid child key derivation")
 
-        # Parse parent public key
-        if len(parent_key) == 33:
-            # Compressed public key
-            x = int.from_bytes(parent_key[1:], 'big')
-            y_squared = (pow(x, 3, _P) + 7) % _P
-            y = pow(y_squared, (_P + 1) // 4, _P)
-            if y % 2 != parent_key[0] - 2:
-                y = _P - y
-            parent_point = (x, y)
-        else:
-            raise ValueError("Invalid public key format")
-
-        # Calculate child public key point: parent + k*G
-        child_point = _to_affine(_jacobian_add_affine(_mul_g(child_key_int), parent_point))
+        # Child public key point: parent + k*G, left in Jacobian coordinates
+        child_point = _to_affine(
+            _jacobian_add_affine(_mul_g(child_key_int), _parent_point(parent_key)))
 
         if child_point is None:
             raise ValueError("Invalid child key derivation")
-        
-        # Compress the public key
-        x, y = child_point
-        prefix = 0x02 if y % 2 == 0 else 0x03
-        child_public_key = bytes([prefix]) + x.to_bytes(32, 'big')
-        
-        return child_public_key, child_chain_code
+
+        return _compress_point(child_point), child_chain_code
+
+    def _child_point_jacobian(self, parent_key: bytes, parent_chain_code: bytes,
+                              index: int):
+        """
+        The child public key as a Jacobian point, with no inversion done.
+
+        Deriving one address at a time spends an inversion apiece converting
+        the point to affine. Handing the point back un-inverted lets a caller
+        deriving many of them share a single inversion across the batch.
+        """
+        if index >= 2**31:
+            raise ValueError("Hardened derivation not supported for public keys")
+        hmac_result = hmac.new(parent_chain_code,
+                               parent_key + struct.pack('>I', index),
+                               hashlib.sha512).digest()
+        child_key_int = int.from_bytes(hmac_result[:32], 'big')
+        if child_key_int >= _N:
+            raise ValueError("Invalid child key derivation")
+        point = _jacobian_add_affine(_mul_g(child_key_int), _parent_point(parent_key))
+        if point is None:
+            raise ValueError("Invalid child key derivation")
+        return point, hmac_result[32:]
     
     def parse_extended_key(self, extended_key: str) -> Tuple[bytes, bytes, str]:
         """
@@ -391,34 +480,49 @@ class AddressDerivation:
             chain_key, chain_chaincode, address_format = parent
             addresses = []
 
+            # Every index under this chain is an independent derivation from
+            # the same parent, so the curve points are all computed first and
+            # the one inversion each would have cost is shared across them.
+            pending = []
             for i in range(start_index, start_index + count):
                 cached = self._address_cache.get((extended_key, chain, i))
                 if cached is not None:
                     addresses.append((cached, i))
                     continue
                 try:
-                    child_key, _ = self._derive_child_key(chain_key, chain_chaincode, i)
+                    point, _ = self._child_point_jacobian(chain_key, chain_chaincode, i)
+                    pending.append((i, point))
+                    if len(pending) % _YIELD_EVERY == 0:
+                        _breathe()
+                except Exception as e:
+                    print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
 
-                    # Generate address based on format
-                    if address_format == 'p2pkh':
-                        address = self._pubkey_to_p2pkh_address(child_key)
-                    elif address_format == 'p2sh_p2wpkh':
-                        address = self._pubkey_to_p2sh_p2wpkh_address(child_key)
-                    elif address_format == 'p2wpkh':
-                        address = self._pubkey_to_p2wpkh_address(child_key)
-                    else:
-                        print(f"⚠️ Unsupported address format: {address_format}")
-                        continue
+            encode = {
+                'p2pkh': self._pubkey_to_p2pkh_address,
+                'p2sh_p2wpkh': self._pubkey_to_p2sh_p2wpkh_address,
+                'p2wpkh': self._pubkey_to_p2wpkh_address,
+            }.get(address_format)
+            if encode is None:
+                print(f"⚠️ Unsupported address format: {address_format}")
+                return addresses
 
+            invs = _batch_inverse([pt[2] for _, pt in pending])
+            for (i, (x, y, _z)), zinv in zip(pending, invs):
+                try:
+                    zinv2 = zinv * zinv % _P
+                    child_key = _compress_point(
+                        (x * zinv2 % _P, y * zinv2 * zinv % _P))
+                    address = encode(child_key)
                     if len(self._address_cache) >= self._MAX_CACHED_ADDRESSES:
                         self._address_cache.clear()
                     self._address_cache[(extended_key, chain, i)] = address
                     addresses.append((address, i))
-
+                    if len(addresses) % _YIELD_EVERY == 0:
+                        _breathe()
                 except Exception as e:
                     print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
-                    continue
 
+            addresses.sort(key=lambda pair: pair[1])
             return addresses
 
         except Exception as e:

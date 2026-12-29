@@ -2130,7 +2130,6 @@ function createWalletTableInput(values, field) {
     addButton.type = 'button';
     addButton.className = 'btn btn-outline-primary wallet-add-btn';
     addButton.textContent = window.translations?.wallet_table_add || 'Add Wallet';
-    addButton.style.marginRight = '10px';
     
     addButton.addEventListener('click', async (e) => {
         e.preventDefault();
@@ -2190,8 +2189,8 @@ function createWalletTableInput(values, field) {
                 // Marking the rows here covers the gap before the first event,
                 // which against a paced instance is not a short one.
                 rows.forEach(row => {
-                    if (typeof _setWalletRowScanning === 'function') {
-                        _setWalletRowScanning(row, true, t.wallet_scan_starting || 'scanning\u2026');
+                    if (typeof _beginWalletRowScan === 'function') {
+                        _beginWalletRowScan(row);
                     }
                 });
                 showNotification(t.wallet_rescan_started || 'Re-scan started', 'success');
