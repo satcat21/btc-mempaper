@@ -397,11 +397,11 @@ function _setWalletRowScanning(row, scanning, detail) {
 }
 
 function _beginWalletRowScan(row) {
-    /* Start a row from zero so the figure climbs as funded addresses are
-       found, instead of sitting at the previous total - which looks settled
-       and is exactly the number the user asked to have re-checked. The old
-       value is kept so a scan that ends without reporting this row can put it
-       back, rather than leaving a funded wallet reading zero. */
+    /* Start the row at zero and let the scan fill it in.
+
+       The old figure is kept, and put back if the scan ends without ever
+       reporting this row, so a wallet is not left reading zero on the
+       strength of a scan that said nothing about it. */
     const display = row.querySelector('.wallet-balance-display');
     if (!display) return;
     if (display.dataset.realValue !== undefined) {

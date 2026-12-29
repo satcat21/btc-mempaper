@@ -45,6 +45,7 @@ from utils.meme_sync_cron import apply_meme_sync_crontab, ensure_device_schedule
 from utils.security_config import SecurityConfig
 from managers.auth_manager import AuthManager
 from managers.auth_manager import SchemeAwareSessionInterface
+from managers.auth_manager import _is_local_hop
 from managers.tang_store import TangLocked
 from utils.webp_probe_cache import cached_probe
 from services.wifi import WifiHotspotMixin
@@ -252,6 +253,35 @@ def _in_reboot_window(h, m, reboot_hm, before_minutes=120, after_minutes=15):
         return candidate >= block_start or candidate < block_end
 
 
+def _socket_origin_allowed(origin, environ=None):
+    """Whether a socket may be opened from this origin.
+
+    Accepts the origin this process is serving, and the one a reverse proxy on
+    your own network is serving on its behalf. The forwarded headers are
+    believed only from a local peer and only ever to allow, which is the same
+    bargain request_is_https() makes for the session cookie: anyone on the
+    internet can put whatever they like in X-Forwarded-Proto, so a value that
+    arrived from the internet decides nothing.
+    """
+    if not origin:
+        return True
+    env = environ or {}
+    host = env.get('HTTP_HOST')
+    scheme = env.get('wsgi.url_scheme', 'http')
+    if host and origin == f"{scheme}://{host}":
+        return True
+    if not _is_local_hop(env.get('REMOTE_ADDR', '')):
+        return False
+
+    def _first(value, fallback):
+        value = (value or '').split(',')[0].strip()
+        return value or fallback
+
+    fwd_proto = _first(env.get('HTTP_X_FORWARDED_PROTO'), scheme)
+    fwd_host = _first(env.get('HTTP_X_FORWARDED_HOST'), host or '')
+    return bool(fwd_host) and origin == f"{fwd_proto}://{fwd_host}"
+
+
 class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                   DisplayWorkerMixin, CachingMixin, UpdateSchedulerMixin, NostrMixin):
     """Main application class that coordinates all components."""
@@ -393,11 +423,16 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # is_pi_zero = os.path.exists('/proc/device-tree/model') and 'Zero' in open('/proc/device-tree/model', 'rb').read().decode('utf-8', errors='ignore')
 
             socketio_config = {
-                # cors_allowed_origins is deliberately not set: Engine.IO then
-                # allows the same origin only, which covers every way the panel
-                # is reached (LAN address, hostname, reverse-proxied domain)
-                # without naming any of them. '*' let any site on the internet
-                # open a socket to the device.
+                # Same origin only, worked out the way the rest of the app
+                # works out whether the browser is on TLS. Engine.IO on its
+                # own compares Origin against the scheme and host this process
+                # sees, which behind a proxy that terminates TLS is http while
+                # the browser says https; and it checks only when an Origin
+                # header is present, which browsers send on POST but not on a
+                # same-origin GET, so the handshake passes and every POST is
+                # refused with a 400. '*' would let any site on the internet
+                # open a socket to the device, so it is not that either.
+                'cors_allowed_origins': _socket_origin_allowed,
                 'async_mode': async_mode,  # Auto-detect: gevent for production, threading for development
                 'ping_timeout': 120,       # Increase timeout to 2 minutes
                 'ping_interval': 45,       # Increase ping interval  
@@ -415,11 +450,15 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             }
             print(f"🚀 SocketIO async mode: {async_mode} ({'production' if is_production else 'development'})")
 
-            # Suppress Engine.IO transport warnings at Python logging level
-            logging.getLogger('engineio').setLevel(logging.CRITICAL)
-            logging.getLogger('engineio.server').setLevel(logging.CRITICAL)
-            logging.getLogger('socketio').setLevel(logging.CRITICAL)
-            logging.getLogger('socketio.server').setLevel(logging.CRITICAL)
+            # Quiet the routine transport chatter, which is noise on a
+            # device that reconnects whenever a browser tab sleeps - but keep
+            # the errors. A refused connection is reported at error level and
+            # names its cause, a rejected origin among them, and that line is
+            # the only notice the server gives that a socket was turned away.
+            logging.getLogger('engineio').setLevel(logging.ERROR)
+            logging.getLogger('engineio.server').setLevel(logging.ERROR)
+            logging.getLogger('socketio').setLevel(logging.ERROR)
+            logging.getLogger('socketio.server').setLevel(logging.ERROR)
 
             self.socketio = SocketIO(self.app, **socketio_config)
     
