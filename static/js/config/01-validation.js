@@ -728,11 +728,45 @@ function closeMemeModal() {
     }
     window.currentModalMeme = null;
 }
+// One Socket.IO connection for the whole settings page, pinned to polling.
+//
+// The default client opens on polling and then probes a WebSocket upgrade.
+// That probe does not survive this server - a single cooperatively scheduled
+// gevent worker - and when it fails it takes the polling transport down with
+// it, so the client reconnects straight back into the same failure for as
+// long as the page is open. The dashboard has always pinned polling and set
+// its own timeouts for this reason; these are its settings.
+//
+// Sharing one connection matters as much as the transport. Engine.IO expects
+// a single request in flight per transport, and the page was opening two
+// independent sockets, doubling the polling traffic a one-worker server has
+// to answer.
+function getConfigSocket() {
+    if (window.configSocket) return window.configSocket;
+    if (typeof io === 'undefined') return null;
+    window.configSocket = io({
+        transports: ['polling'],
+        upgrade: false,
+        rememberUpgrade: false,
+        autoConnect: true,
+        forceNew: false,
+        timeout: 20000,
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 3000,
+        withCredentials: false,
+        pollingTimeout: 30000
+    });
+    return window.configSocket;
+}
+
     function initializeWebSocket() {
         // Connect to backend using Socket.IO
-        if (window.io) {
-            const socket = window.io();
-            window.configSocket = socket;
+        const socket = getConfigSocket();
+        if (socket) {
+            if (window._configEventsBound) return;
+            window._configEventsBound = true;
 
             socket.on('disconnect', function(reason) {
                 console.warn('Config WebSocket disconnected:', reason);

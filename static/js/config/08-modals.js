@@ -465,8 +465,12 @@ let reconnectingConfig = false;
 let reconnectTimeoutConfig = null;
 
 function connectConfigSocket() {
-    if (typeof io === 'undefined') return;
-    configSocket = io();
+    // The page's one connection, shared with the handlers registered in
+    // 01-validation.js rather than a second socket of its own.
+    configSocket = (typeof getConfigSocket === 'function') ? getConfigSocket() : null;
+    if (!configSocket) return;
+    if (window._configModalEventsBound) return;
+    window._configModalEventsBound = true;
     setupConfigSocketHandlers();
 }
 
