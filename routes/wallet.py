@@ -154,6 +154,32 @@ def register(self):
             traceback.print_exc()
             return jsonify({'success': False, 'message': _safe_error(e)}), 500
 
+    @self.app.route('/api/wallet/rescan', methods=['POST'])
+    @require_auth(self.auth_manager)
+    def rescan_wallet_balances():
+        """
+        Re-scan the watched balances, ignoring every cache that would answer.
+
+        Distinct from clearing the wallet data, which also deletes the
+        configured keys: this keeps the configuration and only discards what
+        was remembered about it.
+        """
+        try:
+            if self.start_wallet_rescan():
+                return jsonify({'success': True, 'started': True})
+            # A scan is already running, or there is no wallet API to scan
+            # with. Either way a fresh figure is not on its way, and the page
+            # should not show a spinner waiting for one.
+            return jsonify({
+                'success': False,
+                'started': False,
+                'message': 'A wallet scan is already running'
+            }), 409
+        except Exception as e:
+            print(f"Error starting wallet re-scan: {e}")
+            traceback.print_exc()
+            return jsonify({'success': False, 'message': _safe_error(e)}), 500
+
     @self.app.route('/api/clear_wallet_cache', methods=['POST'])
     @require_auth(self.auth_manager)
     def clear_wallet_cache():

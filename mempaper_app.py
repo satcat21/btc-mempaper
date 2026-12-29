@@ -443,6 +443,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         counts: the balance includes the mempool, which is what a wallet app
         shows for the same key.
         """
+        self._refresh_wallet_balances_and_redraw("Wallet activity")
+
+    def _refresh_wallet_balances_and_redraw(self, what):
+        """Re-read the watched balances, publish them, and redraw the panel."""
         try:
             renderer = getattr(self, 'image_renderer', None)
             wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
@@ -457,7 +461,45 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             if self.image_is_current and self.current_block_height and self.current_block_hash:
                 self._regenerate_image_with_cached_meme()
         except Exception as e:
-            print(f"⚠️ Wallet activity refresh failed: {e}")
+            print(f"⚠️ {what} refresh failed: {e}")
+        finally:
+            # A definite end, whatever happened. Rows are marked as scanning
+            # when a re-scan starts and unmarked by the per-key progress events,
+            # so a scan that raises part way through - or one that finds nothing
+            # to report - would otherwise leave the page spinning for good.
+            if getattr(self, 'socketio', None):
+                try:
+                    self.socketio.emit('wallet_scan_finished', {}, room='authenticated')
+                except Exception as e:
+                    print(f"⚠️ Could not announce end of wallet scan: {e}")
+
+    def start_wallet_rescan(self):
+        """
+        Re-scan every watched balance from scratch, off the request thread.
+
+        Answers whether a scan was started, not what it found: against an
+        instance that is not the user's own a full scan is paced over minutes,
+        far longer than a request can wait. The figure travels to the settings
+        page over the progress events a scan already publishes, so the caller
+        only has to know that one is now running.
+        """
+        renderer = getattr(self, 'image_renderer', None)
+        wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
+        if not wallet_api:
+            return False
+        if wallet_api.scan_in_progress():
+            # Saying no is the honest answer: a second scan would be refused by
+            # the fetch lock anyway, and reporting success would promise the
+            # caller a fresh figure that nothing is going to produce.
+            return False
+        wallet_api.force_rescan()
+        threading.Thread(
+            target=self._refresh_wallet_balances_and_redraw,
+            args=("Forced wallet re-scan",),
+            daemon=True,
+            name='wallet-rescan'
+        ).start()
+        return True
 
     def _init_wallet_scan_progress(self):
         """Forward wallet scan progress to the settings page over SocketIO.

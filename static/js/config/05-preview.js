@@ -2144,6 +2144,72 @@ function createWalletTableInput(values, field) {
         container.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
+    // Force a fresh scan, keeping the configured keys
+    const rescanButton = document.createElement('button');
+    rescanButton.type = 'button';
+    rescanButton.className = 'btn btn-outline-primary wallet-rescan-btn';
+    rescanButton.textContent = window.translations?.wallet_rescan || 'Re-scan Balances';
+    rescanButton.title = window.translations?.wallet_rescan_hint
+        || 'Ask the network again for every watched address, ignoring what was cached.';
+
+    rescanButton.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const t = window.translations || {};
+        // Only rows holding a key get scanned, so only those get an indicator.
+        const rows = Array.from(tbody.querySelectorAll('tr')).filter(row => {
+            const input = row.querySelector('.wallet-address-input');
+            return input && input.value.trim();
+        });
+        if (!rows.length) return;
+
+        // A scan against an instance that is not the user's own is paced, so
+        // it runs for minutes rather than seconds. Saying so before it starts
+        // is the difference between a slow control and a broken-looking one.
+        if (_isPublicMempool()) {
+            const ok = await showConfirmModal({
+                title: t.wallet_rescan || 'Re-scan Balances',
+                message: t.wallet_rescan_public_confirm
+                    || 'This Mempool instance is not marked as your own, so every address is '
+                     + 'looked up slowly and spaced apart to keep the set from being read as '
+                     + 'one wallet. A full re-scan will take several minutes. Continue?',
+                confirmText: t.wallet_rescan_start || 'Re-scan',
+                cancelText: t.cancel || 'Cancel'
+            });
+            if (!ok) return;
+        }
+
+        rescanButton.disabled = true;
+        try {
+            const resp = await fetch('/api/wallet/rescan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' }
+            });
+            const result = await resp.json().catch(() => ({}));
+            if (resp.ok && result.started) {
+                // The scan reports its own progress per key over the socket.
+                // Marking the rows here covers the gap before the first event,
+                // which against a paced instance is not a short one.
+                rows.forEach(row => {
+                    if (typeof _setWalletRowScanning === 'function') {
+                        _setWalletRowScanning(row, true, t.wallet_scan_starting || 'scanning\u2026');
+                    }
+                });
+                showNotification(t.wallet_rescan_started || 'Re-scan started', 'success');
+            } else if (resp.status === 409) {
+                showNotification(t.wallet_rescan_busy || 'A wallet scan is already running', 'info');
+            } else {
+                showNotification(result.message || t.wallet_rescan_failed || 'Could not start re-scan', 'error');
+            }
+        } catch (err) {
+            showNotification(t.wallet_rescan_failed || 'Could not start re-scan', 'error');
+        } finally {
+            // Re-enabled straight away rather than on completion: the button
+            // only starts a scan, and the backend refuses a second one while
+            // the first is running, so it cannot be used to pile them up.
+            rescanButton.disabled = false;
+        }
+    });
+
     // Cache wipe button
     const clearCacheButton = document.createElement('button');
     clearCacheButton.type = 'button';
@@ -2199,6 +2265,7 @@ function createWalletTableInput(values, field) {
     buttonContainer.style.display = 'flex';
     buttonContainer.style.gap = '10px';
     buttonContainer.appendChild(addButton);
+    buttonContainer.appendChild(rescanButton);
     buttonContainer.appendChild(clearCacheButton);
     container.appendChild(buttonContainer);
     

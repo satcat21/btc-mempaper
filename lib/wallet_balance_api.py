@@ -701,6 +701,38 @@ class WalletBalanceAPI:
             # list left behind by an earlier derivation scheme.
             self.async_cache_manager.invalidate_cache(f"{xpub}:")
 
+    def scan_in_progress(self) -> bool:
+        """True while a balance fetch is running."""
+        return self._fetch_lock.locked()
+
+    def force_rescan(self) -> int:
+        """
+        Drop everything that lets a scan answer from memory, and report how
+        many extended keys were cleared.
+
+        Three separate mechanisms keep a scan from asking the network again,
+        and clearing only some of them leaves a control that cannot change the
+        figure it is meant to correct:
+
+        The cached address lists, which also fix the watched range - a payment
+        to an address past the end of the current window is invisible until gap
+        limit detection runs again, and it only runs when no list is cached.
+
+        The unused-address TTL, which holds an address that has never been
+        funded as still unused for hours.
+
+        The per-block guard, which treats a second scan within one block as a
+        duplicate - which is exactly what a re-scan is.
+        """
+        _, _, user_xpubs = self._parse_wallet_entries()
+        for xpub in user_xpubs:
+            self._invalidate_cached_addresses(xpub)
+        self._unused_seen_at.clear()
+        self._last_scanned_block = None
+        print(f"🔄 Forced re-scan: cleared {_count(len(user_xpubs), 'extended key')}, "
+              f"the unused-address memory and the per-block guard")
+        return len(user_xpubs)
+
     def _addresses_in_derivation_order(self, xpub: str, addresses) -> List[str]:
         """
         The given addresses of an xpub, sorted by derivation index.
@@ -2181,6 +2213,13 @@ class WalletBalanceAPI:
             address_balances = []
             for address in filtered_addresses:
                 balance = self.get_address_balance(address)
+                # Report the plain addresses too, keyed by the address itself.
+                # The settled-balance broadcast carries only the funded ones and
+                # is matched to rows by position, so an address sitting at zero
+                # is absent from it: without an event of its own, a row marked
+                # as scanning has nothing that would ever unmark it.
+                self._report_scan_progress(address, balance, 1,
+                                           1 if balance > 0 else 0, True, total=1)
                 if balance > 0:  # Only include addresses with positive balance
                     # Find comment for this address
                     comment = "Address"

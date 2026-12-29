@@ -722,6 +722,14 @@ function closeMemeModal() {
             });
 
             // Live wallet balance updates from backend
+            socket.on('wallet_scan_finished', function() {
+                // Backstop for rows the per-key progress events did not settle,
+                // so a scan that ends without reporting every row still clears.
+                document.querySelectorAll('.wallet-table tbody tr').forEach(row => {
+                    _setWalletRowScanning(row, false);
+                });
+            });
+
             socket.on('wallet_balance_updated', function(data) {
                 if (window._suppressWalletUpdates) return;
                 const tbody = document.querySelector('.wallet-table tbody');
@@ -730,23 +738,28 @@ function closeMemeModal() {
                 const prevAddrs = data.prev_addresses || [];
                 const prevXpubs = data.prev_xpubs || [];
                 const allPrev = [].concat(prevAddrs, prevXpubs);
-                // Update table cells
-                if (data.addresses) {
-                    const rows = tbody.querySelectorAll('tr');
-                    data.addresses.forEach((addrInfo, i) => {
-                        if (i >= rows.length) return;
-                        const display = rows[i].querySelector('.wallet-balance-display');
-                        if (display) {
-                            const bal = addrInfo.balance_btc || addrInfo.balance || addrInfo.cached_balance || 0;
-                            _setWalletBalanceText(display, bal.toFixed(8));
-                            display.style.color = 'var(--accent)';
-                            display.style.opacity = '1';
-                            display.title = 'Live balance data';
-                            // A settled balance means no scan is outstanding.
-                            _setWalletRowScanning(rows[i], false);
-                        }
-                    });
-                }
+                // Each entry is matched to its row by the key it carries, not
+                // by position. The broadcast carries only the addresses that
+                // hold a balance and keeps extended keys in a separate list,
+                // while the table holds every entry in configuration order - so
+                // the two orders part company as soon as one address sits at
+                // zero, and matching by position writes a balance onto whatever
+                // row happens to be in that slot. Extended keys were left out
+                // of the update entirely for the same reason.
+                allEntries.forEach(entry => {
+                    const key = entry.address || entry.xpub || '';
+                    const row = _walletRowForKey(key);
+                    if (!row) return;
+                    const display = row.querySelector('.wallet-balance-display');
+                    if (!display) return;
+                    const bal = entry.balance_btc || entry.balance || entry.cached_balance || 0;
+                    _setWalletBalanceText(display, bal.toFixed(8));
+                    display.style.color = 'var(--accent)';
+                    display.style.opacity = '1';
+                    display.title = 'Live balance data';
+                    // A settled balance means no scan is outstanding.
+                    _setWalletRowScanning(row, false);
+                });
 
                 // Toast notifications per entry
                 allEntries.forEach(entry => {
