@@ -388,6 +388,20 @@ class AsyncAddressCacheManager:
         except Exception as e:
             print(f"⚠️ Failed to queue cache rebuild: {e}")
     
+    def _derive_both_chains(self, xpub: str, count: int) -> List[str]:
+        """
+        Derive count addresses from each of an xpub's two chains.
+
+        Chain 0 holds the receive addresses, chain 1 the change a wallet pays
+        itself when it spends. A cache built from the receive chain alone
+        reports a balance short by everything sitting in change.
+        """
+        addresses = []
+        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+            addresses += [addr for addr, _ in
+                          self.address_derivation.derive_addresses(xpub, count, chain=chain)]
+        return addresses
+
     def _rebuild_cache(self, config: Dict):
         """
         Rebuild address cache for configuration.
@@ -425,7 +439,7 @@ class AsyncAddressCacheManager:
                         print(f"⚙️ Running gap limit detection for new ZPUB {xpub[:20]}...")
                         # Import gap limit detection from wallet balance API
                         try:
-                            from wallet_balance_api import WalletBalanceAPI
+                            from lib.wallet_balance_api import WalletBalanceAPI
                             temp_api = WalletBalanceAPI(config)
                             derived_addresses, final_count = temp_api.derive_addresses_with_gap_limit(xpub)
                             address_list = [addr for addr, idx in derived_addresses]
@@ -433,12 +447,10 @@ class AsyncAddressCacheManager:
                         except Exception as gap_error:
                             print(f"⚠️ Gap limit detection failed for {xpub[:20]}...: {gap_error}")
                             print(f"⚙️ Falling back to basic derivation ({derivation_count} addresses)")
-                            derived_addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
-                            address_list = [addr for addr, idx in derived_addresses]
+                            address_list = self._derive_both_chains(xpub, derivation_count)
                     else:
-                        print(f"🔑 Deriving {derivation_count} addresses from {xpub[:20]}... (gap limit disabled)")
-                        derived_addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
-                        address_list = [addr for addr, idx in derived_addresses]
+                        print(f"🔑 Deriving {derivation_count} addresses per chain from {xpub[:20]}... (gap limit disabled)")
+                        address_list = self._derive_both_chains(xpub, derivation_count)
                     
                     address_mapping[xpub] = address_list
                     total_derived += len(address_list)

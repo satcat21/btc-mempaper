@@ -1,8 +1,14 @@
 """
 Bitcoin Address Derivation Module
 
-Derives Bitcoin addresses from xpub/zpub keys using pure Python implementation.
-Supports both P2PKH (legacy) and P2WPKH (segwit) address formats.
+Derives Bitcoin addresses from xpub/ypub/zpub keys using pure Python
+implementation. Supports P2PKH (legacy), P2SH-P2WPKH (wrapped segwit) and
+P2WPKH (native segwit) address formats.
+
+Each account key has two chains under it: chain 0 holds the addresses handed
+out to receive with, chain 1 the change addresses a wallet pays its own
+remainder to. A balance is the sum of both, so callers that total a wallet
+have to ask for both.
 
 """
 
@@ -128,12 +134,17 @@ class AddressDerivation:
     # then 40, then 60 ...). Remember them instead of redoing the curve math.
     _MAX_CACHED_ADDRESSES = 20000
 
+    # Chain 0 holds receive addresses, chain 1 the change addresses a wallet
+    # sends its own remainder to. Both carry spendable funds.
+    CHAIN_RECEIVE = 0
+    CHAIN_CHANGE = 1
+
     def __init__(self):
         """Initialize address derivation."""
-        # extended key -> (external chain pubkey, chain code, address format)
-        self._chain_cache: Dict[str, Tuple[bytes, bytes, str]] = {}
-        # (extended key, index) -> address
-        self._address_cache: Dict[Tuple[str, int], str] = {}
+        # (extended key, chain) -> (chain pubkey, chain code, address format)
+        self._chain_cache: Dict[Tuple[str, int], Tuple[bytes, bytes, str]] = {}
+        # (extended key, chain, index) -> address
+        self._address_cache: Dict[Tuple[str, int, int], str] = {}
     
     def _base58_decode(self, s: str) -> bytes:
         """Decode base58 string to bytes."""
@@ -262,6 +273,13 @@ class AddressDerivation:
             raise ValueError("Failed to convert bits for bech32 encoding")
         return self._bech32_encode('bc', [0] + converted)
     
+    def _pubkey_to_p2sh_p2wpkh_address(self, pubkey: bytes) -> str:
+        """Convert public key to P2SH-wrapped P2WPKH (ypub) address."""
+        # The address commits to the redeem script, which is itself the
+        # version-0 witness program for the key.
+        redeem_script = b'\x00\x14' + self._hash160(pubkey)
+        return self._base58check_encode(0x05, self._hash160(redeem_script))
+
     def _derive_child_key(self, parent_key: bytes, parent_chain_code: bytes, index: int) -> Tuple[bytes, bytes]:
         """Derive child key using BIP32."""
         if index >= 2**31:
@@ -306,14 +324,14 @@ class AddressDerivation:
     
     def parse_extended_key(self, extended_key: str) -> Tuple[bytes, bytes, str]:
         """
-        Parse extended public key (xpub/zpub) and return public key, chain code, and format.
+        Parse extended public key (xpub/ypub/zpub) and return public key, chain code, and format.
         
         Args:
             extended_key: Extended public key string
             
         Returns:
             Tuple of (public_key, chain_code, format)
-            format is either 'p2pkh' for xpub or 'p2wpkh' for zpub
+            format is 'p2pkh' for xpub, 'p2sh_p2wpkh' for ypub, 'p2wpkh' for zpub
         """
         try:
             # Decode base58check
@@ -336,6 +354,8 @@ class AddressDerivation:
             # Determine address format based on version
             if version == 0x0488B21E:  # xpub (mainnet P2PKH)
                 address_format = 'p2pkh'
+            elif version == 0x049D7CB2:  # ypub (mainnet P2SH-P2WPKH)
+                address_format = 'p2sh_p2wpkh'
             elif version == 0x04B24746:  # zpub (mainnet P2WPKH)
                 address_format = 'p2wpkh'
             else:
@@ -346,40 +366,44 @@ class AddressDerivation:
         except Exception as e:
             raise ValueError(f"Failed to parse extended key: {e}")
     
-    def derive_addresses(self, extended_key: str, count: int, start_index: int = 0) -> List[Tuple[str, int]]:
+    def derive_addresses(self, extended_key: str, count: int, start_index: int = 0,
+                         chain: int = CHAIN_RECEIVE) -> List[Tuple[str, int]]:
         """
-        Derive addresses from extended public key.
+        Derive addresses from one chain of an extended public key.
         
         Args:
-            extended_key: Extended public key (xpub/zpub)
+            extended_key: Extended public key (xpub/ypub/zpub)
             count: Number of addresses to derive
             start_index: Starting derivation index (default: 0)
+            chain: CHAIN_RECEIVE (0) or CHAIN_CHANGE (1)
             
         Returns:
             List of (address, index) tuples
         """
         try:
-            chain = self._chain_cache.get(extended_key)
-            if chain is None:
+            parent = self._chain_cache.get((extended_key, chain))
+            if parent is None:
                 public_key, chain_code, address_format = self.parse_extended_key(extended_key)
-                # External chain (/0): the same for every index, so once per key
-                external_key, external_chain = self._derive_child_key(public_key, chain_code, 0)
-                chain = (external_key, external_chain, address_format)
-                self._chain_cache[extended_key] = chain
-            external_key, external_chain, address_format = chain
+                # The chain key is the same for every index below it, so once per chain
+                chain_key, chain_chaincode = self._derive_child_key(public_key, chain_code, chain)
+                parent = (chain_key, chain_chaincode, address_format)
+                self._chain_cache[(extended_key, chain)] = parent
+            chain_key, chain_chaincode, address_format = parent
             addresses = []
 
             for i in range(start_index, start_index + count):
-                cached = self._address_cache.get((extended_key, i))
+                cached = self._address_cache.get((extended_key, chain, i))
                 if cached is not None:
                     addresses.append((cached, i))
                     continue
                 try:
-                    child_key, _ = self._derive_child_key(external_key, external_chain, i)
+                    child_key, _ = self._derive_child_key(chain_key, chain_chaincode, i)
 
                     # Generate address based on format
                     if address_format == 'p2pkh':
                         address = self._pubkey_to_p2pkh_address(child_key)
+                    elif address_format == 'p2sh_p2wpkh':
+                        address = self._pubkey_to_p2sh_p2wpkh_address(child_key)
                     elif address_format == 'p2wpkh':
                         address = self._pubkey_to_p2wpkh_address(child_key)
                     else:
@@ -388,11 +412,11 @@ class AddressDerivation:
 
                     if len(self._address_cache) >= self._MAX_CACHED_ADDRESSES:
                         self._address_cache.clear()
-                    self._address_cache[(extended_key, i)] = address
+                    self._address_cache[(extended_key, chain, i)] = address
                     addresses.append((address, i))
 
                 except Exception as e:
-                    print(f"⚠️ Failed to derive address at index {i}: {e}")
+                    print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
                     continue
 
             return addresses
@@ -401,14 +425,16 @@ class AddressDerivation:
             print(f"❌ Error deriving addresses from {extended_key[:20]}...: {e}")
             return []
     
-    def derive_addresses_range(self, extended_key: str, start_index: int, end_index: int) -> List[Tuple[str, int]]:
+    def derive_addresses_range(self, extended_key: str, start_index: int, end_index: int,
+                               chain: int = CHAIN_RECEIVE) -> List[Tuple[str, int]]:
         """
-        Derive addresses from extended public key for a specific range.
+        Derive addresses from one chain of an extended public key for a range.
         
         Args:
-            extended_key: Extended public key (xpub/zpub)
+            extended_key: Extended public key (xpub/ypub/zpub)
             start_index: Starting derivation index (inclusive)
             end_index: Ending derivation index (exclusive)
+            chain: CHAIN_RECEIVE (0) or CHAIN_CHANGE (1)
             
         Returns:
             List of (address, index) tuples for the range
@@ -417,11 +443,11 @@ class AddressDerivation:
             return []
         
         count = end_index - start_index
-        return self.derive_addresses(extended_key, count, start_index)
+        return self.derive_addresses(extended_key, count, start_index, chain)
 
     def validate_address(self, address: str) -> bool:
         """
-        Validate a Bitcoin address (P2PKH or P2WPKH).
+        Validate a Bitcoin address (P2PKH, P2SH or P2WPKH).
         
         Args:
             address: Bitcoin address string

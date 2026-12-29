@@ -61,6 +61,12 @@ XPUB_BOOTSTRAP_INCREMENT = 20          # How many addresses to add per bootstrap
 XPUB_BOOTSTRAP_MAX_ADDRESSES = 1000    # Maximum addresses to scan during bootstrap (increased for comprehensive search)
 XPUB_DERIVATION_INCREMENT = 20         # How many addresses to add per standard iteration
 
+# Bumped whenever a scan's derived address set changes shape, so a device
+# holding a list written by an earlier scheme re-derives instead of serving it.
+# v2 covers the change chain; a v1 list held receive addresses only and would
+# otherwise keep a wallet's balance short by whatever sits in its change.
+ADDRESS_CACHE_VERSION = 2
+
 # Optional import for async cache - graceful fallback if not available
 try:
     from managers.config_observer import get_async_cache_manager
@@ -84,6 +90,13 @@ except ImportError:
 
 # Import mempool API for address stats
 from lib.mempool_api import MempoolAPI
+
+
+def _net_sats(stats: Optional[Dict]) -> int:
+    """Funded minus spent, in satoshis, from one mempool.space stats block."""
+    if not stats:
+        return 0
+    return stats.get('funded_txo_sum', 0) - stats.get('spent_txo_sum', 0)
 
 
 class BalanceFetchError(Exception):
@@ -291,6 +304,98 @@ class WalletBalanceAPI:
             traceback.print_exc()
             return 0.0
     
+    def _first_batch_of_each_chain(self, xpub: str, address_list: List[str],
+                                   batch: int = 20) -> List[str]:
+        """
+        The lowest-indexed addresses of both chains, for a wallet with no
+        funds to watch yet.
+
+        Slicing the head off the scanned list instead would take receive
+        addresses only, because the two chains are stored one after the
+        other - leaving a first payment into the change chain unnoticed
+        until the next full scan.
+        """
+        known = set(address_list)
+        heads = []
+        try:
+            for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+                heads += [addr for addr, _ in
+                          self.address_derivation.derive_addresses(xpub, batch, chain=chain)
+                          if addr in known]
+        except Exception as e:
+            print(f"⚠️ Could not pick a monitoring batch for {xpub[:20]}...: {e}")
+        return heads or list(address_list[:batch])
+
+    def _derive_both_chains(self, xpub: str, count: int) -> List[Tuple[str, int]]:
+        """
+        Derive count addresses from each chain, receive chain first.
+
+        The index in each returned tuple is the address's position in this
+        list, not its derivation index, so that the two chains do not hand
+        back colliding indices to callers that only need an ordering.
+        """
+        addresses = []
+        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+            addresses += [addr for addr, _ in
+                          self.address_derivation.derive_addresses(xpub, count, chain=chain)]
+        return [(addr, i) for i, addr in enumerate(addresses)]
+
+    def _address_cache_key(self, xpub: str) -> str:
+        """Cache key for an xpub's full derived address list."""
+        return f"{xpub}:addresses:v{ADDRESS_CACHE_VERSION}"
+
+    def _get_cached_address_list(self, xpub: str) -> Optional[List[str]]:
+        """An xpub's cached address list in derivation order, or None."""
+        if not (self.use_async_cache and getattr(self, 'async_cache_manager', None)):
+            return None
+        key = self._address_cache_key(xpub)
+        for attempt in range(2):
+            cached = self.async_cache_manager.get_addresses(key)
+            if cached:
+                return list(cached)
+            # Another process may have written it since this copy was loaded.
+            if attempt == 0 and hasattr(self.async_cache_manager, 'secure_cache_manager'):
+                self.async_cache_manager.cache = self.async_cache_manager.secure_cache_manager.load_cache()
+        return None
+
+    def _store_cached_address_list(self, xpub: str, addresses: List[str]) -> None:
+        """Remember an xpub's derived address list, in derivation order."""
+        if not (self.use_async_cache and getattr(self, 'async_cache_manager', None)):
+            return
+        key = self._address_cache_key(xpub)
+        self.async_cache_manager.cache_addresses(key, list(addresses))
+        self._prune_superseded_address_lists(xpub, key)
+
+    def _prune_superseded_address_lists(self, xpub: str, keep_key: str) -> None:
+        """
+        Drop an xpub's address lists from earlier derivation schemes.
+
+        Nothing reads them once the current list exists, and they are derived
+        addresses, so leaving them behind keeps a record of the wallet that
+        serves no purpose.
+        """
+        manager = getattr(self, 'async_cache_manager', None)
+        cache = getattr(manager, 'cache', None)
+        if not isinstance(cache, dict):
+            return
+        stale = [k for k in list(cache)
+                 if isinstance(k, str) and k.startswith(f"{xpub}:") and k != keep_key]
+        if not stale:
+            return
+        for k in stale:
+            cache.pop(k, None)
+        print(f"🗑️ Dropped {_count(len(stale), 'superseded address list', 'superseded address lists')} for {xpub[:20]}...")
+        save = getattr(manager, '_save_cache', None)
+        if callable(save):
+            save()
+
+    def _invalidate_cached_addresses(self, xpub: str) -> None:
+        """Drop every cached address list for an xpub, this version's and older."""
+        if getattr(self, 'async_cache_manager', None):
+            # Substring match, so one call covers the versioned key and any
+            # list left behind by an earlier derivation scheme.
+            self.async_cache_manager.invalidate_cache(f"{xpub}:")
+
     def _addresses_in_derivation_order(self, xpub: str, addresses) -> List[str]:
         """
         The given addresses of an xpub, sorted by derivation index.
@@ -301,19 +406,20 @@ class WalletBalanceAPI:
         ones and missed the deposit to index 2.
         """
         wanted = set(addresses)
-        if self.use_async_cache and self.async_cache_manager:
-            prefix = f"{xpub}:gap_limit:"
-            keys = [f"{prefix}{len(wanted)}", f"{xpub}:{len(wanted)}"]
-            keys += [k for k in list(getattr(self.async_cache_manager, 'cache', {}))
-                     if isinstance(k, str) and k.startswith(prefix)]
-            for key in keys:
-                cached = self.async_cache_manager.get_addresses(key)
-                # Gap limit and plain derivation lists are stored in index order
-                if cached and set(cached) == wanted:
-                    return list(cached)
+        cached = self._get_cached_address_list(xpub)
+        # Stored in derivation order already: receive chain, then change chain.
+        if cached and set(cached) == wanted:
+            return cached
         try:
-            derived = self.address_derivation.derive_addresses(xpub, len(wanted))
-            ordered = [addr for addr, idx in sorted(derived, key=lambda x: x[1])]
+            # Cover each chain to the full count rather than assuming the scan
+            # split it evenly between them: a wallet that has never spent has
+            # a long receive chain and a change chain 20 addresses deep, and
+            # guessing the split wrong leaves the set unordered.
+            ordered = []
+            for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+                derived = self.address_derivation.derive_addresses(xpub, len(wanted), chain=chain)
+                ordered += [addr for addr, idx in sorted(derived, key=lambda x: x[1])
+                            if addr in wanted]
             if set(ordered) == wanted:
                 return ordered
         except Exception as e:
@@ -431,27 +537,21 @@ class WalletBalanceAPI:
                 total_balance = cache_data.get('total_balance', 0.0)
                 cached_address_count = cache_data.get('final_address_count', 0)
                 
-                # Try different cache count possibilities to detect new addresses from gap limit scan
-                test_counts = [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]
-                
-                if hasattr(self, 'async_cache_manager') and self.async_cache_manager:
-                    for test_count in test_counts:
-                        cache_key = f"{xpub}:gap_limit:{test_count}"
-                        cached_addresses = self.async_cache_manager.get_addresses(cache_key)
-                        if cached_addresses and len(cached_addresses) > 0:
-                            # Check if this is NEW compared to what balance cache knows about
-                            if test_count > cached_address_count:
-                                fresh_addresses_found = True
-                                print(f"⚙️ [BALANCE] Fresh gap limit data found ({_count(len(cached_addresses), 'address', 'addresses')} vs {cached_address_count} in balance cache) - full rescan needed")
-                                break
-                            # A 0 BTC cache built over a different address range
-                            # than the current gap limit scan is stale: an empty
-                            # wallet's bootstrap search derives far more addresses
-                            # than the scan that follows its first deposit.
-                            elif total_balance == 0.0 and test_count != cached_address_count:
-                                fresh_addresses_found = True
-                                print(f"⚙️ [BALANCE] Balance cache shows 0 BTC over {cached_address_count} addresses, gap limit now covers {_count(len(cached_addresses), 'address', 'addresses')} - full rescan needed")
-                                break
+                # A newer address list than the balance was summed over means
+                # the balance predates addresses the scan now covers.
+                cached_addresses = self._get_cached_address_list(xpub)
+                if cached_addresses:
+                    scanned = len(cached_addresses)
+                    if scanned > cached_address_count:
+                        fresh_addresses_found = True
+                        print(f"⚙️ [BALANCE] Fresh gap limit data found ({_count(scanned, 'address', 'addresses')} vs {cached_address_count} in balance cache) - full rescan needed")
+                    # A 0 BTC cache built over a different address range
+                    # than the current gap limit scan is stale: an empty
+                    # wallet's bootstrap search derives far more addresses
+                    # than the scan that follows its first deposit.
+                    elif total_balance == 0.0 and scanned != cached_address_count:
+                        fresh_addresses_found = True
+                        print(f"⚙️ [BALANCE] Balance cache shows 0 BTC over {cached_address_count} addresses, gap limit now covers {_count(scanned, 'address', 'addresses')} - full rescan needed")
                 
                 # In startup mode, check if cache is still valid for balance calculation
                 if startup_mode:
@@ -509,12 +609,10 @@ class WalletBalanceAPI:
                     else:
                         if bootstrap_expansion_needed:
                             print(f"⚙️ [EXPANSION] Transaction in last batch detected - triggering bootstrap expansion!")
-                            # Clear gap limit cache to force new bootstrap with extended range
-                            if hasattr(self, 'async_cache_manager') and self.async_cache_manager:
-                                # Clear existing gap limit cache entries for this xpub
-                                cache_pattern = f"{xpub}:gap_limit"
-                                self.async_cache_manager.invalidate_cache(cache_pattern)
-                                print(f"🗑️ [EXPANSION] Cleared gap limit caches to trigger bootstrap expansion")
+                            # Clear the address list so the rescan re-derives
+                            # with an extended range instead of reusing it.
+                            self._invalidate_cached_addresses(xpub)
+                            print(f"🗑️ [EXPANSION] Cleared cached addresses to trigger bootstrap expansion")
                         print(f"⚙️ [EXTENDED] Balance change detected - triggering full rescan")
             
             # If in startup mode and no valid cache AND no fresh addresses, return 0 to avoid blocking startup
@@ -627,42 +725,33 @@ class WalletBalanceAPI:
                         continue
                 
                 if funded_indices or never_used_indices:
-                    all_active_indices = sorted(set(funded_indices + never_used_indices))
-                    max_active_index = max(all_active_indices) if all_active_indices else 0
-                    
-                    # Enhanced monitoring strategy (privacy-aware):
-                    # 1. Monitor ALL funded addresses (positive balance)
-                    # 2. Monitor ALL never-used addresses up to max derived
-                    # 3. EXCLUDE spent addresses (used in past, 0 balance) to avoid reuse
-                    # 4. Monitor complete last batch from bootstrap for new transactions
+                    # Monitoring strategy: every derived address, whatever its
+                    # history. A spent address - used before, empty now - can be
+                    # paid again, by a payer reusing an old invoice or by the
+                    # owner handing the address out twice, and between full
+                    # scans this watch is the only thing that would notice. The
+                    # mempool server was already asked about each of these
+                    # during the scan, so asking again reveals nothing further
+                    # about the wallet.
                     
                     total_derived = len(address_list)
                     last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
                     
-                    # Add all non-spent addresses to monitoring
-                    for i in range(total_derived):
-                        if i < len(address_list):
-                            if i in funded_indices:
-                                # Always monitor funded addresses
-                                monitoring_addresses.append(address_list[i])
-                            elif i in never_used_indices:
-                                # Monitor never-used addresses (potential future use)
-                                monitoring_addresses.append(address_list[i])
-                            # Skip spent addresses (i in spent_indices) - privacy protection
+                    monitoring_addresses.extend(address_list[:total_derived])
                     
-                    print(f"📍 [PRIVACY] Monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} (excluding {_count(len(spent_indices), 'spent address', 'spent addresses')})")
+                    print(f"📍 Monitoring {_count(len(monitoring_addresses), 'address', 'addresses')}")
                     print(f"   💰 Active addresses: {len(funded_indices)} (with positive balance)")
                     print(f"   ⭕ Never used addresses: {len(never_used_indices)} (available for future use)")
-                    print(f"   🚫 Spent addresses: {len(spent_indices)} (excluded to prevent reuse)")
+                    print(f"   📝 Spent addresses: {len(spent_indices)} (watched in case they are paid again)")
                     print(f"   🎯 Last batch: indices {last_batch_start}-{total_derived-1} (monitoring for new transactions)")
                 else:
                     # No active addresses found - monitor first batch
-                    monitoring_addresses = address_list[:20]  # Monitor first 20 addresses
-                    print(f"📍 [PRIVACY] No active addresses - monitoring first 20 addresses")
+                    monitoring_addresses = self._first_batch_of_each_chain(xpub, address_list)
+                    print(f"📍 No active addresses - monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} from the head of each chain")
             else:
                 # No funded addresses - monitor first batch
-                monitoring_addresses = address_list[:20]  # Monitor first 20 addresses  
-                print(f"📍 [PRIVACY] No funded addresses - monitoring first 20 addresses")
+                monitoring_addresses = self._first_batch_of_each_chain(xpub, address_list)
+                print(f"📍 No funded addresses - monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} from the head of each chain")
             
             # Save optimized cache with extended monitoring info
             cache_data = {
@@ -816,8 +905,13 @@ class WalletBalanceAPI:
                     # For conflicts, find the derivation index
                     if conflicts:
                         derivation_count = 20
-                        derived_with_index = self.address_derivation.derive_addresses(xpub, derivation_count)
-                        addr_to_index = {addr: idx for addr, idx in derived_with_index}
+                        # Both chains: a manually added address can just as
+                        # easily be one of the wallet's change addresses.
+                        addr_to_index = {}
+                        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+                            for addr, idx in self.address_derivation.derive_addresses(
+                                    xpub, derivation_count, chain=chain):
+                                addr_to_index.setdefault(addr, idx)
                         
                         for conflict in conflicts:
                             if conflict["xpub"] == xpub and conflict["address"] in addr_to_index:
@@ -870,10 +964,11 @@ class WalletBalanceAPI:
 
     def get_xpub_addresses(self, xpub: str, startup_mode: bool = False) -> Set[str]:
         """
-        Derive addresses from XPUB/ZPUB using local derivation with caching and gap limit detection.
+        Derive addresses from both chains of an XPUB/YPUB/ZPUB, with caching
+        and gap limit detection.
         
         Args:
-            xpub: Extended public key (xpub/zpub)
+            xpub: Extended public key (xpub/ypub/zpub)
             startup_mode: If True, use cached data only and skip expensive gap limit detection
             
         Returns:
@@ -884,21 +979,10 @@ class WalletBalanceAPI:
             if startup_mode:
                 print(f"🚀 [STARTUP] Checking cached addresses for {xpub[:20]}... (gap limit detection disabled)")
                 
-                if self.use_async_cache:
-                    # Try multiple cache keys for different possible final counts
-                    for test_count in [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]:
-                        cache_key = f"{xpub}:gap_limit:{test_count}"
-                        cached_addresses = self.async_cache_manager.get_addresses(cache_key)
-                        if cached_addresses:
-                            print(f"🚀 [STARTUP] Using cached gap limit result ({_count(test_count, 'address', 'addresses')})")
-                            return set(cached_addresses)
-                    
-                    # Fallback to regular cached derivation
-                    derivation_count = 20
-                    cached_addresses = self.async_cache_manager.get_addresses(f"{xpub}:{derivation_count}")
-                    if cached_addresses:
-                        print(f"🚀 [STARTUP] Using cached addresses ({_count(derivation_count, 'address', 'addresses')})")
-                        return set(cached_addresses)
+                cached_addresses = self._get_cached_address_list(xpub)
+                if cached_addresses:
+                    print(f"🚀 [STARTUP] Using cached gap limit result ({_count(len(cached_addresses), 'address', 'addresses')})")
+                    return set(cached_addresses)
                 
                 print(f"⚠️ [STARTUP] No cached addresses found for {xpub[:20]}... - will use minimal derivation")
                 # Return minimal addresses for startup (just derive 5 addresses quickly)
@@ -906,29 +990,18 @@ class WalletBalanceAPI:
             
             # Use gap limit detection if enabled (bypasses cache for dynamic derivation)
             if self.enable_gap_limit:
-                # Check for cached gap limit results first to avoid re-running expensive detection
-                if self.use_async_cache:
-                    # Try in-memory cache first, then reload from disk in case another instance saved it
-                    for attempt in range(2):
-                        for test_count in [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]:
-                            cache_key = f"{xpub}:gap_limit:{test_count}"
-                            cached_addresses = self.async_cache_manager.get_addresses(cache_key)
-                            if cached_addresses:
-                                return set(cached_addresses)
-                        # First attempt missed — reload cache from disk (another instance may have saved)
-                        if attempt == 0 and hasattr(self.async_cache_manager, 'secure_cache_manager'):
-                            self.async_cache_manager.cache = self.async_cache_manager.secure_cache_manager.load_cache()
+                # Check for cached results first to avoid re-running expensive detection
+                cached_addresses = self._get_cached_address_list(xpub)
+                if cached_addresses:
+                    return set(cached_addresses)
 
                 print(f"👁️ No cached gap limit — running detection for {xpub[:20]}...")
                 addresses_with_indices, final_count = self.derive_addresses_with_gap_limit(xpub)
                 
-                # Cache the result with gap limit suffix to avoid conflicts
-                if self.use_async_cache:
-                    cache_key = f"{xpub}:gap_limit:{final_count}"
-                    address_list = [addr for addr, idx in addresses_with_indices]
-                    self.async_cache_manager.cache_addresses(cache_key, address_list)
+                address_list = [addr for addr, idx in addresses_with_indices]
+                self._store_cached_address_list(xpub, address_list)
                 
-                return {addr for addr, idx in addresses_with_indices}
+                return set(address_list)
             
             # Fallback to regular derivation
             derivation_count = 20
@@ -948,28 +1021,19 @@ class WalletBalanceAPI:
         
         # If gap limit detection is enabled, check for cached gap limit results first
         if self.enable_gap_limit:
-            for attempt in range(2):
-                for test_count in [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]:
-                    cache_key = f"{xpub}:gap_limit:{test_count}"
-                    cached_addresses = self.async_cache_manager.get_addresses(cache_key)
-                    if cached_addresses:
-                        return set(cached_addresses)
-                if attempt == 0 and hasattr(self.async_cache_manager, 'secure_cache_manager'):
-                    self.async_cache_manager.cache = self.async_cache_manager.secure_cache_manager.load_cache()
+            cached_addresses = self._get_cached_address_list(xpub)
+            if cached_addresses:
+                return set(cached_addresses)
 
-            # No cached gap limit results - run gap limit detection
+            # No cached results - run gap limit detection
             start_time = time.time()
             
             try:
                 addresses_with_indices, final_count = self.derive_addresses_with_gap_limit(xpub)
                 derivation_time = time.time() - start_time
                 
-                # Convert to address list for caching
                 address_list = [addr for addr, idx in addresses_with_indices]
-                
-                # Store in async cache with gap limit key
-                cache_key = f"{xpub}:gap_limit:{final_count}"
-                self.async_cache_manager.cache_addresses(cache_key, address_list)
+                self._store_cached_address_list(xpub, address_list)
                 print(f"💾 Cached {_count(len(address_list), 'address', 'addresses')} (gap limit, {derivation_time:.1f}s)")
                 
                 return set(address_list)
@@ -992,7 +1056,7 @@ class WalletBalanceAPI:
         print(f"💻 Async cache MISS for {xpub[:20]}... - deriving {_count(derivation_count, 'address', 'addresses')}...")
         start_time = time.time()
         
-        derived_addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
+        derived_addresses = self._derive_both_chains(xpub, derivation_count)
         derivation_time = time.time() - start_time
         
         # Convert to address list for caching
@@ -1017,7 +1081,7 @@ class WalletBalanceAPI:
         print(f"💾 Simple cache MISS for {xpub[:20]}... - deriving {_count(derivation_count, 'address', 'addresses')}...")
         start_time = time.time()
         
-        derived_addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
+        derived_addresses = self._derive_both_chains(xpub, derivation_count)
         
         derivation_time = time.time() - start_time
         
@@ -1076,9 +1140,12 @@ class WalletBalanceAPI:
             response.raise_for_status()
             data = response.json()
             
-            funded = data['chain_stats']['funded_txo_sum']
-            spent = data['chain_stats']['spent_txo_sum']
-            return (funded - spent) / 1e8
+            # Confirmed and unconfirmed together, which is the balance a
+            # wallet app shows: an incoming payment still in the mempool is
+            # already part of what this wallet holds, and a pending spend is
+            # already gone from it.
+            return (_net_sats(data.get('chain_stats'))
+                    + _net_sats(data.get('mempool_stats'))) / 1e8
         except requests.exceptions.ReadTimeout as e:
             print(f"⚠️ Timeout fetching balance for {address[:10]}... - skipping")
             if strict:
@@ -1133,11 +1200,17 @@ class WalletBalanceAPI:
             response.raise_for_status()
             data = response.json()
             
-            chain_stats = data.get('chain_stats', {})
-            total_received = chain_stats.get('funded_txo_sum', 0) / 1e8
-            total_spent = chain_stats.get('spent_txo_sum', 0) / 1e8
+            chain_stats = data.get('chain_stats') or {}
+            mempool_stats = data.get('mempool_stats') or {}
+            # Unconfirmed activity counts as usage: an address with only a
+            # pending payment on it is in use, and treating it as never used
+            # would let the gap limit stop short of it.
+            total_received = (chain_stats.get('funded_txo_sum', 0)
+                              + mempool_stats.get('funded_txo_sum', 0)) / 1e8
+            total_spent = (chain_stats.get('spent_txo_sum', 0)
+                           + mempool_stats.get('spent_txo_sum', 0)) / 1e8
             current_balance = total_received - total_spent
-            tx_count = chain_stats.get('tx_count', 0)
+            tx_count = chain_stats.get('tx_count', 0) + mempool_stats.get('tx_count', 0)
             
             return {
                 'address': address,
@@ -1201,17 +1274,13 @@ class WalletBalanceAPI:
                 time.sleep(0.5)
             print(f"✅ [BLOCKING] Gap limit detection completed for {xpub[:20]}... - proceeding with cached result")
             # Return cached result
-            for test_count in [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]:
-                cache_key = f"{xpub}:gap_limit:{test_count}"
-                if self.use_async_cache:
-                    cached_addresses = self.async_cache_manager.get_addresses(cache_key)
-                    if cached_addresses:
-                        addresses_with_indices = [(addr, i) for i, addr in enumerate(cached_addresses)]
-                        return addresses_with_indices, test_count
+            cached_addresses = self._get_cached_address_list(xpub)
+            if cached_addresses:
+                addresses_with_indices = [(addr, i) for i, addr in enumerate(cached_addresses)]
+                return addresses_with_indices, len(cached_addresses)
             # Fallback if no cached result found
             derivation_count = 20
-            addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
-            return addresses, derivation_count
+            return self._derive_both_chains(xpub, derivation_count), derivation_count * 2
         
         # Acquire lock and mark as active
         with self._gap_limit_lock:
@@ -1238,29 +1307,65 @@ class WalletBalanceAPI:
     
     def _perform_gap_limit_detection(self, xpub: str) -> Tuple[List[Tuple[str, int]], int]:
         """
-        Perform the actual gap limit detection (called by derive_addresses_with_gap_limit).
-        
-        Args:
-            xpub: Extended public key
-            
+        Scan both chains of an xpub and return every address they cover.
+
+        A wallet's balance is spread over its receive chain and its change
+        chain, so a scan of one chain alone reports whatever is left on the
+        receive addresses and silently omits the change - which, after any
+        spend, is where most of the balance sits.
+
         Returns:
-            Tuple of (addresses_with_indices, final_derivation_count)
+            Tuple of (addresses_with_indices, total_derivation_count)
         """
         if not self.enable_gap_limit:
             # Fall back to regular derivation
             derivation_count = 20
-            addresses = self.address_derivation.derive_addresses(xpub, derivation_count)
-            return addresses, derivation_count
+            return self._derive_both_chains(xpub, derivation_count), derivation_count * 2
+
+        merged = []
+        total_count = 0
+        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+            # Bootstrap expansion hunts for funds past a long run of unused
+            # addresses, which is a receive chain's problem: an imported
+            # wallet can have gaps there. Change addresses are handed out one
+            # per spend with no gaps, so the standard gap limit finds all of
+            # them and spares the change chain a 1000-address search on every
+            # wallet that has never spent.
+            bootstrap = (self.enable_bootstrap_search
+                         and chain == AddressDerivation.CHAIN_RECEIVE)
+            addresses, count = self._scan_chain(xpub, chain, bootstrap)
+            label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
+            print(f"   🔗 {label} chain: {_count(len(addresses), 'address', 'addresses')} scanned")
+            merged += [addr for addr, _ in addresses]
+            total_count += count
+
+        # Position in the merged list, so the two chains cannot hand back
+        # colliding derivation indices.
+        return [(addr, i) for i, addr in enumerate(merged)], total_count
+
+    def _scan_chain(self, xpub: str, chain: int, bootstrap: bool) -> Tuple[List[Tuple[str, int]], int]:
+        """
+        Apply gap limit detection to a single chain of an xpub.
+        
+        Args:
+            xpub: Extended public key
+            chain: AddressDerivation.CHAIN_RECEIVE or CHAIN_CHANGE
+            bootstrap: Whether to expand the search until funds are found
+            
+        Returns:
+            Tuple of (addresses_with_indices, final_derivation_count)
+        """
         
         # Get initial derivation count from config
         initial_count = 20
         current_count = initial_count
         
+        chain_label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
         if PRIVACY_UTILS_AVAILABLE:
             masked_xpub = BitcoinPrivacyMasker.mask_xpub(xpub)
-            print(f"👁️ Gap limit detection for {masked_xpub} (gap: {self.gap_limit})")
+            print(f"👁️ Gap limit detection for {masked_xpub} {chain_label} chain (gap: {self.gap_limit})")
         else:
-            print(f"👁️ Gap limit detection for {xpub[:20]}... (gap: {self.gap_limit})")
+            print(f"👁️ Gap limit detection for {xpub[:20]}... {chain_label} chain (gap: {self.gap_limit})")
 
         # Store all address information across iterations
         bootstrap_complete = False
@@ -1268,19 +1373,21 @@ class WalletBalanceAPI:
         addresses_with_indices = []  # Accumulated addresses across iterations
         last_derived_count = 0  # Track how many addresses we've already derived
 
-        if self.enable_bootstrap_search:
+        if bootstrap:
             
             while not bootstrap_complete:
                 # Only derive NEW addresses that we haven't derived yet
                 if current_count > last_derived_count:
                     if last_derived_count == 0:
                         # First iteration - derive initial batch
-                        new_addresses_batch = self.address_derivation.derive_addresses(xpub, current_count)
+                        new_addresses_batch = self.address_derivation.derive_addresses(
+                            xpub, current_count, chain=chain)
                         addresses_with_indices = new_addresses_batch
                     else:
                         # Subsequent iterations - derive only the additional addresses needed
                         increment_needed = current_count - last_derived_count
-                        new_addresses_batch = self.address_derivation.derive_addresses_range(xpub, last_derived_count, current_count)
+                        new_addresses_batch = self.address_derivation.derive_addresses_range(
+                            xpub, last_derived_count, current_count, chain=chain)
                         addresses_with_indices.extend(new_addresses_batch)
                     last_derived_count = current_count
                 
@@ -1408,7 +1515,8 @@ class WalletBalanceAPI:
             # Standard gap limit detection when bootstrap is disabled
             while True:
                 # Derive addresses for current count
-                addresses_with_indices = self.address_derivation.derive_addresses(xpub, current_count)
+                addresses_with_indices = self.address_derivation.derive_addresses(
+                    xpub, current_count, chain=chain)
                 
                 # Only check NEW addresses that haven't been processed yet
                 new_addresses = []
@@ -1467,7 +1575,7 @@ class WalletBalanceAPI:
         if not final_addresses:
             print(f"⚠️ WARNING: No addresses were derived from XPUB - this might indicate a problem")
             # Fallback to basic derivation
-            final_addresses = self.address_derivation.derive_addresses(xpub, 20)
+            final_addresses = self.address_derivation.derive_addresses(xpub, 20, chain=chain)
             current_count = 20
         
         # Report final results with detailed summary
@@ -1592,10 +1700,13 @@ class WalletBalanceAPI:
     
     def get_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
         """
-        Get confirmed BTC balance (in BTC) for an XPUB/ZPUB wallet by deriving addresses.
+        Get the BTC balance of an XPUB/YPUB/ZPUB wallet by deriving addresses.
+
+        Covers both chains and counts unconfirmed funds, so it matches what a
+        wallet app reports for the same key.
         
         Args:
-            xpub: Extended public key (xpub/zpub)
+            xpub: Extended public key (xpub/ypub/zpub)
             startup_mode: If True, use cached data only and skip expensive gap limit detection
             
         Returns:
