@@ -2209,22 +2209,13 @@ class WalletBalanceAPI:
                 })
                 return {"error": "No wallet addresses, XPUBs, or ZPUBs configured"}
             
-            # Extract simple list for conflict detection (backwards compatibility)
-            simple_wallet_list = [entry["address"] if isinstance(entry, dict) else entry for entry in entries_with_comments]
-            
-            # Check for address conflicts FIRST before processing balances
-            conflicts = self.detect_address_conflicts(simple_wallet_list)
-            if conflicts and conflicts.get("has_conflicts"):
-                return {"error": conflicts["error_message"], "conflicts": conflicts}
-            
             print(f"📊 Wallet scan: {_count(len(user_xpubs), 'extended key')}, "
                   f"{_count(len(user_addresses), 'address', 'addresses')}")
             
-            # 1. Ask about the plain addresses first. Each is a single lookup,
+            # 1. Ask about the plain addresses first. Each costs one lookup,
             # while deriving an extended key's addresses can run for minutes
-            # against an instance that paces them - so looking them up in that
-            # order left a one-call row marked as still scanning for the whole
-            # of the derivation, with nothing to show for the wait.
+            # against an instance that paces them, so a one-call row settles
+            # ahead of that work rather than waiting on it.
             # Each is reported as it settles, keyed by the address itself: the
             # balance broadcast at the end carries only the funded ones and is
             # matched to rows by the key they carry, so an address sitting at
@@ -2235,6 +2226,19 @@ class WalletBalanceAPI:
                 address_balance_by_addr[address] = balance
                 self._report_scan_progress(address, balance, 1,
                                            1 if balance > 0 else 0, True, total=1)
+
+            # Extract simple list for conflict detection (backwards compatibility)
+            simple_wallet_list = [entry["address"] if isinstance(entry, dict) else entry for entry in entries_with_comments]
+
+            # Checked after the single-call rows have reported. Detection
+            # derives every extended key in full to see which addresses it
+            # covers, and that derivation is the slow part of a scan - so it
+            # runs behind the plain lookups, which each cost one call and
+            # otherwise wait on work that has nothing to do with them. It still
+            # runs before any balance is totalled, which is what it guards.
+            conflicts = self.detect_address_conflicts(simple_wallet_list)
+            if conflicts and conflicts.get("has_conflicts"):
+                return {"error": conflicts["error_message"], "conflicts": conflicts}
 
             # 2. Fetch all addresses from all XPUBs/ZPUBs
             all_xpub_addresses = set()
