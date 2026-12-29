@@ -13,12 +13,14 @@ import traceback
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from utils.technical_config import (build_mempool_api_url, build_mempool_proxies,
+                                    build_isolated_mempool_proxies,
                                     apply_tor_identity, mempool_request_timeout)
 import hashlib
 import json
 import time
 import os
 import threading
+import random
 from typing import Dict, List, Optional, Union, Tuple, Set
 
 
@@ -58,7 +60,13 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 XPUB_GAP_LIMIT = 20                    # Number of consecutive unused addresses to stop derivation
 XPUB_ENABLE_BOOTSTRAP_SEARCH = True    # Enable enhanced bootstrap search for used addresses
 XPUB_BOOTSTRAP_INCREMENT = 20          # How many addresses to add per bootstrap iteration
-XPUB_BOOTSTRAP_MAX_ADDRESSES = 1000    # Maximum addresses to scan during bootstrap (increased for comprehensive search)
+# Ceiling for the bootstrap hunt, only reached by a key with no used address
+# anywhere - every lookup it makes is one that finds nothing. Matches
+# TechnicalConfig.XPUB_BOOTSTRAP_MAX_ADDRESSES, which the settings page
+# validates and which overrides this; the two disagreed, and this was the one
+# in force. Raise it from settings to import a wallet whose early addresses
+# were skipped.
+XPUB_BOOTSTRAP_MAX_ADDRESSES = 200
 XPUB_DERIVATION_INCREMENT = 20         # How many addresses to add per standard iteration
 
 # Bumped whenever a scan's derived address set changes shape, so a device
@@ -66,6 +74,52 @@ XPUB_DERIVATION_INCREMENT = 20         # How many addresses to add per standard 
 # v2 covers the change chain; a v1 list held receive addresses only and would
 # otherwise keep a wallet's balance short by whatever sits in its change.
 ADDRESS_CACHE_VERSION = 2
+
+# Prefixes of the extended public keys this code derives from: BIP44 legacy,
+# BIP49 wrapped segwit, BIP84 native segwit. Anything else in a wallet entry is
+# a plain address. Kept as one tuple because the test is made in several
+# places, and a key form missing from one of them is read as an address there -
+# which derives nothing and reports the wallet as empty.
+EXTENDED_KEY_PREFIXES = ("xpub", "ypub", "zpub")
+
+# How address lookups are paced, by who is answering them.
+#
+# Every address of a wallet is asked about at one server. Arriving together,
+# those lookups tell that server's operator which addresses belong to one
+# wallet - the derivation order gives away that they share an extended key,
+# and the balances give away the wallet's size. Tor hides whose wallet it is
+# and changes nothing about that grouping, because the requests still arrive
+# as one burst from one client.
+#
+# So the pacing follows mempool_is_private, the setting in which the user
+# confirms the instance is their own. Confirmed: the only observer is the
+# user's own node, so run flat out. Not confirmed, Tor or no Tor: one lookup
+# at a time, in random order, with a pause between them, so the set arrives
+# as unrelated traffic rather than as a wallet.
+PRIVATE_LOOKUP_WORKERS = 10
+
+# A few lookups may be in flight at once on an unconfirmed instance. Each still
+# gets a circuit of its own, so to that server they are separate clients, and
+# whether they overlap says no more about them than the order would. What it
+# buys is time: a circuit build dominates each lookup, and waiting for them one
+# after another put a full scan into the tens of minutes.
+PUBLIC_LOOKUP_WORKERS = 4
+
+# Stagger between starting one lookup and the next, randomised. An even cadence
+# would itself be a pattern, so the gap is drawn fresh each time.
+PUBLIC_LOOKUP_DELAY_RANGE = (0.5, 2.0)
+
+# Roughly what one lookup costs in wall time there: either the stagger, or a
+# share of the circuit build when the pool is the limit, whichever is slower.
+PUBLIC_LOOKUP_COST_SECS = max(
+    sum(PUBLIC_LOOKUP_DELAY_RANGE) / 2,
+    (sum(PUBLIC_LOOKUP_DELAY_RANGE) / 2 + 3.0) / PUBLIC_LOOKUP_WORKERS,
+)
+
+# How long a per-block check may take there. Blocks are ten minutes apart on
+# average but frequently much closer, so the check has to finish well inside
+# one or it is still running when the next arrives.
+PUBLIC_POLL_BUDGET_SECS = 240
 
 # Optional import for async cache - graceful fallback if not available
 try:
@@ -90,6 +144,32 @@ except ImportError:
 
 # Import mempool API for address stats
 from lib.mempool_api import MempoolAPI
+
+
+# Listeners that want to follow a wallet scan while it runs. Registered here
+# rather than handed to an instance because ImageRenderer - and with it the
+# WalletBalanceAPI it owns - is rebuilt whenever the configuration changes,
+# and a listener attached to one instance would stop being called.
+_scan_progress_listeners: List = []
+_scan_progress_lock = threading.Lock()
+
+
+def add_scan_progress_listener(callback) -> None:
+    """Call callback(event dict) as wallet scans progress."""
+    with _scan_progress_lock:
+        if callback not in _scan_progress_listeners:
+            _scan_progress_listeners.append(callback)
+
+
+def publish_scan_progress(event: Dict) -> None:
+    """Hand a scan progress event to every listener."""
+    with _scan_progress_lock:
+        listeners = list(_scan_progress_listeners)
+    for callback in listeners:
+        try:
+            callback(event)
+        except Exception as e:
+            print(f"⚠️ Scan progress listener failed: {e}")
 
 
 def _net_sats(stats: Optional[Dict]) -> int:
@@ -127,14 +207,64 @@ class WalletBalanceAPI:
         Returns:
             List of usage info dicts for each address
         """
+        # Same pacing as a balance lookup: these hit the same endpoint and
+        # name the same addresses, so a burst of them groups a wallet just as
+        # plainly. Order is kept because the caller matches results by index.
         results = []
+        private = self._instance_is_private()
+        isolate = not private and bool(self.mempool_proxies)
+        asked = 0
         for i, address in enumerate(addresses):
-            info = self.get_address_usage_info(address)
+            remembered = self._remembered_as_unused(address)
+            if remembered is not None:
+                results.append(remembered)
+                continue
+            if asked:
+                time.sleep(0.05 if private else self._lookup_pause())
+            asked += 1
+            proxies = (build_isolated_mempool_proxies(self.config)
+                       if isolate else None)
+            info = self.get_address_usage_info(address, proxies=proxies)
+            self._remember_usage(address, info)
             results.append(info)
-            # Add a small delay between requests to avoid overwhelming the server/proxy
-            if i < len(addresses) - 1:
-                time.sleep(0.05)
+        skipped = len(addresses) - asked
+        if skipped:
+            print(f"   💤 {_count(skipped, 'address', 'addresses')} already known "
+                  f"to have no history - not asked again")
         return results
+
+    def _remembered_as_unused(self, address: str) -> Optional[Dict]:
+        """A stand-in result for an address known to have no history, or None.
+
+        Only ever returned for an address with no history whatsoever. One that
+        has been used is never answered from here, because its balance can
+        change and the answer would go stale.
+        """
+        seen = self._unused_seen_at.get(address)
+        if seen is None:
+            return None
+        if time.time() - seen > self.address_ignore_interval_hours * 3600:
+            self._unused_seen_at.pop(address, None)
+            return None
+        return {
+            'address': address,
+            'current_balance': 0,
+            'total_received': 0,
+            'total_spent': 0,
+            'tx_count': 0,
+            'was_ever_used': False,
+            'is_spent_address': False,
+        }
+
+    def _remember_usage(self, address: str, info: Dict) -> None:
+        """Note an address as having no history, or forget that it had none."""
+        never_used = (not info.get('was_ever_used')
+                      and not info.get('tx_count')
+                      and not info.get('total_received'))
+        if never_used:
+            self._unused_seen_at[address] = time.time()
+        else:
+            self._unused_seen_at.pop(address, None)
     """API client for Bitcoin wallet balance monitoring with deduplication and address caching."""
     
     def __init__(self, config: Dict = None, use_async_cache: bool = True):
@@ -210,16 +340,34 @@ class WalletBalanceAPI:
         self._balance_cache = {}
         self._balance_cache_timeout = 60  # Cache balance for 60 seconds by default
         
-        # Initialize gap limit detection using constants
-        self.enable_gap_limit = True
-        self.gap_limit = XPUB_GAP_LIMIT
-        self.derivation_increment = XPUB_DERIVATION_INCREMENT
-        self.address_ignore_interval_hours = 72
+        # Gap limit detection, from the user's settings. The stopping rule is
+        # the gap limit: a scan ends once that many consecutive addresses have
+        # no balance and never had one. Bootstrap expansion only overrides it
+        # while no used address has been seen at all, which is how a wallet
+        # whose first addresses were skipped still gets found.
+        self.enable_gap_limit = bool(self.config.get('xpub_enable_gap_limit', True))
+        self.gap_limit = int(self.config.get('xpub_gap_limit_last_n', XPUB_GAP_LIMIT))
+        self.derivation_increment = int(self.config.get('xpub_gap_limit_increment',
+                                                        XPUB_DERIVATION_INCREMENT))
+        # How long an address that has never been used may be taken as still
+        # unused without asking again. The gap limit re-probes the same run of
+        # empty addresses on every scan, and an address with no history has
+        # nothing to report until someone pays it - so re-asking mostly spends
+        # requests, and on an instance that is not the user's own it also
+        # re-states which addresses are being watched. A first payment to one
+        # is still seen: the monitoring pass checks balances every block, and
+        # this only shortens the usage probe the gap limit makes.
+        self.address_ignore_interval_hours = float(
+            self.config.get('xpub_unused_address_ttl_hours', 72))
+        # address -> when it was last confirmed to have no history at all.
+        self._unused_seen_at: Dict[str, float] = {}
         
-        # Enhanced gap limit detection parameters using constants
-        self.enable_bootstrap_search = XPUB_ENABLE_BOOTSTRAP_SEARCH
-        self.bootstrap_increment = XPUB_BOOTSTRAP_INCREMENT
-        self.bootstrap_max_addresses = XPUB_BOOTSTRAP_MAX_ADDRESSES
+        self.enable_bootstrap_search = bool(self.config.get('xpub_enable_bootstrap_search',
+                                                            XPUB_ENABLE_BOOTSTRAP_SEARCH))
+        self.bootstrap_increment = int(self.config.get('xpub_bootstrap_increment',
+                                                       XPUB_BOOTSTRAP_INCREMENT))
+        self.bootstrap_max_addresses = int(self.config.get('xpub_bootstrap_max_addresses',
+                                                           XPUB_BOOTSTRAP_MAX_ADDRESSES))
         
         # Debug gap limit settings - only show if this API will actually be used
         # Note: This message is logged at init time, actual usage determined by config later
@@ -304,6 +452,163 @@ class WalletBalanceAPI:
             traceback.print_exc()
             return 0.0
     
+    def get_watched_addresses(self) -> List[str]:
+        """
+        Every address worth following for this configuration.
+
+        The plain addresses as configured, plus the monitoring set each key's
+        last scan settled on. Read from cache only: working it out properly
+        means deriving and scanning, and this is called to set up a
+        subscription, not to produce a balance.
+        """
+        watched = []
+        try:
+            _, user_addresses, user_xpubs = self._parse_wallet_entries()
+        except Exception as e:
+            print(f"⚠️ Could not read wallet entries: {e}")
+            return []
+
+        watched.extend(a for a in user_addresses if isinstance(a, str))
+        for xpub in user_xpubs:
+            cache_data = self._load_optimized_balance_cache(xpub) or {}
+            watched.extend(cache_data.get('monitoring_addresses') or [])
+
+        # Order preserved, duplicates dropped: a key and a plain address can
+        # name the same output.
+        return list(dict.fromkeys(a for a in watched if a))
+
+    def _poll_slice(self, monitoring_addresses: List[str], funded: List[str],
+                    cursor: int) -> Tuple[List[str], int]:
+        """
+        The addresses to check this block, and where to resume next time.
+
+        On the user's own instance every address is checked every block. On
+        anybody else's each check is spaced and takes a circuit of its own, so
+        checking them all would still be running when the next block arrived.
+        Instead the funded addresses are checked every time - they are few, and
+        they are where a spend shows - and the rest take turns, so the whole
+        set is covered over several blocks and nothing goes unwatched for long.
+        """
+        if self._instance_is_private() or not monitoring_addresses:
+            return list(monitoring_addresses), 0
+
+        budget = max(1, int(PUBLIC_POLL_BUDGET_SECS / PUBLIC_LOOKUP_COST_SECS))
+        funded_set = [a for a in monitoring_addresses if a in set(funded)]
+        rest = [a for a in monitoring_addresses if a not in set(funded_set)]
+
+        room = max(1, budget - len(funded_set))
+        if not rest:
+            return funded_set[:budget], 0
+
+        cursor = cursor % len(rest) if rest else 0
+        take = min(room, len(rest))
+        # Wrap around the end so the rotation is continuous.
+        slice_ = [rest[(cursor + i) % len(rest)] for i in range(take)]
+        next_cursor = (cursor + take) % len(rest)
+
+        blocks_for_full_sweep = max(1, -(-len(rest) // take))
+        print(f"🔒 [PRIVACY] Checking {_count(len(funded_set), 'funded address', 'funded addresses')} "
+              f"plus {take} of {len(rest)} others this block "
+              f"(full sweep every {blocks_for_full_sweep} blocks)")
+        return funded_set + slice_, next_cursor
+
+    def _report_scan_progress(self, key: str, balance: float, scanned: int,
+                              found: int, done: bool, total: Optional[int] = None) -> None:
+        """
+        Announce how far a wallet scan has got.
+
+        A scan can run for minutes, and until it ends the figure on screen is
+        not the wallet's balance but whatever has been counted so far. The
+        settings page uses these to keep a row marked as still scanning and to
+        let the number climb as funded addresses turn up, so a freshly added
+        key does not just sit at 0.00000000 looking finished and wrong.
+        """
+        publish_scan_progress({
+            'key': key,
+            'balance_btc': round(float(balance), 8),
+            'scanned': scanned,
+            'total': total,
+            'found': found,
+            'done': bool(done),
+        })
+
+    def _instance_is_private(self) -> bool:
+        """
+        True when the user has confirmed the mempool instance is their own.
+
+        The setting defaults to false and the settings page clears it whenever
+        the host changes, so anything unconfirmed counts as somebody else's
+        server - including a public instance reached over Tor.
+        """
+        return bool(self.config.get('mempool_is_private', False))
+
+    def _lookup_pause(self) -> float:
+        """Seconds to wait before the next address lookup."""
+        if self._instance_is_private():
+            return 0.0
+        return random.uniform(*PUBLIC_LOOKUP_DELAY_RANGE)
+
+    def _iter_address_balances(self, addresses, strict: bool = True):
+        """
+        Yield (address, balance) for each address, balance None if unknown.
+
+        On the user's own instance the lookups run in parallel. On anybody
+        else's they go one at a time in random order with a pause between, so
+        that the wallet's addresses do not arrive there as one recognisable
+        group. Callers that stop early make fewer lookups either way, which is
+        why this is a generator.
+        """
+        addresses = list(addresses)
+        if not addresses:
+            return
+
+        def fetch(address, proxies=None):
+            try:
+                return address, self.get_address_balance(address, strict=strict,
+                                                         proxies=proxies)
+            except BalanceFetchError:
+                return address, None
+            except Exception as e:
+                print(f"⚠️ [BALANCE] Error fetching balance for {address}: {e}")
+                return address, None
+
+        if self._instance_is_private():
+            import concurrent.futures
+            workers = min(len(addresses), PRIVATE_LOOKUP_WORKERS)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(fetch, addr) for addr in addresses]
+                for future in concurrent.futures.as_completed(futures):
+                    yield future.result()
+            return
+
+        # Random order so that the sequence of lookups does not retrace the
+        # derivation order and label the addresses as one wallet's.
+        shuffled = random.sample(addresses, len(addresses))
+        low, high = PUBLIC_LOOKUP_DELAY_RANGE
+        isolate = bool(self.mempool_proxies)
+        how = "own circuit each" if isolate else "shared source address - Tor is off"
+        print(f"🔒 [PRIVACY] Pacing {_count(len(shuffled), 'lookup', 'lookups')} "
+              f"over an unconfirmed instance ({low:.1f}-{high:.1f}s apart, "
+              f"{PUBLIC_LOOKUP_WORKERS} at a time, random order, {how})")
+        if not isolate:
+            print("   ⚠️ Without Tor these lookups share one address, so the server "
+                  "can still read them as one wallet. Use Tor, or your own instance.")
+
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(len(shuffled), PUBLIC_LOOKUP_WORKERS)) as pool:
+            futures = []
+            for i, address in enumerate(shuffled):
+                if i:
+                    time.sleep(self._lookup_pause())
+                # A fresh SOCKS identity per lookup, so each leaves by its own
+                # circuit and the set does not read as one client's.
+                proxies = (build_isolated_mempool_proxies(self.config)
+                           if isolate else None)
+                futures.append(pool.submit(fetch, address, proxies))
+            for future in concurrent.futures.as_completed(futures):
+                yield future.result()
+
     def _first_batch_of_each_chain(self, xpub: str, address_list: List[str],
                                    batch: int = 20) -> List[str]:
         """
@@ -577,10 +882,16 @@ class WalletBalanceAPI:
                     total_derived = cache_data.get('final_address_count', len(monitoring_addresses))
                     last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
                     
-                    for i, addr in enumerate(monitoring_addresses):
-                        try:
-                            current_balance = self.get_address_balance(addr, strict=True)
-                        except BalanceFetchError:
+                    # The lookups may come back in any order, so an address's
+                    # place in the derived list has to be looked up, not counted.
+                    position = {addr: i for i, addr in enumerate(monitoring_addresses)}
+                    to_check, next_cursor = self._poll_slice(
+                        monitoring_addresses,
+                        [a for a, b in cached_balances.items() if b and b > 0],
+                        int(cache_data.get('monitor_cursor', 0) or 0))
+                    for addr, current_balance in self._iter_address_balances(
+                            to_check, strict=True):
+                        if current_balance is None:
                             # Unreachable is not 0 BTC: keep the cached total and
                             # check again on the next scan.
                             total_balance = cache_data.get('total_balance', 0.0)
@@ -594,7 +905,7 @@ class WalletBalanceAPI:
                             balance_changed = True
                             
                             # Check if this address is in the last batch (trigger bootstrap expansion)
-                            address_index = i  # This is approximate, we might need more precise index calculation
+                            address_index = position.get(addr, 0)
                             if address_index >= last_batch_start:
                                 print(f"🚀 [EXPANSION] Transaction detected in last batch (index ~{address_index}) - bootstrap expansion needed!")
                                 bootstrap_expansion_needed = True
@@ -603,6 +914,15 @@ class WalletBalanceAPI:
                     if not balance_changed:
                         # All monitored addresses unchanged - return cached total
                         total_balance = cache_data.get('total_balance', 0.0)
+                        # Remember what the rotation has covered, and the
+                        # balances it saw, so the next block carries on from
+                        # here instead of re-checking the same addresses.
+                        if next_cursor != cache_data.get('monitor_cursor'):
+                            cache_data['monitor_cursor'] = next_cursor
+                            merged = dict(cached_balances)
+                            merged.update(current_monitored_balances)
+                            cache_data['address_balances'] = merged
+                            self._save_optimized_balance_cache(xpub, cache_data)
                         cache_days_remaining = ((cache_valid_seconds - (current_time - cache_data['last_full_scan'])) / (24 * 60 * 60))
                         print(f"✅ [EXTENDED] Cached balance valid: {total_balance:.8f} BTC (expires in {cache_days_remaining:.1f} days)")
                         return total_balance
@@ -645,36 +965,32 @@ class WalletBalanceAPI:
 
             print(f"🚀 [BALANCE] Scanning {_count(len(addresses), 'address', 'addresses')} for XPUB balance calculation...")
 
-            # Use parallel processing for better performance
-            import concurrent.futures
-            def fetch_address_balance(address):
+            scanned = 0
+            self._report_scan_progress(xpub, 0.0, 0, 0, False, total=len(addresses))
+            for address, balance in self._iter_address_balances(addresses, strict=True):
+                scanned += 1
+                if balance is None:
+                    failed_addresses.append(address)
+                    continue
+                address_balances[address] = balance
                 try:
-                    balance = self.get_address_balance(address, strict=True)
-                    if balance > 0:
-                        print(f"💰 [BALANCE] Found balance: {address[:10]}...{address[-10:]} = {balance:.8f} BTC")
-                    return address, balance
-                except Exception as e:
-                    if not isinstance(e, BalanceFetchError):
-                        print(f"⚠️ [BALANCE] Error fetching balance for {address}: {e}")
-                    return address, None
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(addresses), 10)) as executor:
-                future_to_address = {executor.submit(fetch_address_balance, addr): addr for addr in addresses}
-
-                for future in concurrent.futures.as_completed(future_to_address):
-                    address, balance = future.result()
-                    if balance is None:
-                        failed_addresses.append(address)
-                        continue
-                    address_balances[address] = balance
-                    try:
-                        balance_float = float(balance)
-                    except (ValueError, TypeError):
-                        print(f"⚠️ Non-numeric balance for address {address}: {balance}")
-                        balance_float = 0.0
-                    if balance_float > 0:
-                        funded_addresses.append(address)
-                        total_balance += balance_float
+                    balance_float = float(balance)
+                except (ValueError, TypeError):
+                    print(f"⚠️ Non-numeric balance for address {address}: {balance}")
+                    balance_float = 0.0
+                if balance_float > 0:
+                    print(f"💰 [BALANCE] Found balance: {address[:10]}...{address[-10:]} = {balance_float:.8f} BTC")
+                    funded_addresses.append(address)
+                    total_balance += balance_float
+                    # Every find moves the figure, so every find is reported.
+                    self._report_scan_progress(xpub, total_balance, scanned,
+                                               len(funded_addresses), False,
+                                               total=len(addresses))
+                elif scanned % 10 == 0:
+                    # Otherwise often enough that the row shows progress.
+                    self._report_scan_progress(xpub, total_balance, scanned,
+                                               len(funded_addresses), False,
+                                               total=len(addresses))
 
             if failed_addresses:
                 # A partial sum would be cached as the balance for 50 days.
@@ -682,74 +998,44 @@ class WalletBalanceAPI:
                 print(f"⚠️ [BALANCE] {_count(len(failed_addresses), 'address', 'addresses')} could not be checked - balance cache left unchanged, retrying next scan")
                 if previous_total is not None:
                     print(f"   Keeping previous balance {previous_total:.8f} BTC")
+                    self._report_scan_progress(xpub, previous_total, scanned,
+                                               len(funded_addresses), True,
+                                               total=len(addresses))
                     return previous_total
                 print(f"   No previous balance - showing partial result {total_balance:.8f} BTC")
+                self._report_scan_progress(xpub, total_balance, scanned,
+                                           len(funded_addresses), True,
+                                           total=len(addresses))
                 return total_balance
 
             # Sort addresses by derivation index to determine monitoring range
             address_list = self._addresses_in_derivation_order(xpub, addresses)
             
-            # Extended monitoring: all derived addresses EXCEPT spent addresses (used in past, 0 balance now)
+            # Monitoring watches every derived address of a funded wallet,
+            # whatever each one's history. An address used before and empty now
+            # can be paid again - a payer reusing an old invoice, or the owner
+            # handing the same address out twice - and between full scans this
+            # watch is the only thing that would notice.
+            #
+            # Which addresses those are is decided from the balances the scan
+            # just fetched. Asking the server again, per address, to sort them
+            # into used and never-used bought nothing that changes the outcome
+            # and doubled both the time a scan takes and the number of times
+            # the wallet's addresses are named to whoever answers.
             monitoring_addresses = []
-            if funded_addresses:
-                # Categorize addresses to determine monitoring strategy
-                funded_indices = []
-                spent_indices = []  # Used in past but 0 balance now (avoid reuse)
-                never_used_indices = []
-                
-                # Collect address categories
-                for i, address in enumerate(address_list):
-                    try:
-                        # Fetched just above; asking again only adds a request that can fail
-                        balance = address_balances.get(address, 0.0)
-                        # Check if address was ever used (has transaction history)
-                        addr_usage_info = self.get_address_usage_info(address)
-                        tx_count = addr_usage_info.get('tx_count', 0)
-                        
-                        if balance > 0:
-                            funded_indices.append(i)
-                        elif tx_count > 0 and balance == 0:
-                            # Spent address (used in past but empty now) - EXCLUDE from monitoring
-                            spent_indices.append(i)
-                        else:
-                            # Never used address - include in monitoring
-                            never_used_indices.append(i)
-                        
-                        # Add a small delay to avoid overwhelming the server
-                        time.sleep(0.05)
-                            
-                    except Exception as e:
-                        print(f"⚠️ Error checking address {address[:10]}...{address[-10:]}: {e}")
-                        # If we can't check, assume never used (safer for monitoring)
-                        never_used_indices.append(i)
-                        continue
-                
-                if funded_indices or never_used_indices:
-                    # Monitoring strategy: every derived address, whatever its
-                    # history. A spent address - used before, empty now - can be
-                    # paid again, by a payer reusing an old invoice or by the
-                    # owner handing the address out twice, and between full
-                    # scans this watch is the only thing that would notice. The
-                    # mempool server was already asked about each of these
-                    # during the scan, so asking again reveals nothing further
-                    # about the wallet.
-                    
-                    total_derived = len(address_list)
-                    last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
-                    
-                    monitoring_addresses.extend(address_list[:total_derived])
-                    
-                    print(f"📍 Monitoring {_count(len(monitoring_addresses), 'address', 'addresses')}")
-                    print(f"   💰 Active addresses: {len(funded_indices)} (with positive balance)")
-                    print(f"   ⭕ Never used addresses: {len(never_used_indices)} (available for future use)")
-                    print(f"   📝 Spent addresses: {len(spent_indices)} (watched in case they are paid again)")
-                    print(f"   🎯 Last batch: indices {last_batch_start}-{total_derived-1} (monitoring for new transactions)")
-                else:
-                    # No active addresses found - monitor first batch
-                    monitoring_addresses = self._first_batch_of_each_chain(xpub, address_list)
-                    print(f"📍 No active addresses - monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} from the head of each chain")
+            total_derived = len(address_list)
+            last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
+            funded_count = sum(1 for a in address_list if address_balances.get(a, 0.0) > 0)
+
+            if funded_count and total_derived:
+                monitoring_addresses = list(address_list)
+                print(f"📍 Monitoring {_count(len(monitoring_addresses), 'address', 'addresses')}")
+                print(f"   💰 Funded: {funded_count}")
+                print(f"   ⭕ Empty: {total_derived - funded_count} (watched for incoming payments)")
+                print(f"   🎯 Last batch: indices {last_batch_start}-{total_derived-1} (monitoring for new transactions)")
             else:
-                # No funded addresses - monitor first batch
+                # Nothing funded to follow: watch where a first payment would
+                # land instead of every address the bootstrap search covered.
                 monitoring_addresses = self._first_batch_of_each_chain(xpub, address_list)
                 print(f"📍 No funded addresses - monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} from the head of each chain")
             
@@ -758,6 +1044,7 @@ class WalletBalanceAPI:
                 'last_full_scan': current_time,
                 'total_balance': total_balance,
                 'monitoring_addresses': monitoring_addresses,
+                'monitor_cursor': 0,
                 'address_balances': address_balances,
                 'scan_address_count': len(addresses),
                 'funded_address_count': len(funded_addresses),
@@ -770,6 +1057,11 @@ class WalletBalanceAPI:
             
             self._save_optimized_balance_cache(xpub, cache_data)
             
+            # The gap limit has been satisfied, so this figure is the wallet's
+            # balance rather than a running total: the page can stop waiting.
+            self._report_scan_progress(xpub, total_balance, len(addresses),
+                                       len(funded_addresses), True,
+                                       total=len(addresses))
             print(f"✅ [BALANCE] Final balance calculation complete for {xpub[:20]}...")
             print(f"   💾 Total addresses scanned: {len(addresses)}")
             print(f"   💰 Addresses with balance: {len(funded_addresses)}")
@@ -875,8 +1167,8 @@ class WalletBalanceAPI:
         """
         try:
             # Separate XPUBs/ZPUBs and regular addresses
-            user_xpubs = [entry for entry in wallet_entries if entry.lower().startswith(("xpub", "zpub"))]
-            user_addresses = [entry for entry in wallet_entries if not entry.lower().startswith(("xpub", "zpub"))]
+            user_xpubs = [entry for entry in wallet_entries if entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
+            user_addresses = [entry for entry in wallet_entries if not entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
             
             if not user_xpubs or not user_addresses:
                 return None  # No potential for conflicts
@@ -1094,7 +1386,8 @@ class WalletBalanceAPI:
         
         return address_set
     
-    def get_address_balance(self, address: str, strict: bool = False) -> float:
+    def get_address_balance(self, address: str, strict: bool = False,
+                            proxies: Optional[Dict] = None) -> float:
         """
         Get confirmed BTC balance (in BTC) of a single address.
 
@@ -1135,7 +1428,7 @@ class WalletBalanceAPI:
                 url, timeout=mempool_request_timeout(30, self.mempool_proxies),
                 # Per request rather than the session's copy, so a circuit
                 # rotation reaches a session built once at construction.
-                proxies=apply_tor_identity(self.mempool_proxies),
+                proxies=proxies if proxies is not None else apply_tor_identity(self.mempool_proxies),
                 verify=self.mempool_verify_ssl)
             response.raise_for_status()
             data = response.json()
@@ -1164,7 +1457,7 @@ class WalletBalanceAPI:
                 raise BalanceFetchError(address) from e
             return 0.0
 
-    def get_address_usage_info(self, address: str) -> Dict:
+    def get_address_usage_info(self, address: str, proxies: Optional[Dict] = None) -> Dict:
         """
         Get detailed usage information for a single address.
         
@@ -1195,7 +1488,7 @@ class WalletBalanceAPI:
                 url, timeout=mempool_request_timeout(30, self.mempool_proxies),
                 # Per request rather than the session's copy, so a circuit
                 # rotation reaches a session built once at construction.
-                proxies=apply_tor_identity(self.mempool_proxies),
+                proxies=proxies if proxies is not None else apply_tor_identity(self.mempool_proxies),
                 verify=self.mempool_verify_ssl)
             response.raise_for_status()
             data = response.json()
@@ -1658,14 +1951,14 @@ class WalletBalanceAPI:
             for entry in wallet_entries_with_comments:
                 if isinstance(entry, dict) and "address" in entry:
                     address = entry["address"]
-                    if address.lower().startswith(("xpub", "zpub")):
+                    if address.lower().startswith(EXTENDED_KEY_PREFIXES):
                         user_xpubs.append(address)
                     else:
                         user_addresses.append(address)
                 else:
                     # Fallback for malformed entries
                     if isinstance(entry, str):
-                        if entry.lower().startswith(("xpub", "zpub")):
+                        if entry.lower().startswith(EXTENDED_KEY_PREFIXES):
                             user_xpubs.append(entry)
                         else:
                             user_addresses.append(entry)
@@ -1683,7 +1976,7 @@ class WalletBalanceAPI:
         for entry in wallet_entries:
             if isinstance(entry, str):
                 # Auto-detect type
-                entry_type = "xpub" if entry.lower().startswith(("xpub", "zpub")) else "address"
+                entry_type = "xpub" if entry.lower().startswith(EXTENDED_KEY_PREFIXES) else "address"
                 
                 entries_with_comments.append({
                     "address": entry,
@@ -1691,7 +1984,7 @@ class WalletBalanceAPI:
                     "type": entry_type
                 })
                 
-                if entry.lower().startswith(("xpub", "zpub")):
+                if entry.lower().startswith(EXTENDED_KEY_PREFIXES):
                     user_xpubs.append(entry)
                 else:
                     user_addresses.append(entry)
@@ -1758,28 +2051,21 @@ class WalletBalanceAPI:
             addresses_with_balance = 0
             
             if len(addresses) > 1:  # Use parallel processing for 2+ addresses (was 10)
-                print(f"🚀 [PARALLEL] Fetching balances for {_count(len(addresses), 'address', 'addresses')}...")
-                
-                def fetch_address_balance(address):
-                    """Fetch balance for a single address."""
-                    try:
-                        balance = self.get_address_balance(address)
-                        return address, balance
-                    except Exception as e:
-                        print(f"⚠️ Error fetching balance for {address}: {e}")
-                        return address, 0.0
-                
-                # Use ThreadPoolExecutor for parallel address balance fetching
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(addresses), 10)) as executor:
-                    # Submit all address balance requests
-                    future_to_address = {executor.submit(fetch_address_balance, addr): addr for addr in addresses}
-                    
-                    # Collect results
-                    for future in concurrent.futures.as_completed(future_to_address):
-                        address, balance = future.result()
-                        if balance > 0:
-                            total_balance += balance
-                            addresses_with_balance += 1
+                print(f"🚀 Fetching balances for {_count(len(addresses), 'address', 'addresses')}...")
+                scanned = 0
+                self._report_scan_progress(xpub, 0.0, 0, 0, False, total=len(addresses))
+                for address, balance in self._iter_address_balances(addresses, strict=False):
+                    scanned += 1
+                    if balance:
+                        total_balance += balance
+                        addresses_with_balance += 1
+                        self._report_scan_progress(xpub, total_balance, scanned,
+                                                   addresses_with_balance, False,
+                                                   total=len(addresses))
+                    elif scanned % 10 == 0:
+                        self._report_scan_progress(xpub, total_balance, scanned,
+                                                   addresses_with_balance, False,
+                                                   total=len(addresses))
             else:
                 # Sequential processing for smaller address sets
                 for address in addresses:
@@ -1788,6 +2074,9 @@ class WalletBalanceAPI:
                         total_balance += balance
                         addresses_with_balance += 1
             
+            self._report_scan_progress(xpub, total_balance, len(addresses),
+                                       addresses_with_balance, True,
+                                       total=len(addresses))
             print(f"✅ XPUB/ZPUB {xpub[:20]}... total: {total_balance:.8f} BTC from {addresses_with_balance}/{_count(len(addresses), 'address', 'addresses')}")
             
             # Cache the balance for future requests (but not in startup mode)

@@ -67,6 +67,12 @@ class BlockRewardMonitor:
         # Called after every connection opens, to ask whether the chain moved
         # while it was down. Assigned by the app, which owns the answer.
         self.on_reconnect = None
+        # Wallet addresses this connection asks the server to push activity
+        # for, and who to tell when it does. Only ever populated for an
+        # instance the user has confirmed is their own - see
+        # _wallet_tracking_addresses() for why.
+        self._tracked_wallet_addresses = []
+        self.on_wallet_activity = None
         tor_recovery.on_rotation(self._on_circuit_rotated)
         self.monitoring_thread = None
         self.running = False
@@ -670,6 +676,48 @@ class BlockRewardMonitor:
                 print(f"⚙️ Reconnecting in {delay} seconds...")
                 time.sleep(delay)
     
+    def set_tracked_wallet_addresses(self, addresses):
+        """Replace the wallet addresses this connection follows."""
+        new = [a for a in dict.fromkeys(addresses or []) if a]
+        if new == self._tracked_wallet_addresses:
+            return
+        self._tracked_wallet_addresses = new
+        if self.ws:
+            try:
+                self._send_wallet_tracking(self.ws)
+            except Exception as e:
+                print(f"⚠️ Could not update tracked addresses: {e}")
+
+    def _wallet_tracking_addresses(self):
+        """The addresses to ask the server to push activity for.
+
+        Empty for any instance the user has not confirmed is their own, and
+        deliberately so. Tracking names every address of a wallet in a single
+        message on a single socket, which is the most concentrated form of the
+        very disclosure the paced lookups exist to avoid - and nothing can
+        spread it out, because it is one connection by construction. On
+        somebody else's server the balance is polled instead, slower.
+        """
+        config = self.config_manager.get_current_config() if self.config_manager else {}
+        if not config.get("mempool_is_private", False):
+            return []
+        limit = int(config.get("mempool_max_tracked_addresses", 100) or 100)
+        return self._tracked_wallet_addresses[:max(0, limit)]
+
+    def _send_wallet_tracking(self, ws):
+        """Subscribe to wallet address activity, where that is allowed."""
+        addresses = self._wallet_tracking_addresses()
+        if not addresses:
+            return
+        ws.send(json.dumps({"track-addresses": addresses}))
+        print(f"👛 Following {len(addresses)} wallet "
+              f"{'address' if len(addresses) == 1 else 'addresses'} on this connection")
+        total = len(self._tracked_wallet_addresses)
+        if total > len(addresses):
+            print(f"   ⚠️ {total - len(addresses)} more are watched by polling only - "
+                  f"raise mempool_max_tracked_addresses, and MAX_TRACKED_ADDRESSES "
+                  f"on the instance, to follow them all")
+
     def _on_open(self, ws):
         """WebSocket connection opened."""
         self._ws_opened_at = time.time()
@@ -677,6 +725,13 @@ class BlockRewardMonitor:
         # socket clears an outage even if no block arrives for ten minutes.
         tor_recovery.record_success()
         ws.send(json.dumps({"action": "want", "data": ["blocks"]}))
+
+        # A subscription lasts only as long as the connection, so it is renewed
+        # on every open rather than once at startup.
+        try:
+            self._send_wallet_tracking(ws)
+        except Exception as e:
+            print(f"⚠️ Could not subscribe to wallet addresses: {e}")
 
         # A subscription delivers what happens next, not what already happened.
         # A block found while the socket was down is simply never sent, so the
@@ -699,10 +754,58 @@ class BlockRewardMonitor:
         except Exception as e:
             print(f"⚠️ Reconnect catch-up failed: {e}")
     
+    # Fields a tracked-address subscription arrives under. The single-address
+    # and multi-address subscriptions report under different names, and the
+    # server decides which it sends, so all of them are accepted.
+    _WALLET_ACTIVITY_FIELDS = ("address-transactions", "block-transactions",
+                               "multi-address-transactions")
+
+    def _handle_wallet_activity(self, data):
+        """Act on a tracked address being paid or spent from.
+
+        True when the message was wallet activity, so the caller knows it has
+        been dealt with.
+        """
+        present = [f for f in self._WALLET_ACTIVITY_FIELDS if data.get(f)]
+        if not present:
+            return False
+
+        # The payloads differ in shape between the subscriptions, so the count
+        # is only for the log - what matters is that something moved.
+        moved = 0
+        for field in present:
+            payload = data.get(field)
+            if isinstance(payload, list):
+                moved += len(payload)
+            elif isinstance(payload, dict):
+                moved += sum(len(v) for v in payload.values() if isinstance(v, list))
+        confirmed = "block-transactions" in present
+        print(f"👛 Wallet activity: {moved or 'some'} "
+              f"{'confirmed' if confirmed else 'unconfirmed'} "
+              f"{'transaction' if moved == 1 else 'transactions'}")
+
+        callback = self.on_wallet_activity
+        if callback:
+            # On its own thread: this one is the reader, and refreshing a
+            # balance makes REST calls that would hold every later message
+            # behind them.
+            threading.Thread(target=self._run_wallet_activity,
+                             args=(callback, confirmed), daemon=True).start()
+        return True
+
+    def _run_wallet_activity(self, callback, confirmed):
+        """Run the app's wallet refresh without disturbing the connection."""
+        try:
+            callback(confirmed)
+        except Exception as e:
+            print(f"⚠️ Wallet activity handler failed: {e}")
+
     def _on_message(self, ws, message):
         """Handle WebSocket message."""
         try:
             data = json.loads(message)
+            if self._handle_wallet_activity(data):
+                return
             if data.get("block"):
                 block_hash = data["block"]["id"]
                 block_height = data["block"].get("height")

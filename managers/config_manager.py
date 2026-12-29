@@ -343,6 +343,30 @@ class ConfigManager:
             "number_format": "eu",
             "prioritize_large_scaled_meme": True,
             "mempool_is_private": False,
+            # Wallet scanning. The gap limit is the stopping rule: a scan ends
+            # once this many consecutive addresses have no balance and never
+            # had one. Bootstrap expansion overrides it only while no used
+            # address has been seen at all, so a wallet whose first addresses
+            # were skipped is still found; its ceiling bounds that search.
+            #
+            # These carry defaults here rather than only in TechnicalConfig
+            # because validate_config() starts from this dictionary and keeps
+            # only what it names - a value set but not listed here is dropped
+            # the next time settings are saved.
+            "xpub_enable_gap_limit": True,
+            "xpub_gap_limit_last_n": 20,
+            "xpub_gap_limit_increment": 20,
+            "xpub_enable_bootstrap_search": True,
+            "xpub_bootstrap_max_addresses": 200,
+            "xpub_bootstrap_increment": 20,
+            # Hours an address with no history may be taken as still unused
+            # before the usage probe asks about it again.
+            "xpub_unused_address_ttl_hours": 72,
+            # How many wallet addresses to have a self-hosted mempool push
+            # activity for. Capped by MAX_TRACKED_ADDRESSES on the instance
+            # itself; the rest are followed by polling. Never sent to an
+            # instance that is not marked private.
+            "mempool_max_tracked_addresses": 100,
             # A delivered or reset device reaches mempool over Tor, through the
             # official hidden service: no clearnet request ever names the
             # device's IP alongside the addresses it is watching.

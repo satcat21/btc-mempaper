@@ -32,6 +32,7 @@ import os
 import socket
 import subprocess
 import threading
+import secrets
 import time
 
 
@@ -64,6 +65,13 @@ _ROTATE, _NEWNYM, _RESTART = "rotate", "newnym", "restart"
 
 _lock = threading.RLock()
 _generation = 0
+# The SOCKS username naming the current circuit. Tor only compares these for
+# equality, so it carries no meaning on purpose: a name saying which program is
+# asking would sit in this device's tor logs, and would cross the network in
+# the clear in the one case where the credential leaves the machine at all -
+# SOCKS username/password auth is unencrypted, so pointing tor_socks_host at a
+# daemon on another host exposes it to that network. Rotated with _generation.
+_identity = secrets.token_hex(8)
 _auto_restart = False
 
 # Called when the circuit identity changes. A long-lived connection cannot
@@ -83,17 +91,20 @@ def current_identity():
     changes only when this module decides the current path is bad.
     """
     with _lock:
-        return (f"mempaper{_generation}", "x")
+        return (_identity, "x")
 
 
 def rotate_identity(reason=""):
     """Move every subsequent mempool request onto a fresh circuit."""
-    global _generation
+    global _generation, _identity
     with _lock:
         _generation += 1
+        _identity = secrets.token_hex(8)
         generation = _generation
         listeners = list(_rotation_listeners)
-    print(f"🧅 Asking Tor for a new circuit ({reason}) — SOCKS identity mempaper{generation}")
+    # The generation, not the username, since the username says nothing and is
+    # not what a reader of these logs needs to follow.
+    print(f"🧅 Asking Tor for a new circuit ({reason}) — circuit generation {generation}")
     # Outside the lock: a listener closes a socket, and a socket close can end
     # up back in this module. Holding the lock across that is a deadlock.
     for callback in listeners:

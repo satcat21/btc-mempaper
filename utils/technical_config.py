@@ -9,6 +9,7 @@ Version: 1.0
 """
 
 import os
+import secrets
 from urllib.parse import quote
 
 from utils.tor_recovery import current_identity
@@ -235,6 +236,44 @@ def build_mempool_proxies(config):
     port = config.get("tor_socks_port", 9050) or 9050
     user, password = current_identity()
     endpoint = f"socks5h://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}"
+    return {"http": endpoint, "https": endpoint}
+
+
+def build_isolated_mempool_proxies(config, tag=None):
+    """Proxies putting one request on a circuit nothing else shares.
+
+    build_mempool_proxies() deliberately keeps one identity for all mempool
+    traffic: for hiding who is asking, a second circuit to the same host adds
+    nothing. Grouping is a different question. Every address of one wallet is
+    asked about at one server, and under a shared identity those lookups leave
+    by one exit with one source address - so the operator can read them as one
+    client's, and therefore as one wallet's, however they are ordered or
+    spaced. A distinct SOCKS username per lookup puts each on its own circuit,
+    which also gives it its own connection, because requests pools by proxy
+    URL. The server then sees unrelated clients asking about single addresses.
+
+    Costs a circuit build per call, so it is for the scan of somebody else's
+    instance, not for ordinary polling of the user's own.
+
+    Returns None when Tor is off, in which case there is nothing to isolate
+    with: on a public instance without Tor the lookups share a source address
+    and the grouping cannot be hidden at all.
+
+    The username is an opaque random token. Tor only ever compares these for
+    equality, so it needs no meaning, and a name that carried one would say
+    which program is asking. That stays out of the device's tor logs, and out
+    of the one case where the credential leaves the machine at all: SOCKS
+    username/password auth is not encrypted, so pointing tor_socks_host at a
+    daemon on another host puts it on that network in the clear.
+    """
+    if not config or not config.get("mempool_use_tor", False):
+        return None
+
+    host = config.get("tor_socks_host", "127.0.0.1") or "127.0.0.1"
+    port = config.get("tor_socks_port", 9050) or 9050
+    # 64 bits, so lookups do not collide onto a shared circuit by accident.
+    user = secrets.token_hex(8) if tag is None else f"{tag:x}"
+    endpoint = f"socks5h://{quote(user, safe='')}:x@{host}:{port}"
     return {"http": endpoint, "https": endpoint}
 
 

@@ -219,6 +219,24 @@ def validate_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
     # used to be the first reader.
     current_config = self.get_current_config()
 
+    # Wallet monitoring never follows the mempool host to a new server. The
+    # settings page turns it off when the host changes, but the page is not the
+    # only way in, and the consequence of getting this wrong is a wallet's
+    # addresses being queried at a server the user never agreed to - so it is
+    # decided here as well, where every save passes.
+    #
+    # Confirming the instance is private in the same save is what allows
+    # monitoring to stay on, which is how the page's own flow works: the user
+    # ticks that box, or re-enables monitoring and accepts the warning.
+    _new_host = normalize_host(validated.get("mempool_host", ""))
+    _old_host = normalize_host(current_config.get("mempool_host", ""))
+    if (_new_host and _old_host and _new_host != _old_host
+            and not validated.get("mempool_is_private")
+            and validated.get("show_wallet_balances_block")):
+        validated["show_wallet_balances_block"] = False
+        print("🔒 Mempool host changed and is not marked private - "
+              "wallet monitoring turned off until it is re-enabled deliberately")
+
     # Meme-sync schedule: internal fields with no form control, so the payload
     # never carries them and the default-based rebuild above would reset all
     # three on the first save. install.sh randomises them per device precisely
@@ -443,7 +461,9 @@ def validate_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         "xpub_gap_limit_last_n": (5, 100),  # 5 to 100 consecutive unused addresses
         "xpub_gap_limit_increment": (1, 50),  # 1 to 50 addresses per increment
         "xpub_bootstrap_max_addresses": (20, 1000),  # 20 to 1000 max bootstrap addresses
-        "xpub_bootstrap_increment": (1, 50)  # 1 to 50 addresses per bootstrap increment
+        "xpub_bootstrap_increment": (1, 50),  # 1 to 50 addresses per bootstrap increment
+        "mempool_max_tracked_addresses": (0, 1000),  # 0 disables push tracking entirely
+        "xpub_unused_address_ttl_hours": (0, 720)  # 0 always re-asks; 720 = 30 days
     }
     for setting, (min_val, max_val) in gap_limit_int_settings.items():
         if setting in config:

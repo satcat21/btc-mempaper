@@ -169,6 +169,9 @@ translations = {
         "mempool_password_desc": "Optional password for Basic authentication (leave empty if not required)",
         "mempool_is_private": "Private/Self-Hosted Instance",
         "mempool_is_private_desc": "Confirm that this Mempool instance is self-hosted on your local network. Disables privacy warnings for wallet monitoring.",
+        "wallet_scan_running": "Still looking for addresses with a balance. The figure shown is what has been found so far.",
+        "wallet_monitoring_disabled_host_changed": "Wallet monitoring turned off: this Mempool host is not marked as your own. Switch it back on to confirm you want to query your addresses there.",
+        "wallet_public_instance_note": "This Mempool instance is not marked as your own, so address lookups are spread out and spaced apart to keep them from being read as one wallet. Balances stay accurate but take several blocks to settle after a payment.",
         "mempool_settings": "Mempool",
         "advanced_settings": "Advanced",
 
@@ -1201,6 +1204,9 @@ translations = {
         "mempool_password_desc": "Optionales Passwort für Basic-Authentifizierung (leer lassen, falls nicht erforderlich)",
         "mempool_is_private": "Private/Selbst gehostete Instanz",
         "mempool_is_private_desc": "Bestätige, dass diese Mempool-Instanz selbst gehostet in deinem lokalen Netzwerk läuft. Deaktiviert Datenschutzwarnungen für die Wallet-Überwachung.",
+        "wallet_scan_running": "Es wird noch nach Adressen mit Guthaben gesucht. Der angezeigte Betrag ist das bisher Gefundene.",
+        "wallet_monitoring_disabled_host_changed": "Wallet-Überwachung ausgeschaltet: Dieser Mempool-Host ist nicht als dein eigener markiert. Schalte sie wieder ein, um zu bestätigen, dass deine Adressen dort abgefragt werden sollen.",
+        "wallet_public_instance_note": "Diese Mempool-Instanz ist nicht als deine eigene markiert. Adressabfragen werden deshalb verteilt und zeitlich auseinandergezogen, damit sie nicht als eine Wallet erkennbar sind. Die Guthaben bleiben korrekt, brauchen nach einer Zahlung aber mehrere Blöcke, bis sie stimmen.",
         "mempool_settings": "Mempool",
         "advanced_settings": "Erweitert",
 
@@ -2234,6 +2240,9 @@ translations = {
         "mempool_password_desc": "Contraseña opcional para autenticación básica (dejar vacío si no es necesario)",
         "mempool_is_private": "Instancia Privada/Autoalojada",
         "mempool_is_private_desc": "Confirma que esta instancia de Mempool está autoalojada en tu red local. Desactiva las advertencias de privacidad para el monitoreo de cartera.",
+        "wallet_scan_running": "Todavía se buscan direcciones con saldo. La cifra mostrada es lo encontrado hasta ahora.",
+        "wallet_monitoring_disabled_host_changed": "Monitoreo de cartera desactivado: este host de Mempool no está marcado como propio. Vuelve a activarlo para confirmar que quieres consultar tus direcciones allí.",
+        "wallet_public_instance_note": "Esta instancia de Mempool no está marcada como propia, así que las consultas de direcciones se reparten y se espacian para que no se lean como una sola cartera. Los saldos siguen siendo exactos, pero tardan varios bloques en asentarse tras un pago.",
         "mempool_settings": "Mempool",
         "advanced_settings": "Avanzado",
 
@@ -3251,6 +3260,9 @@ translations = {
         "mempool_password_desc": "Mot de passe optionnel pour l'authentification basique (laisser vide si non requis)",
         "mempool_is_private": "Instance Privée/Auto-hébergée",
         "mempool_is_private_desc": "Confirmez que cette instance Mempool est auto-hébergée sur votre réseau local. Désactive les avertissements de confidentialité pour la surveillance des portefeuilles.",
+        "wallet_scan_running": "Recherche d'adresses avec un solde toujours en cours. Le montant affiché est ce qui a été trouvé jusqu'ici.",
+        "wallet_monitoring_disabled_host_changed": "Surveillance du portefeuille désactivée : cet hôte Mempool n'est pas marqué comme le vôtre. Réactivez-la pour confirmer que vous voulez y interroger vos adresses.",
+        "wallet_public_instance_note": "Cette instance Mempool n'est pas marquée comme la vôtre : les requêtes d'adresses sont donc réparties et espacées afin de ne pas être lues comme un seul portefeuille. Les soldes restent exacts mais mettent plusieurs blocs à se stabiliser après un paiement.",
         "mempool_settings": "Mempool",
         "advanced_settings": "Avancé",
 
@@ -4269,6 +4281,9 @@ translations = {
         "mempool_password_desc": "Password opzionale per l'autenticazione di base (lascia vuoto se non necessario)",
         "mempool_is_private": "Istanza Privata/Self-Hosted",
         "mempool_is_private_desc": "Conferma che questa istanza Mempool è self-hosted nella tua rete locale. Disabilita gli avvisi sulla privacy per il monitoraggio wallet.",
+        "wallet_scan_running": "Ricerca di indirizzi con saldo ancora in corso. La cifra mostrata è quanto trovato finora.",
+        "wallet_monitoring_disabled_host_changed": "Monitoraggio wallet disattivato: questo host Mempool non è contrassegnato come tuo. Riattivalo per confermare che vuoi interrogare lì i tuoi indirizzi.",
+        "wallet_public_instance_note": "Questa istanza Mempool non è contrassegnata come tua, quindi le richieste sugli indirizzi vengono distribuite e distanziate per non essere lette come un unico wallet. I saldi restano corretti ma richiedono diversi blocchi per assestarsi dopo un pagamento.",
         "mempool_settings": "Mempool",
         "advanced_settings": "Avanzato",
 

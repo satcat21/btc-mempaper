@@ -423,6 +423,71 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             self.socketio = SocketIO(self.app, **socketio_config)
     
+    def _refresh_tracked_wallet_addresses(self):
+        """Tell the block monitor which wallet addresses to follow."""
+        monitor = getattr(self, 'block_monitor', None)
+        renderer = getattr(self, 'image_renderer', None)
+        wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
+        if not monitor or not wallet_api:
+            return
+        try:
+            monitor.set_tracked_wallet_addresses(wallet_api.get_watched_addresses())
+        except Exception as e:
+            print(f"⚠️ Could not refresh tracked wallet addresses: {e}")
+
+    def _on_wallet_activity(self, confirmed):
+        """A tracked address was paid or spent from - refresh and redraw.
+
+        Arrives the moment the transaction reaches the server, so the figure
+        updates without waiting for the next block. An unconfirmed payment
+        counts: the balance includes the mempool, which is what a wallet app
+        shows for the same key.
+        """
+        try:
+            renderer = getattr(self, 'image_renderer', None)
+            wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
+            if not wallet_api:
+                return
+            wallet_api.fetch_wallet_balances(current_block=self.current_block_height)
+            cached = wallet_api.get_cached_wallet_balances()
+            if cached and getattr(self, 'socketio', None):
+                self.socketio.emit('wallet_balance_updated', cached, room='authenticated')
+            # The panel carries the figure too, so it is redrawn with it - with
+            # the meme it already has, since the block has not changed.
+            if self.image_is_current and self.current_block_height and self.current_block_hash:
+                self._regenerate_image_with_cached_meme()
+        except Exception as e:
+            print(f"⚠️ Wallet activity refresh failed: {e}")
+
+    def _init_wallet_scan_progress(self):
+        """Forward wallet scan progress to the settings page over SocketIO.
+
+        A first scan of a new key can run for minutes - longest against an
+        instance that is not the user's own, where every lookup is paced - and
+        until it ends the figure in the table is not the wallet's balance but
+        whatever has been counted so far. These events let the page say so, and
+        let the number climb as funded addresses are found.
+
+        Registered on the module rather than on a WalletBalanceAPI instance
+        because ImageRenderer, which owns that instance, is rebuilt whenever
+        the configuration changes.
+        """
+        from lib.wallet_balance_api import add_scan_progress_listener
+
+        def relay(event):
+            if event.get('done'):
+                # A finished scan settles a new monitoring set, which is what a
+                # tracked-address subscription should be following.
+                self._refresh_tracked_wallet_addresses()
+            if not getattr(self, 'socketio', None):
+                return
+            try:
+                self.socketio.emit('wallet_scan_progress', event, room='authenticated')
+            except Exception as e:
+                print(f"⚠️ Could not emit wallet scan progress: {e}")
+
+        add_scan_progress_listener(relay)
+
     def _init_app_components(self):
         """Initialize the main application components."""
         # Initialize Flask app first
@@ -430,6 +495,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
         # Initialize SocketIO
         self._init_socketio()
+
+        # Relay wallet scan progress to the settings page.
+        self._init_wallet_scan_progress()
         
         # Initialize authentication manager with config_manager for secure password handling
         self.auth_manager = AuthManager(self.config_manager)
@@ -459,6 +527,13 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # block found during the gap waits for the pre-cache loop to notice,
         # which is up to precache_update_interval_seconds later.
         self.block_monitor.on_reconnect = self._catch_up_after_reconnect
+
+        # Have the server push wallet activity instead of waiting for the next
+        # block to poll for it. Only takes effect on an instance the user has
+        # confirmed is their own; the monitor decides, and sends nothing
+        # otherwise.
+        self.block_monitor.on_wallet_activity = self._on_wallet_activity
+        self._refresh_tracked_wallet_addresses()
         
         # Summary: Cache loading complete
         print("💾 Secure caches loaded")

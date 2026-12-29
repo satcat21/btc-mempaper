@@ -61,7 +61,55 @@ async function _showPrivacyWarning() {
 
 // Privacy: host-change listener is now inline in the mempool_host field creation.
 // This function is kept as a no-op for the setTimeout call in loadConfiguration.
-function _initMempoolPrivacyWatch() {}
+// Pointing wallet monitoring at a different server is a decision about who
+// learns which addresses are being watched, so it is never carried over. When
+// the host changes, the confirmation that the instance is the user's own is
+// withdrawn, and monitoring is switched off with it. Turning it back on goes
+// through the warning in the section toggle, so the choice is made again
+// against the new host rather than inherited from the old one.
+function _initMempoolPrivacyWatch() {
+    const hostInput = document.querySelector('[data-config-key="mempool_host"]');
+    if (!hostInput) return;
+
+    let knownHost = (hostInput.value || '').trim();
+
+    const onHostSettled = () => {
+        const host = (hostInput.value || '').trim();
+        if (host === knownHost) return;
+        knownHost = host;
+
+        // The confirmation belonged to the previous host.
+        const privateBox = document.querySelector('[data-config-key="mempool_is_private"]');
+        if (privateBox && privateBox.checked) privateBox.checked = false;
+        if (window.currentConfig) window.currentConfig.mempool_is_private = false;
+
+        if (!_isPublicMempool()) return;
+
+        const walletToggle = document.querySelector(
+            '.section-toggle-switch[data-toggle-key="show_wallet_balances_block"]');
+        const wasOn = walletToggle
+            ? walletToggle.classList.contains('enabled')
+            : !!(window.currentConfig && window.currentConfig.show_wallet_balances_block);
+        if (!wasOn) return;
+
+        if (walletToggle) {
+            walletToggle.classList.remove('enabled');
+            const section = walletToggle.closest('.config-section');
+            if (section) section.classList.add('section-disabled');
+        }
+        if (window.currentConfig) window.currentConfig.show_wallet_balances_block = false;
+
+        const t = window.translations || {};
+        showNotification(
+            t.wallet_monitoring_disabled_host_changed
+            || 'Wallet monitoring turned off: this Mempool host is not marked as your own. '
+             + 'Switch it back on to confirm you want to query your addresses there.',
+            'warning');
+    };
+
+    hostInput.addEventListener('change', onHostSettled);
+    hostInput.addEventListener('blur', onHostSettled);
+}
 
 // Helper function to get the toggle key for a category
 function getSectionToggleKey(categoryId) {

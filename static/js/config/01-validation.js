@@ -349,6 +349,63 @@ function _setWalletBalanceText(el, formattedValue) {
     el.textContent = window._walletBalancesHidden ? '******' : formattedValue;
 }
 
+// ── Wallet scan progress ────────────────────────────────────────────────────
+// A first scan of a new key runs until the gap limit is satisfied, which takes
+// minutes - longest against an instance not marked as the user's own, where
+// every lookup is paced apart on purpose. Until it finishes, the figure in the
+// table is a running total and not the wallet's balance, so the row says it is
+// still counting rather than showing 0.00000000 as though it were done.
+
+function _walletRowForKey(key) {
+    if (!key) return null;
+    const rows = document.querySelectorAll('.wallet-table tbody tr');
+    for (const row of rows) {
+        const input = row.querySelector('.wallet-address-input');
+        if (input && input.value.trim() === key) return row;
+    }
+    return null;
+}
+
+function _setWalletRowScanning(row, scanning, detail) {
+    const display = row.querySelector('.wallet-balance-display');
+    if (!display) return;
+    let note = row.querySelector('.wallet-scan-note');
+    if (scanning) {
+        if (!note) {
+            note = document.createElement('span');
+            note.className = 'wallet-scan-note';
+            display.parentElement.appendChild(note);
+        }
+        note.textContent = detail || '';
+        note.title = window.translations?.wallet_scan_running
+            || 'Still looking for addresses with a balance. The figure shown is what has been found so far.';
+        display.classList.add('wallet-balance-provisional');
+    } else {
+        if (note) note.remove();
+        display.classList.remove('wallet-balance-provisional');
+    }
+}
+
+function _handleWalletScanProgress(data) {
+    if (!data || !data.key) return;
+    const row = _walletRowForKey(data.key);
+    if (!row) return;
+    const display = row.querySelector('.wallet-balance-display');
+    if (display && typeof data.balance_btc === 'number') {
+        _setWalletBalanceText(display, data.balance_btc.toFixed(8));
+    }
+    if (data.done) {
+        _setWalletRowScanning(row, false);
+        return;
+    }
+    const scanned = data.scanned || 0;
+    const total = data.total || 0;
+    // The total is how many addresses have been derived so far, and the scan
+    // may yet derive more, so this is a floor on the work and not a percentage.
+    const detail = total ? `scanning ${scanned}/${total}\u2026` : 'scanning\u2026';
+    _setWalletRowScanning(row, true, detail);
+}
+
 function _refreshAllWalletBalanceDisplays() {
     document.querySelectorAll('.wallet-balance-display').forEach(el => {
         if (el.dataset.realValue !== undefined) {
@@ -654,6 +711,16 @@ function closeMemeModal() {
                 console.error('Config WebSocket connection error:', error);
             });
 
+            // Running totals while a wallet scan is still going
+            socket.on('wallet_scan_progress', function(data) {
+                if (window._suppressWalletUpdates) return;
+                try {
+                    _handleWalletScanProgress(data);
+                } catch (e) {
+                    console.warn('Could not apply wallet scan progress:', e);
+                }
+            });
+
             // Live wallet balance updates from backend
             socket.on('wallet_balance_updated', function(data) {
                 if (window._suppressWalletUpdates) return;
@@ -675,6 +742,8 @@ function closeMemeModal() {
                             display.style.color = 'var(--accent)';
                             display.style.opacity = '1';
                             display.title = 'Live balance data';
+                            // A settled balance means no scan is outstanding.
+                            _setWalletRowScanning(rows[i], false);
                         }
                     });
                 }

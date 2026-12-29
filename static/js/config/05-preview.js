@@ -2005,6 +2005,23 @@ function addTag(container, value) {
     container.insertBefore(tag, input);
 }
 
+// A standing note for an instance the user has not marked as their own. The
+// privacy warning modal is shown once, when monitoring is first set up; this
+// stays visible, because the consequence is ongoing: lookups there are spaced
+// apart and taken a few per block on purpose, so a balance settles over
+// several blocks rather than within one.
+function _appendPublicInstanceNote(container) {
+    if (typeof _isPublicMempool !== 'function' || !_isPublicMempool()) return;
+    const t = window.translations || {};
+    const note = document.createElement('div');
+    note.className = 'wallet-public-instance-note';
+    note.textContent = t.wallet_public_instance_note
+        || 'This Mempool instance is not marked as your own, so address lookups are '
+         + 'spread out and spaced apart to keep them from being read as one wallet. '
+         + 'Balances stay accurate but take several blocks to settle after a payment.';
+    container.appendChild(note);
+}
+
 function createWalletTableInput(values, field) {
     const container = document.createElement('div');
     container.className = 'wallet-table-container';
@@ -2219,6 +2236,8 @@ function createWalletTableInput(values, field) {
             }
         }
     });
+
+    _appendPublicInstanceNote(container);
 
     return container;
 }

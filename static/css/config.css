@@ -1095,6 +1095,68 @@ body.dark-mode .config-section.section-disabled .section-toggle-switch {
     font-weight: bold;
 }
 
+/* Standing note for an instance not marked as the user's own: lookups there
+   are paced, so balances settle over several blocks. */
+.wallet-public-instance-note {
+    margin: 4px 0 12px;
+    padding: 9px 12px;
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--text-secondary, inherit);
+    font-size: 0.78rem;
+    line-height: 1.45;
+    opacity: 0.85;
+}
+
+/* A balance still being counted. Dimmed and italic so it does not read as a
+   settled figure, with a spinner beside it for as long as the scan runs. */
+.wallet-balance-display.wallet-balance-provisional {
+    opacity: 0.6;
+    font-style: italic;
+}
+
+.wallet-scan-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 7px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: normal;
+    font-style: normal;
+    opacity: 0.7;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.wallet-scan-note::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    flex: none;
+    border: 2px solid var(--accent);
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: wallet-scan-spin 0.7s linear infinite;
+}
+
+@keyframes wallet-scan-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    /* Pulse rather than spin, so the row still reads as busy. */
+    .wallet-scan-note::before {
+        animation: wallet-scan-pulse 1.4s ease-in-out infinite;
+        border-right-color: var(--accent);
+    }
+    @keyframes wallet-scan-pulse {
+        0%, 100% { opacity: 0.25; }
+        50%      { opacity: 1; }
+    }
+}
+
 .table-delete-icon {
     width: 16px;
     height: 16px;

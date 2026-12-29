@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import queue
 
 from lib.address_derivation import AddressDerivation
+from lib.wallet_balance_api import EXTENDED_KEY_PREFIXES
 
 # Optional import for secure cache - graceful fallback if not available
 try:
@@ -423,8 +424,8 @@ class AsyncAddressCacheManager:
             print(f"⚙️ Rebuilding address cache for {len(wallet_entries)} entries...")
             
             # Separate XPUBs/ZPUBs and regular addresses
-            xpubs = [entry for entry in wallet_entries if entry.lower().startswith(("xpub", "zpub"))]
-            addresses = [entry for entry in wallet_entries if not entry.lower().startswith(("xpub", "zpub"))]
+            xpubs = [entry for entry in wallet_entries if entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
+            addresses = [entry for entry in wallet_entries if not entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
             
             address_mapping = {}
             total_derived = 0
