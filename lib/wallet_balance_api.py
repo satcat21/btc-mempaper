@@ -150,6 +150,10 @@ from lib.mempool_api import MempoolAPI
 # rather than handed to an instance because ImageRenderer - and with it the
 # WalletBalanceAPI it owns - is rebuilt whenever the configuration changes,
 # and a listener attached to one instance would stop being called.
+# How many addresses a chain opens its gap limit search with. The search grows
+# the window from here, so this is only ever a floor on the work.
+INITIAL_CHAIN_DERIVATION = 20
+
 _scan_progress_listeners: List = []
 _scan_progress_lock = threading.Lock()
 
@@ -547,9 +551,24 @@ class WalletBalanceAPI:
         let the number climb as funded addresses turn up, so a freshly added
         key does not just sit at 0.00000000 looking finished and wrong.
         """
+        balance = round(float(balance), 8)
+        # A scan settles a key's gap limit first and totals its balances
+        # second, and each phase counts up from nothing of its own, so the raw
+        # running figure drops back when the second begins. On screen it only
+        # ever climbs, for the whole of a scan. The closing event is the one
+        # that carries the balance as fact and is reported exactly as it is: a
+        # wallet that has spent reports less than it held before, and must.
+        peaks = getattr(self, '_progress_peaks', None)
+        if peaks is None:
+            peaks = self._progress_peaks = {}
+        if done:
+            peaks.pop(key, None)
+        else:
+            balance = max(balance, peaks.get(key, 0.0))
+            peaks[key] = balance
         publish_scan_progress({
             'key': key,
-            'balance_btc': round(float(balance), 8),
+            'balance_btc': balance,
             'scanned': scanned,
             'total': total,
             'found': found,
@@ -1673,6 +1692,17 @@ class WalletBalanceAPI:
 
         merged = []
         total_count = 0
+        # Carried across both chains. Each chain keeps its own record of the
+        # addresses it has checked, so a total read back from one of those
+        # falls to nothing the moment the second chain starts - the figure on
+        # screen would climb through the receive chain and then drop.
+        progress = {'balance': 0.0, 'found': 0, 'scanned': 0, 'derived': 0}
+        # Opens the key's row at nothing, so the figure is seen to count up
+        # from zero rather than appearing with the first batch already
+        # totalled. The size given is what the two chains start out deriving,
+        # which the search then grows.
+        self._report_scan_progress(xpub, 0.0, 0, 0, False,
+                                   total=INITIAL_CHAIN_DERIVATION * 2)
         for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
             # Bootstrap expansion hunts for funds past a long run of unused
             # addresses, which is a receive chain's problem: an imported
@@ -1682,7 +1712,7 @@ class WalletBalanceAPI:
             # wallet that has never spent.
             bootstrap = (self.enable_bootstrap_search
                          and chain == AddressDerivation.CHAIN_RECEIVE)
-            addresses, count = self._scan_chain(xpub, chain, bootstrap)
+            addresses, count = self._scan_chain(xpub, chain, bootstrap, progress)
             label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
             print(f"   🔗 {label} chain: {_count(len(addresses), 'address', 'addresses')} scanned")
             merged += [addr for addr, _ in addresses]
@@ -1692,7 +1722,40 @@ class WalletBalanceAPI:
         # colliding derivation indices.
         return [(addr, i) for i, addr in enumerate(merged)], total_count
 
-    def _scan_chain(self, xpub: str, chain: int, bootstrap: bool) -> Tuple[List[Tuple[str, int]], int]:
+    def _note_scan_batch(self, xpub: str, new_addresses, all_addresses_info,
+                         progress: Optional[Dict]) -> None:
+        """Add a batch of checked addresses to a key's running total, and say so.
+
+        Every address of a key is asked about while its gap limit is settled,
+        so this is where a funded one first becomes known, and where nearly all
+        of a scan's time goes. Reporting per batch is what lets the figure on
+        the row climb while that runs instead of standing still until the
+        balance pass begins.
+
+        Counted from the batch rather than from the chain's own record of what
+        it has checked: that record covers one chain, and reading a total back
+        from it would start again from nothing at the second one.
+        """
+        if progress is None:
+            return
+        for address, _index in new_addresses:
+            try:
+                balance = float(all_addresses_info[address][1].get('current_balance') or 0)
+            except (TypeError, ValueError, KeyError, IndexError):
+                balance = 0.0
+            progress['scanned'] += 1
+            if balance > 0:
+                progress['balance'] += balance
+                progress['found'] += 1
+        # The total is how many addresses stand derived so far. The window
+        # still grows while this runs, so it is a floor on the work and never
+        # a denominator to read a percentage from.
+        self._report_scan_progress(xpub, progress['balance'], progress['scanned'],
+                                   progress['found'], False,
+                                   total=progress.get('derived') or None)
+
+    def _scan_chain(self, xpub: str, chain: int, bootstrap: bool,
+                    progress: Optional[Dict] = None) -> Tuple[List[Tuple[str, int]], int]:
         """
         Apply gap limit detection to a single chain of an xpub.
         
@@ -1700,15 +1763,20 @@ class WalletBalanceAPI:
             xpub: Extended public key
             chain: AddressDerivation.CHAIN_RECEIVE or CHAIN_CHANGE
             bootstrap: Whether to expand the search until funds are found
+            progress: Running balance, funded count and addresses checked for
+                the whole key, updated and announced as each batch comes back
             
         Returns:
             Tuple of (addresses_with_indices, final_derivation_count)
         """
         
         # Get initial derivation count from config
-        initial_count = 20
+        initial_count = INITIAL_CHAIN_DERIVATION
         current_count = initial_count
         
+        # What earlier chains of this key already derived, so the count the
+        # row is given keeps rising instead of restarting at the second chain.
+        chain_base = progress.get('derived', 0) if progress else 0
         chain_label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
         if PRIVACY_UTILS_AVAILABLE:
             masked_xpub = BitcoinPrivacyMasker.mask_xpub(xpub)
@@ -1768,6 +1836,11 @@ class WalletBalanceAPI:
                             'total_received': 0
                         })
                         all_addresses_info[address] = (index, usage_info)
+
+                    if progress is not None:
+                        progress['derived'] = chain_base + len(addresses_with_indices)
+                    self._note_scan_batch(xpub, new_addresses,
+                                          all_addresses_info, progress)
                 
                 # Analyze ALL addresses (existing + new) for summary, but only display NEW ones
                 positive_balance_count = 0
@@ -1877,11 +1950,30 @@ class WalletBalanceAPI:
                     # Check usage for NEW addresses only
                     print(f"   💾 Checking {len(new_addresses)} NEW addresses (indices {new_addresses[0][1]}-{new_addresses[-1][1]}) for usage...")
                     
-                    for address, index in new_addresses:
-                        usage_info = self.get_address_usage_info(address)
+                    # Asked through the batch helper, which is where the
+                    # policy for these lookups lives: many at once against an
+                    # instance the user has confirmed is their own, and against
+                    # any other one at a time, spaced apart, each on a Tor
+                    # circuit of its own. Asking here directly took neither
+                    # part of that - a fixed pause between every address
+                    # whoever was answering, and no circuit isolation at all,
+                    # so a public instance saw the whole set arrive as one
+                    # client's. The change chain always comes through here,
+                    # since bootstrap expansion is a receive-chain measure.
+                    new_addresses_only = [addr for addr, _ in new_addresses]
+                    batch_usage_list = self.get_batch_address_usage_info(new_addresses_only)
+                    for i, (address, index) in enumerate(new_addresses):
+                        usage_info = (batch_usage_list[i]
+                                      if i < len(batch_usage_list) and batch_usage_list[i]
+                                      else {'current_balance': 0,
+                                            'was_ever_used': False,
+                                            'total_received': 0})
                         all_addresses_info[address] = (index, usage_info)
-                        # Add a small delay to avoid overwhelming the server
-                        time.sleep(0.05)
+
+                    if progress is not None:
+                        progress['derived'] = chain_base + len(addresses_with_indices)
+                    self._note_scan_batch(xpub, new_addresses,
+                                          all_addresses_info, progress)
                 
                 # Check gap limit: Are any of the last [gap_limit] addresses used?
                 if len(addresses_with_indices) >= self.gap_limit:

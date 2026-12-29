@@ -416,6 +416,36 @@ function _settleWalletRow(display) {
     if (display) delete display.dataset.preScanValue;
 }
 
+function _refreshWalletPreviewFromRows() {
+    /* Point the wallet preview at what the table currently shows.
+
+       The preview's total arrives with the settled broadcast at the end of a
+       scan, so on its own it holds the last finished scan's figure for as long
+       as the new one runs - next to a table whose rows are already climbing.
+       Summing the rows keeps the two saying the same thing, and a re-scan
+       starts them at zero, so the card counts up with them. */
+    const rows = document.querySelectorAll('.wallet-table tbody tr');
+    let total = 0;
+    let counted = false;
+    rows.forEach(row => {
+        const display = row.querySelector('.wallet-balance-display');
+        if (!display || display.dataset.realValue === undefined) return;
+        const value = parseFloat(display.dataset.realValue);
+        if (!isNaN(value)) {
+            total += value;
+            counted = true;
+        }
+    });
+    // Nothing to go on: leave whatever the card holds rather than claiming zero.
+    if (!counted) return;
+    window._previewData = window._previewData || {};
+    window._previewData.wallet = window._previewData.wallet || {};
+    window._previewData.wallet.total_btc = total;
+    const price = window._previewData.price && window._previewData.price.price;
+    if (price) window._previewData.wallet.fiat_value = total * price;
+    if (window._refreshWalletPreview) window._refreshWalletPreview(window._previewData.wallet);
+}
+
 function _handleWalletScanProgress(data) {
     if (!data || !data.key) return;
     const row = _walletRowForKey(data.key);
@@ -424,6 +454,8 @@ function _handleWalletScanProgress(data) {
     if (display && typeof data.balance_btc === 'number') {
         _setWalletBalanceText(display, data.balance_btc.toFixed(8));
         _settleWalletRow(display);
+        // The card totals the same rows, so it moves with them.
+        _refreshWalletPreviewFromRows();
     }
     if (data.done) {
         _setWalletRowScanning(row, false);
@@ -800,6 +832,8 @@ function getConfigSocket() {
                     }
                     _setWalletRowScanning(row, false);
                 });
+                // Rows restored above change the total the card should show.
+                _refreshWalletPreviewFromRows();
             });
 
             // Live wallet balance updates from backend
