@@ -2147,7 +2147,7 @@ function createWalletTableInput(values, field) {
     const rescanButton = document.createElement('button');
     rescanButton.type = 'button';
     rescanButton.className = 'btn btn-outline-primary wallet-rescan-btn';
-    rescanButton.textContent = window.translations?.wallet_rescan || 'Re-scan Balances';
+    rescanButton.textContent = window.translations?.wallet_rescan || 'Re-scan Wallets';
     rescanButton.title = window.translations?.wallet_rescan_hint
         || 'Ask the network again for every watched address, ignoring what was cached.';
 
@@ -2166,7 +2166,7 @@ function createWalletTableInput(values, field) {
         // is the difference between a slow control and a broken-looking one.
         if (_isPublicMempool()) {
             const ok = await showConfirmModal({
-                title: t.wallet_rescan || 'Re-scan Balances',
+                title: t.wallet_rescan || 'Re-scan Wallets',
                 message: t.wallet_rescan_public_confirm
                     || 'This Mempool instance is not marked as your own, so every address is '
                      + 'looked up slowly and spaced apart to keep the set from being read as '
