@@ -2231,27 +2231,34 @@ function createWalletTableInput(values, field) {
             if (result.success) {
                 // Suppress incoming wallet socket updates while clearing
                 window._suppressWalletUpdates = true;
-                // Clear wallet table rows and hide table
-                tbody.innerHTML = '';
-                updateTableVisibility();
-                // Update config
-                if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
-                // Save the cleared wallet list
-                await saveConfigurationSilent({ ...currentConfig, wallet_balance_addresses_with_comments: [] });
-                // Clear again in case a socket event repopulated rows during save
-                tbody.innerHTML = '';
-                updateTableVisibility();
-                // Drop the cached balance too. Removing a single row already does
-                // this; without it here, clearing *everything* left the preview
-                // showing the last fetched total and its fiat value, and nothing
-                // would correct it — wallet socket updates are suppressed for the
-                // next few seconds precisely so they cannot repopulate the table.
-                window._previewData.wallet = null;
-                if (window._refreshWalletPreview) window._refreshWalletPreview(null);
-                showNotification(t.clear_wallet_cache_success || 'Wallet data cleared successfully', 'success');
-                _markClean();
-                // Re-enable wallet updates after backend settles
-                setTimeout(() => { window._suppressWalletUpdates = false; }, 3000);
+                try {
+                    // Clear wallet table rows and hide table
+                    tbody.innerHTML = '';
+                    updateTableVisibility();
+                    // Update config
+                    if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
+                    // Save the cleared wallet list
+                    await saveConfigurationSilent({ ...currentConfig, wallet_balance_addresses_with_comments: [] });
+                    // Clear again in case a socket event repopulated rows during save
+                    tbody.innerHTML = '';
+                    updateTableVisibility();
+                    // Drop the cached balance too. Removing a single row already
+                    // does this; without it here, clearing *everything* leaves the
+                    // preview showing the last fetched total and its fiat value,
+                    // and nothing corrects it — wallet socket updates are
+                    // suppressed for the next few seconds precisely so they cannot
+                    // repopulate the table.
+                    window._previewData.wallet = null;
+                    if (window._refreshWalletPreview) window._refreshWalletPreview(null);
+                    showNotification(t.clear_wallet_cache_success || 'Wallet data cleared successfully', 'success');
+                    _markClean();
+                } finally {
+                    // Re-enable wallet updates once the backend has settled.
+                    // Released in a finally because the flag silences every
+                    // wallet update there is: a throw above would otherwise
+                    // leave the table and the preview frozen until a reload.
+                    setTimeout(() => { window._suppressWalletUpdates = false; }, 3000);
+                }
             } else {
                 showNotification(result.message || 'Failed to clear wallet data', 'error');
             }
