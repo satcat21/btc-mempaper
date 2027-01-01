@@ -13,7 +13,7 @@ import requests
 from utils.http_session import http_session
 from requests.auth import HTTPBasicAuth
 from utils.technical_config import (build_mempool_api_url, apply_tor_identity,
-                                    mempool_request_timeout)
+                                    build_mempool_proxies, mempool_request_timeout)
 from utils.tor_recovery import tor_recovery
 
 
@@ -72,11 +72,21 @@ class MempoolAPI:
         self._precise_fees = None
         self._precise_probed_at = 0.0
 
-        # Fallback values for when API is unavailable
         self.fallback_data = {
             "block_height": 0,
             "block_hash": "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
         }
+
+    @classmethod
+    def from_config(cls, config):
+        """A client for the instance, account and route the config names."""
+        return cls(host=config.get("mempool_host", "127.0.0.1"),
+                   port=config.get("mempool_rest_port", 4081),
+                   use_https=config.get("mempool_use_https", False),
+                   verify_ssl=config.get("mempool_verify_ssl", True),
+                   username=config.get("mempool_username") or None,
+                   password=config.get("mempool_password") or None,
+                   proxies=build_mempool_proxies(config))
 
     def _timeout(self, base):
         """Timeout for one call: the number below on a LAN, widened over Tor.
@@ -201,11 +211,24 @@ class MempoolAPI:
             print(f"Error getting block info, using fallback: {e}")
             return self.fallback_data.copy()
     
-    def _fetch_fees(self, path):
-        """One fee endpoint, decoded. Raises like any other call in here."""
-        response = self._get(f"{self.base_url}{path}", 10)
+    def get_json(self, path, base_timeout=10):
+        """One endpoint, decoded. Raises on a transport or HTTP error."""
+        response = self._get(f"{self.base_url}{path}", base_timeout)
         response.raise_for_status()
         return response.json()
+
+    def get_coinbase_tx(self, block_hash):
+        """The transaction that pays out a block. Raises if it cannot be read.
+
+        Asks for the one id first: the list of all of them is about 30 KB
+        compressed, and only its first entry matters. An instance without an
+        esplora backend does not offer the short form.
+        """
+        response = self._get(f"{self.base_url}/block/{block_hash}/txid/0", 10)
+        txid = response.text.strip() if response.ok else ""
+        if len(txid) != 64:
+            txid = self.get_json(f"/block/{block_hash}/txids")[0]
+        return self.get_json(f"/tx/{txid}")
 
     def _try_precise_fees(self):
         """Sub-1 sat/vB tiers, or None if this backend does not serve them."""
@@ -213,7 +236,7 @@ class MempoolAPI:
                 time.time() - self._precise_probed_at) < PRECISE_FEE_REPROBE:
             return None
         try:
-            fees = self._fetch_fees("/v1/fees/precise")
+            fees = self.get_json("/v1/fees/precise")
         except requests.HTTPError:
             # Backend predates the endpoint. Transport failures deliberately
             # do not land here - they say nothing about what it supports, and
@@ -240,7 +263,7 @@ class MempoolAPI:
         try:
             fees = self._try_precise_fees()
             if fees is None:
-                fees = self._fetch_fees("/v1/fees/recommended")
+                fees = self.get_json("/v1/fees/recommended")
         except requests.RequestException as e:
             print(f"Error fetching fee recommendations: {e}")
             return None

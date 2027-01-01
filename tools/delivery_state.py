@@ -78,72 +78,49 @@ class _Tee:
 
 
 def _verify_wifi_state():
-    """Dump NM connections, connection files, and netplan YAML state.
+    """Print what is left of saved Wi-Fi networks, to confirm the clear worked.
 
-    Called after clear_saved_wifi_connections() so we can confirm the clear
-    actually worked.  Output goes to LOG_PATH (readable after SSH recovery).
+    The output goes to LOG_PATH as well, readable after SSH recovery.
     """
     print("📋 WiFi state verification:")
-
-    # 1. Live NM connection list
-    r = subprocess.run(
+    listing = subprocess.run(
         ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"],
         capture_output=True, text=True,
     )
-    if r.returncode == 0:
-        wifi_lines = []
-        for line in r.stdout.splitlines():
-            parts = line.strip().rsplit(":", 2)
-            if len(parts) == 3 and parts[2] in ("wifi", "802-11-wireless"):
-                wifi_lines.append(line.strip())
-        if wifi_lines:
-            print(f"   ⚠️  NM still has {len(wifi_lines)} WiFi profile(s):")
-            for ln in wifi_lines:
-                print(f"      {ln}")
-        else:
-            print("   ✅ NM: no WiFi connections remaining")
+    if listing.returncode == 0:
+        _print_leftovers("NM WiFi profiles", [
+            line.strip() for line in listing.stdout.splitlines()
+            if line.strip().endswith((":wifi", ":802-11-wireless"))])
     else:
-        print(f"   ⚠️  nmcli query failed: {r.stderr.strip()}")
+        print(f"   ⚠️  nmcli query failed: {listing.stderr.strip()}")
+    _print_leftovers("NM connection files", [
+        path for folder in ("/etc/NetworkManager/system-connections",
+                            "/run/NetworkManager/system-connections")
+        for path in _files_containing(f"{folder}/*.nmconnection", "type=wifi", "type = wifi")])
+    _print_leftovers("Netplan files with a 'wifis:' section",
+                     _files_containing("/etc/netplan/*.yaml", "wifis:"))
 
-    # 2. .nmconnection files still on disk
-    wifi_files = []
-    for d in ("/etc/NetworkManager/system-connections",
-              "/run/NetworkManager/system-connections"):
-        if not os.path.isdir(d):
-            continue
-        for fn in os.listdir(d):
-            if not fn.endswith(".nmconnection"):
-                continue
-            fp = os.path.join(d, fn)
-            try:
-                with open(fp) as fh:
-                    content = fh.read()
-                if "type=wifi" in content or "type = wifi" in content:
-                    wifi_files.append(fp)
-            except OSError:
-                pass
-    if wifi_files:
-        print("   ⚠️  .nmconnection files still on disk:")
-        for f in wifi_files:
-            print(f"      {f}")
-    else:
-        print("   ✅ NM connection files: none")
 
-    # 3. Netplan YAMLs still containing a wifis: section
-    wifis_in_yaml = []
-    for path in glob.glob("/etc/netplan/*.yaml"):
+def _files_containing(pattern, *texts):
+    found = []
+    for path in glob.glob(pattern):
         try:
-            with open(path) as fh:
-                if "wifis:" in fh.read():
-                    wifis_in_yaml.append(path)
+            with open(path) as f:
+                content = f.read()
         except OSError:
-            pass
-    if wifis_in_yaml:
-        print("   ⚠️  Netplan YAML still has 'wifis:' section:")
-        for p in wifis_in_yaml:
-            print(f"      {p}")
-    else:
-        print("   ✅ Netplan: no 'wifis:' section")
+            continue
+        if any(text in content for text in texts):
+            found.append(path)
+    return found
+
+
+def _print_leftovers(what, entries):
+    if not entries:
+        print(f"   ✅ {what}: none")
+        return
+    print(f"   ⚠️  {what} remaining: {len(entries)}")
+    for entry in entries:
+        print(f"      {entry}")
 
 
 def is_root_user():
@@ -168,20 +145,6 @@ def stop_service():
         print("✅ Service stopped")
     else:
         print("ℹ️  mempaper service is not running — proceeding")
-
-
-def start_service():
-    result = subprocess.run(
-        ["systemctl", "is-active", "--quiet", MEMPAPER_SERVICE],
-        capture_output=True
-    )
-    if result.returncode != 0:
-        print("▶️  Starting mempaper service…")
-        _sudo("systemctl", "start", MEMPAPER_SERVICE)
-        time.sleep(2)
-        print("✅ Service started")
-    else:
-        print("ℹ️  mempaper service already running")
 
 
 def clear_admin_users():
@@ -231,96 +194,29 @@ def clear_admin_users():
 
 
 def clear_authorized_keys():
-    """Remove only the mempaper-managed SSH key block from authorized_keys.
+    """Remove the SSH keys added in the web settings; the operator's own survive.
 
-    Lines outside the '# BEGIN mempaper-managed' / '# END mempaper-managed'
-    block are preserved verbatim — manually-added keys survive the reset.
-    SSH reads authorized_keys fresh on every connection so no daemon reload
-    is needed.  The service user's file is owned by that user; the pi user's
-    file is written via 'sudo tee' (already in NOPASSWD sudoers).
+    SSH reads authorized_keys on every connection, so no daemon reload is
+    needed.
     """
     import pwd
+    from utils.ssh_keys import PI_KEYS_PATH, clear_managed_keys, clear_managed_keys_as_root
 
-    _BLOCK_START = "# BEGIN mempaper-managed"
-    _BLOCK_END   = "# END mempaper-managed"
-
-    def _strip_block(content):
-        """Return content with the mempaper block removed; None if no change needed."""
-        if _BLOCK_START not in content:
-            return None  # nothing to remove
-        lines = content.splitlines(keepends=True)
-        out, in_block = [], False
-        for line in lines:
-            s = line.strip()
-            if s == _BLOCK_START:
-                in_block = True
-                continue
-            if s == _BLOCK_END:
-                in_block = False
-                continue
-            if not in_block:
-                out.append(line)
-        return "".join(out)
-
-    cleared = []
-    skipped = []
-    failed  = []
-
-    # ── Service user's own authorized_keys ───────────────────────────────
     try:
-        service_home = pwd.getpwnam(os.environ.get("USER", "mempaper")).pw_dir
+        home = pwd.getpwnam(os.environ.get("USER", "mempaper")).pw_dir
     except KeyError:
-        service_home = os.path.expanduser("~")
-    own_keys = os.path.join(service_home, ".ssh", "authorized_keys")
-    if os.path.exists(own_keys):
+        home = os.path.expanduser("~")
+    sudo = [] if is_root_user() else ["sudo"]
+    for path, clear in (
+            (os.path.join(home, ".ssh", "authorized_keys"), clear_managed_keys),
+            (PI_KEYS_PATH, lambda path: clear_managed_keys_as_root(path, sudo))):
         try:
-            content = open(own_keys, "r", encoding="utf-8").read()
-            cleaned = _strip_block(content)
-            if cleaned is None:
-                skipped.append(own_keys)
+            if clear(path):
+                print(f"✅ Cleared mempaper SSH keys from {path}")
             else:
-                open(own_keys, "w", encoding="utf-8").write(cleaned)
-                cleared.append(own_keys)
-        except OSError as e:
-            failed.append(f"{own_keys} ({e})")
-    else:
-        skipped.append(f"{own_keys} (absent)")
-
-    # ── pi user's authorized_keys (via sudo tee) ──────────────────────────
-    pi_keys = "/home/pi/.ssh/authorized_keys"
-    if os.path.exists(pi_keys):
-        try:
-            r = subprocess.run(
-                ([] if is_root_user() else ["sudo"]) + ["cat", pi_keys],
-                capture_output=True, text=True
-            )
-            if r.returncode == 0:
-                cleaned = _strip_block(r.stdout)
-                if cleaned is None:
-                    skipped.append(pi_keys)
-                else:
-                    w = subprocess.run(
-                        ([] if is_root_user() else ["sudo"]) + ["tee", pi_keys],
-                        input=cleaned, capture_output=True, text=True
-                    )
-                    if w.returncode == 0:
-                        cleared.append(pi_keys)
-                    else:
-                        failed.append(f"{pi_keys} ({(w.stderr or w.stdout).strip()})")
-            else:
-                failed.append(f"{pi_keys} (read failed: {(r.stderr or r.stdout).strip()})")
-        except OSError as e:
-            failed.append(f"{pi_keys} ({e})")
-    else:
-        skipped.append(f"{pi_keys} (absent)")
-
-    if cleared:
-        print(f"✅ Cleared mempaper SSH keys from: {', '.join(cleared)}")
-    if skipped:
-        print(f"ℹ️  No mempaper SSH keys found in: {', '.join(skipped)}")
-    if failed:
-        for f in failed:
-            print(f"⚠️  Could not clear authorized_keys: {f}")
+                print(f"ℹ️  No mempaper SSH keys found in {path}")
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"⚠️  Could not clear authorized_keys: {path} ({e})")
 
 
 def clear_saved_wifi_connections():
@@ -507,7 +403,6 @@ def show_on_eink(image_path):
     print("🖥️  Sending image to e-ink display (this takes ~40 s)…")
     start = time.time()
     
-    # Load config for display dimensions and device name
     try:
         from managers.config_manager import ConfigManager
         config_manager = ConfigManager()
@@ -626,17 +521,14 @@ def main():
                 if os.path.isdir(os.path.join(net_root, iface, "wireless")):
                     wifi_iface = iface
                     break
-        # No SSID or passphrase here. They used to be derived from the MAC, so
-        # this could name the network before it existed; they are random per
-        # setup session now, and the app fills both in when it raises the AP.
-        # Naming one here would only be a name nothing is broadcasting.
+        # No SSID or passphrase here: they are random per setup session, and the
+        # app fills both in when it raises the AP.
         with open(setup_mode_flag, "w", encoding="utf-8") as f:
             json.dump({"enabled": True, "interface": wifi_iface}, f)
         print(f"✅ Setup mode flag pre-written → recovery monitor starts hotspot immediately on boot ({wifi_iface})")
     except OSError as e:
         print(f"⚠️  Could not write setup mode flag: {e}")
 
-    # Ensure mempaper.service is enabled for automatic hotspot on next boot
     result = subprocess.run(
         ["systemctl", "is-enabled", "--quiet", MEMPAPER_SERVICE],
         capture_output=True

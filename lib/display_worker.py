@@ -94,10 +94,8 @@ def main():
         except Exception as e:
             error_msg = str(e)
             tb = traceback.format_exc()
-            # Log to stderr for debugging
             sys.stderr.write(f"Display exception: {error_msg}\n")
             sys.stderr.write(tb)
-            # Return error via stdout JSON
             sys.stdout.write(json.dumps({
                 "success": False,
                 "error": error_msg,

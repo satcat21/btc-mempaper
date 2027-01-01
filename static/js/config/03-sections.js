@@ -137,7 +137,6 @@ function createCurrentUserPasswordInterface() {
     confirmPasswordInput.autocomplete = 'new-password';
     confirmPasswordInput.style.marginBottom = '6px';
 
-    // Live match hint
     const matchHint2 = document.createElement('div');
     matchHint2.style.cssText = 'font-size:0.82rem;margin-bottom:10px;display:none;';
     function updateMatchHint2() {
@@ -330,7 +329,6 @@ function createWifiSection() {
     savedList.innerHTML = `<div class="wifi-loading">${t.loading || 'Loading...'}</div>`;
     section.appendChild(savedList);
 
-    // Add network form (collapsed by default)
     const addForm = document.createElement('form');
     addForm.className = 'wifi-add-form';
     addForm.id = 'wifi-add-form';
@@ -351,7 +349,6 @@ function createWifiSection() {
     `;
     section.appendChild(addForm);
 
-    // Action buttons row
     const actions = document.createElement('div');
     actions.className = 'wifi-actions';
     actions.innerHTML = `
@@ -375,7 +372,6 @@ function createWifiSection() {
 }
 
 function _initWifiEvents() {
-    // Load saved networks
     _loadSavedWifi();
 
     // Add network button
@@ -388,7 +384,6 @@ function _initWifiEvents() {
         }
     });
 
-    // Cancel add
     document.getElementById('wifi-add-cancel')?.addEventListener('click', () => {
         document.getElementById('wifi-add-form').style.display = 'none';
         document.getElementById('wifi-add-ssid').value = '';
@@ -396,10 +391,8 @@ function _initWifiEvents() {
         document.getElementById('wifi-add-hidden').checked = false;
     });
 
-    // Save new network
     document.getElementById('wifi-add-save')?.addEventListener('click', () => _addWifi());
 
-    // Scan button
     document.getElementById('wifi-btn-scan')?.addEventListener('click', () => _scanWifi());
 }
 
@@ -426,7 +419,6 @@ function _loadSavedWifi() {
                 return;
             }
 
-            // Determine server-side preferred
             const serverPreferred = data.connections.find(c => c.priority > 0);
             _wifiServerPreferredUuid = serverPreferred ? serverPreferred.uuid : null;
             // Initialize pending to server state if not already changed by user
@@ -465,7 +457,6 @@ function _loadSavedWifi() {
                     _updateWifiSaveButton();
                 });
 
-                // Delete
                 row.querySelector('.wifi-btn-delete')?.addEventListener('click', (e) => {
                     e.stopPropagation();
                     _deleteWifi(conn.uuid);
@@ -512,14 +503,12 @@ function _updateWifiSaveButton() {
     const changed = _wifiPendingPreferredUuid !== _wifiServerPreferredUuid;
 
     if (changed && !saveBtn) {
-        // Create save button
         saveBtn = document.createElement('button');
         saveBtn.type = 'button';
         saveBtn.id = 'wifi-save-preferred';
         saveBtn.className = 'wifi-btn wifi-btn-save';
         saveBtn.textContent = t.save || 'Save';
         saveBtn.addEventListener('click', () => _saveWifiPreferred());
-        // Insert after the saved list
         const list = document.getElementById('wifi-saved-list');
         if (list) list.after(saveBtn);
     } else if (!changed && saveBtn) {
@@ -753,9 +742,7 @@ function createSoftwareUpdateSection() {
     const versionRow = document.createElement('div');
     versionRow.className = 'update-version-row';
     // Repo link next to the version it describes; Check for Updates at the far
-    // end. Both are secondary and styled alike — see the CSS note. The previous
-    // order put a filled accent button immediately after the version number,
-    // where it read as the thing to press.
+    // end. Both are secondary and styled alike — see the CSS note.
     versionRow.innerHTML = `
         <span class="update-version-label">${window.translations?.current_version || 'Current version'}:</span>
         <span class="update-version-value loading" id="update-current-version"></span>
@@ -764,7 +751,6 @@ function createSoftwareUpdateSection() {
     `;
     wrapper.appendChild(versionRow);
 
-    // Release selector row
     const selectorRow = document.createElement('div');
     selectorRow.className = 'update-selector-row';
 
@@ -833,7 +819,6 @@ function createSoftwareUpdateSection() {
 
     formGroup.appendChild(wrapper);
 
-    // Show release notes when selection changes
     select.addEventListener('change', () => {
         _syncInstallButton(select, updateBtn);
         const selectedOpt = select.options[select.selectedIndex];
@@ -846,7 +831,6 @@ function createSoftwareUpdateSection() {
         }
     });
 
-    // Install button click handler
     _registerUpdateLockable(updateBtn, () => _syncInstallButton(select, updateBtn));
     updateBtn.addEventListener('click', async () => {
         const selectedTag = select.value;
@@ -1025,7 +1009,6 @@ function _clearReleaseSelectColor(event) {
 let _announcedUpdateTag = null;
 
 function _renderReleases(releasesData, versionData, selectEl, updateBtn, notesContainer, announce = false) {
-    // Update repo link dynamically
     if (releasesData.success && releasesData.repo_url) {
         const repoLink = document.getElementById('update-repo-link');
         if (repoLink) {
@@ -1078,16 +1061,13 @@ function _renderReleases(releasesData, versionData, selectEl, updateBtn, notesCo
 
         _syncInstallButton(selectEl, updateBtn);
 
-        // Show notes for first release
         if (releases[0]?.body && notesContainer) {
             notesContainer.innerHTML = _renderReleaseMarkdown(releases[0].body);
             notesContainer.style.display = '';
         }
 
-        // Show update indicator on nav pill
         _showUpdateNavIndicator(hasUpdate, latestTag);
 
-        // Toast notification when a new update is available
         if (hasUpdate && (announce || latestTag !== _announcedUpdateTag)) {
             _announcedUpdateTag = latestTag;
             const t = window.translations || {};
@@ -1432,7 +1412,6 @@ async function _performUpdate(tag, updateBtn) {
             phaseBar.textContent = '';
             statusBar.textContent = '';
 
-            // Replace progress bar with countdown UI
             progressBar.innerHTML = '';
             const countdown = document.createElement('div');
             countdown.className = 'restart-countdown';
@@ -1603,7 +1582,6 @@ async function _installDisplayDrivers(deviceId) {
     `;
     document.body.appendChild(toast);
 
-    // Animate progress bar while waiting
     requestAnimationFrame(() => {
         const bar = toast.querySelector('.update-toast-progress-bar');
         if (bar) bar.style.transform = 'scaleX(0.8)';
@@ -2049,11 +2027,8 @@ function createSystemUpdateSection() {
     formGroup.appendChild(wrapper);
 
     // ── Update ───────────────────────────────────────────────────────────
-    // The only system-package action offered. There used to be a plain
-    // `apt upgrade` button beside this one, but the run below already starts
-    // with that same step before going on to full-upgrade and autoremove, so
-    // the two buttons differed only in how far they got — a distinction that
-    // asked the reader to know apt's semantics to choose between them.
+    // The only system-package action offered: the run starts with a plain
+    // `apt upgrade` before going on to full-upgrade and autoremove.
     const fullRow = document.createElement('div');
     fullRow.className = 'update-selector-row';
 
@@ -2146,9 +2121,8 @@ function createSystemUpdateSection() {
 
     // The simulation runs in the background on the server, as the full upgrade
     // itself does: the POST only starts it and the payload arrives as an
-    // upgrade_preview_done socket event. A single long request used to hit
-    // whatever timeout sat between browser and Pi on a cold package cache,
-    // which answered with an HTML page instead of the preview.
+    // upgrade_preview_done socket event. A single long request could hit
+    // a timeout between browser and Pi on a cold package cache.
     //
     // Resolves with the payload, or {success: false, message} on any failure.
     // The server gives apt 180 s; the wait here is longer so a slow apt run
@@ -3039,7 +3013,6 @@ function createDeviceControlSection() {
     const wrapper = document.createElement('div');
     wrapper.className = 'update-wrapper device-control-wrapper';
 
-    // Restart Service button
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'device-control-btn';
@@ -3058,7 +3031,6 @@ function createDeviceControlSection() {
         _performSystemAction('/api/system/restart-service', t.restart_service || 'Restart Service', 25);
     });
 
-    // Reboot Device button
     const rebootBtn = document.createElement('button');
     rebootBtn.type = 'button';
     rebootBtn.className = 'device-control-btn device-control-btn-danger';
@@ -3084,7 +3056,6 @@ function createDeviceControlSection() {
         _performSystemAction('/api/system/reboot', t.reboot_device || 'Reboot Device', 180, 270, 30);
     });
 
-    // Shutdown / Power Off button
     const shutdownBtn = document.createElement('button');
     shutdownBtn.type = 'button';
     shutdownBtn.className = 'device-control-btn device-control-btn-danger';
@@ -3374,7 +3345,6 @@ function _pollForService(overlay, countdownNumber, countdownLabel, progressFill,
                 _unlockAfterUpdate();
             }
 
-            // Add dismiss button
             const dismissBtn = document.createElement('button');
             dismissBtn.className = 'confirm-modal-btn confirm';
             dismissBtn.textContent = t.dismiss || 'Dismiss';
@@ -3402,7 +3372,6 @@ function _startSystemUpdate(btn, endpoint, heading_) {
     btn.disabled = true;
     btn.textContent = window.translations?.updating || 'Updating...';
 
-    // Create modal overlay with log output
     const overlay = document.createElement('div');
     overlay.className = 'confirm-modal-overlay';
     overlay.id = 'system-update-overlay';
@@ -3587,7 +3556,6 @@ function _showUpdateNavIndicator(hasUpdate, latestTag) {
     const pill = document.querySelector('.section-nav-pill[data-target="section-updates"]');
     if (!pill) return;
 
-    // Remove existing indicator
     const existing = pill.querySelector('.nav-update-dot');
     if (existing) existing.remove();
     pill.removeAttribute('title');
@@ -3599,7 +3567,6 @@ function _showUpdateNavIndicator(hasUpdate, latestTag) {
     dot.className = 'nav-update-dot';
     pill.appendChild(dot);
 
-    // Tooltip
     const tooltip = (window.translations?.update_available_hint || 'Update {version} available').replace('{version}', latestTag);
     pill.dataset.tooltip = tooltip;
 }

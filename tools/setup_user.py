@@ -18,7 +18,6 @@ import getpass
 import os
 import sys
 
-# Ensure project root is on the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from managers.config_manager import ConfigManager
@@ -31,7 +30,6 @@ def _get_managers():
     config_manager._stop_file_watching()
     config_manager.watching_enabled = False
     pm = SecurePasswordManager(config_manager)
-    # Migrate legacy single-user format if needed
     pm._migrate_to_multi_user()
     return config_manager, pm
 
@@ -52,7 +50,6 @@ def cmd_create(pm: SecurePasswordManager) -> None:
         print(f"Existing users: {', '.join(users)}")
     print()
 
-    # Username
     try:
         username = input("Username: ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -73,7 +70,6 @@ def cmd_create(pm: SecurePasswordManager) -> None:
             print("Aborted.")
             sys.exit(0)
 
-    # Password
     for attempt in range(3):
         try:
             password = getpass.getpass("Password (min 16 chars, mixed case, number, special char): ")

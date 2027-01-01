@@ -122,9 +122,6 @@ block_data  = cache.get_cache("block_reward_cache")
 wallet_data = cache.get_cache("wallet_balance_cache")
 
 cache.set_cache("block_reward_cache", updated_data)
-
-info = cache.get_cache_info()
-print(cache.is_available(), info.get("file_size"), info.get("last_updated"))
 ```
 
 Access is guarded by an `RLock`, and writes go through `atomic_write_json` (or

@@ -5,9 +5,11 @@ from flask import jsonify
 from flask import request
 from services.wifi import WIFI_TYPES, nmcli_properties, nmcli_rows
 from utils.errors import safe_error
+from utils.ssh_keys import BLOCK_END, BLOCK_START, PI_KEYS_PATH, own_keys_path, with_managed_keys
 from utils.route_group import RouteGroup, signed_in
 from utils.service_control import restart_now
 import os
+import re
 import subprocess
 import threading
 import time
@@ -67,7 +69,6 @@ def wifi_saved_list(self):
         status = self._current_wifi_status(self._detect_wifi_interface())
         connections = [_describe_profile(self, name, uuid, active=status['connected'] and name == status['connection'])
                        for name, uuid, kind in nmcli_rows(result, 3)
-                       # Skip setup hotspot profiles
                        if kind in WIFI_TYPES and not self._is_setup_hotspot_connection(name)]
 
         # Sort by priority (highest first), then by name
@@ -268,8 +269,7 @@ def _wait_for_display_idle(self, action, timeout=None):
     Cutting power part-way through a refresh leaves the waveform unfinished
     and DC bias sitting on the pixels, which is the one thing an e-ink panel
     must not be subjected to. A 13.3" panel takes over a minute on a Pi
-    Zero, and these routes previously powered off two seconds after the
-    click.
+    Zero.
 
     Bounded rather than an unconditional wait: the vendor driver's busy-pin
     polling has no timeout of its own, so a panel that has stopped answering
@@ -406,10 +406,11 @@ def factory_reset_device(self):
         return jsonify({'success': False, 'error': safe_error(e)}), 500
 
 # ── SSH Key Management API ─────────────────────────────────────────────
-# Marker lines that delimit the mempaper-managed section inside authorized_keys.
-# All lines outside this block are never touched by the app.
-_SSH_BLOCK_START = '# BEGIN mempaper-managed'
-_SSH_BLOCK_END = '# END mempaper-managed'
+_SSH_KEY = re.compile(
+    r'^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(?:256|384|521)'
+    r'|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)'
+    r'\s+[A-Za-z0-9+/]+=*(\s+\S.*)?$'
+)
 
 
 def _ssh_block_keys(content: str) -> tuple[list, bool]:
@@ -418,16 +419,16 @@ def _ssh_block_keys(content: str) -> tuple[list, bool]:
     If no block exists yet (first use / legacy file) block_found is False
     and we return all non-comment keys so the UI shows existing keys.
     """
-    has_block = _SSH_BLOCK_START in content
+    has_block = BLOCK_START in content
     in_block = False
     all_keys: list = []
     block_keys: list = []
     for line in content.splitlines():
         s = line.strip()
-        if s == _SSH_BLOCK_START:
+        if s == BLOCK_START:
             in_block = True
             continue
-        if s == _SSH_BLOCK_END:
+        if s == BLOCK_END:
             in_block = False
             continue
         if s and not s.startswith('#'):
@@ -437,45 +438,12 @@ def _ssh_block_keys(content: str) -> tuple[list, bool]:
     return (block_keys if has_block else all_keys), has_block
 
 
-def _update_ssh_block(existing_content: str, valid_keys: list) -> str:
-    """Splice the mempaper block into authorized_keys content.
-
-    Lines outside the block are preserved verbatim. Only the block
-    itself is replaced, so pre-existing manually-added keys are safe.
-    """
-    lines = existing_content.splitlines(keepends=True)
-    kept: list = []
-    in_block = False
-    for line in lines:
-        s = line.strip()
-        if s == _SSH_BLOCK_START:
-            in_block = True
-            continue
-        if s == _SSH_BLOCK_END:
-            in_block = False
-            continue
-        if not in_block:
-            kept.append(line)
-
-    result = ''.join(kept).rstrip('\n')
-    if result:
-        result += '\n'
-    if valid_keys:
-        if result:
-            result += '\n'
-        result += _SSH_BLOCK_START + '\n'
-        result += ''.join(k + '\n' for k in valid_keys)
-        result += _SSH_BLOCK_END + '\n'
-    return result
-
-
 @routes.route('/api/system/ssh-keys', methods=['GET'])
 @signed_in
 def get_ssh_keys(self):
     """Return mempaper-managed SSH public keys from the service user's authorized_keys."""
     try:
-        home_dir = os.path.expanduser('~')
-        auth_keys_path = os.path.join(home_dir, '.ssh', 'authorized_keys')
+        auth_keys_path = own_keys_path()
         keys: list = []
         if os.path.exists(auth_keys_path):
             with open(auth_keys_path, encoding='utf-8') as f:
@@ -490,95 +458,66 @@ def get_ssh_keys(self):
 @signed_in
 def save_ssh_keys(self):
     """Update only the mempaper-managed block in both authorized_keys files."""
-    import re as _re
-    SSH_KEY_RE = _re.compile(
-        r'^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(?:256|384|521)'
-        r'|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)'
-        r'\s+[A-Za-z0-9+/]+=*(\s+\S.*)?$'
-    )
     try:
-        data = request.json or {}
-        raw_keys = data.get('keys', [])
-
-        valid_keys = []
-        for key in raw_keys:
-            key = key.strip()
-            if not key or key.startswith('#'):
-                continue
-            if not SSH_KEY_RE.match(key):
+        keys = [key.strip() for key in (request.json or {}).get('keys', [])]
+        keys = [key for key in keys if key and not key.startswith('#')]
+        for key in keys:
+            if not _SSH_KEY.match(key):
                 return jsonify({
                     'success': False,
                     'error': f'Invalid SSH public key: {key[:50]}...'
                 }), 400
-            valid_keys.append(key)
 
-        # ── Service user's own authorized_keys (no sudo needed) ───────
-        # Wrapped non-fatally: ProtectSystem=strict in the service unit
-        # makes the service user's home dir read-only when running under
-        # systemd.  The pi-user sudo block below is what actually grants
-        # SSH access; this write is best-effort.
-        auth_keys_path = None
-        wrote_service_user = False
-        try:
-            home_dir = os.path.expanduser('~')
-            ssh_dir = os.path.join(home_dir, '.ssh')
-            os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
-            auth_keys_path = os.path.join(ssh_dir, 'authorized_keys')
-            existing = ''
-            if os.path.exists(auth_keys_path):
-                with open(auth_keys_path, encoding='utf-8') as f:
-                    existing = f.read()
-            new_content = _update_ssh_block(existing, valid_keys)
-            with open(auth_keys_path, 'w', encoding='utf-8') as f:
-                f.write(new_content)
-            os.chmod(auth_keys_path, 0o600)
-            wrote_service_user = True
-        except OSError as own_err:
-            print(f'⚠️ SSH: could not update service-user authorized_keys: {own_err}')
-
-        # ── pi user's authorized_keys (via sudo, preserve non-mempaper keys) ──
-        pi_auth_keys = '/home/pi/.ssh/authorized_keys'
-        wrote_pi = False
-        if auth_keys_path != pi_auth_keys:
-            try:
-                subprocess.run(
-                    ['sudo', 'mkdir', '-p', '/home/pi/.ssh'],
-                    check=True, capture_output=True, timeout=10
-                )
-                # Read current content first so non-mempaper keys are preserved
-                cat_result = subprocess.run(
-                    ['sudo', 'cat', pi_auth_keys],
-                    capture_output=True, text=True, timeout=10
-                )
-                pi_existing = cat_result.stdout if cat_result.returncode == 0 else ''
-                pi_new = _update_ssh_block(pi_existing, valid_keys)
-                result = subprocess.run(
-                    ['sudo', 'tee', pi_auth_keys],
-                    input=pi_new, text=True, capture_output=True, timeout=10
-                )
-                if result.returncode == 0:
-                    subprocess.run(['sudo', 'chmod', '700', '/home/pi/.ssh'],
-                                   capture_output=True, timeout=10)
-                    subprocess.run(['sudo', 'chmod', '600', pi_auth_keys],
-                                   capture_output=True, timeout=10)
-                    wrote_pi = True
-                else:
-                    print('⚠️ SSH: failed to write /home/pi/.ssh/authorized_keys')
-            except Exception as pi_err:
-                print(f'⚠️ SSH: could not update pi authorized_keys: {pi_err}')
-        else:
-            # Service user IS pi — the service-user write already covered this path
-            wrote_pi = wrote_service_user
-
-        if not wrote_service_user and not wrote_pi:
+        # ProtectSystem=strict in the service unit makes the service user's home
+        # read-only, so this write is best-effort. The pi user's file is what
+        # actually grants SSH access.
+        wrote_own = _write_own_ssh_keys(keys)
+        service_user_is_pi = wrote_own and own_keys_path() == PI_KEYS_PATH
+        if not (service_user_is_pi or _write_pi_ssh_keys(keys) or wrote_own):
             return jsonify({
                 'success': False,
                 'error': 'Could not write authorized_keys — check service logs: sudo journalctl -u mempaper.service'
             }), 500
-
-        return jsonify({'success': True, 'key_count': len(valid_keys)})
+        return jsonify({'success': True, 'key_count': len(keys)})
     except Exception as e:
         return jsonify({'success': False, 'error': safe_error(e)}), 500
+
+
+def _write_own_ssh_keys(keys):
+    path = own_keys_path()
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        existing = ''
+        if os.path.exists(path):
+            with open(path, encoding='utf-8') as f:
+                existing = f.read()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(with_managed_keys(existing, keys))
+        os.chmod(path, 0o600)
+        return True
+    except OSError as e:
+        print(f'⚠️ SSH: could not update service-user authorized_keys: {e}')
+        return False
+
+
+def _write_pi_ssh_keys(keys):
+    try:
+        subprocess.run(['sudo', 'mkdir', '-p', '/home/pi/.ssh'],
+                       check=True, capture_output=True, timeout=10)
+        read = subprocess.run(['sudo', 'cat', PI_KEYS_PATH],
+                              capture_output=True, text=True, timeout=10)
+        content = with_managed_keys(read.stdout if read.returncode == 0 else '', keys)
+        write = subprocess.run(['sudo', 'tee', PI_KEYS_PATH],
+                               input=content, text=True, capture_output=True, timeout=10)
+        if write.returncode != 0:
+            print(f'⚠️ SSH: failed to write {PI_KEYS_PATH}')
+            return False
+        subprocess.run(['sudo', 'chmod', '700', '/home/pi/.ssh'], capture_output=True, timeout=10)
+        subprocess.run(['sudo', 'chmod', '600', PI_KEYS_PATH], capture_output=True, timeout=10)
+        return True
+    except Exception as e:
+        print(f'⚠️ SSH: could not update pi authorized_keys: {e}')
+        return False
 
 
 @routes.route('/api/system/lan-ip', methods=['GET'])

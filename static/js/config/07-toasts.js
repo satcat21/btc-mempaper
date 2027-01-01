@@ -56,33 +56,22 @@ function _isPreviewOnly(el) {
     return !!(el && el.closest && el.closest('[data-preview-only]'));
 }
 
-function _collectFormSnapshot() {
-    const vals = {};
-    document.querySelectorAll('[data-config-key]').forEach(el => {
-        const key = el.dataset.configKey;
-        if (el.getValue) vals[key] = el.getValue();
-        else if (el.type === 'checkbox') vals[key] = el.checked;
-        else vals[key] = el.value;
-    });
-    return JSON.stringify(vals);
-}
-
 function _checkDirty() {
     const sshDirty = typeof window._sshIsDirty === 'function' && window._sshIsDirty();
     const nameDirty = typeof window._usernameIsDirty === 'function' && window._usernameIsDirty();
-    const dirty = _collectFormSnapshot() !== _savedSnapshot || sshDirty || nameDirty;
+    const dirty = JSON.stringify(_collectFormValues()) !== _savedSnapshot || sshDirty || nameDirty;
     document.querySelectorAll('#desktop-save-button, #mobile-save-button').forEach(btn => {
         btn.classList.toggle('unsaved-changes', dirty);
     });
 }
 
 function _markClean() {
-    _savedSnapshot = _collectFormSnapshot();
+    _savedSnapshot = JSON.stringify(_collectFormValues());
     _checkDirty();
 }
 
 function _initDirtyTracking() {
-    _savedSnapshot = _collectFormSnapshot();
+    _savedSnapshot = JSON.stringify(_collectFormValues());
     const form = document.getElementById('config-form') || document.getElementById('config-container');
     const onActivity = (e) => { if (!_isPreviewOnly(e.target)) _checkDirty(); };
     if (form) {
@@ -98,294 +87,110 @@ function _initDirtyTracking() {
     });
 }
 
-// Silent configuration save (no user feedback)
-async function saveConfigurationSilent(configToSave) {
-    try {
-        const response = await fetch('/api/config', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(configToSave)
-        });
-        
-        const result = await response.json();
-        return result.success;
-    } catch (error) {
-        console.error('Failed to save configuration:', error);
+/** Values of all settings on the page. Empty number fields are left out. */
+function _collectFormValues() {
+    const values = {};
+    document.querySelectorAll('[data-config-key]').forEach(element => {
+        const key = element.dataset.configKey;
+        if (element.getValue) values[key] = element.getValue();
+        else if (element.type === 'checkbox') values[key] = element.checked;
+        else if (element.type === 'number') {
+            const n = _numFieldValue(element);
+            if (n !== undefined) values[key] = n;
+        } else values[key] = element.value;
+    });
+    return values;
+}
+
+/** Whether these values may be sent. Shows the reason if not. */
+async function _maySave(values) {
+    // Tor routing and .onion hosts travel together.
+    const transportError = mempoolTransportError(values);
+    if (transportError) {
+        showNotification(transportError, 'error');
         return false;
     }
+    // Warn before addresses go to a new host that is not marked as private.
+    const savedHost = (currentConfig.mempool_host || '').trim().toLowerCase();
+    const newHost = (values.mempool_host || '').trim().toLowerCase();
+    return !newHost || newHost === savedHost || values.mempool_is_private || _showPrivacyWarning();
 }
 
-// Navigation button save handler
-async function handleSaveButtonClick(buttonElement) {
-    if (!buttonElement) return;
-    
-    buttonElement.disabled = true;
-    const originalHTML = buttonElement.innerHTML;
-    
-    // Show saving state
-    if (buttonElement.id.includes('mobile')) {
-        buttonElement.innerHTML = '<span style="font-size: 12px;">•••</span>';
-    } else {
-        buttonElement.innerHTML = '<span>Saving...</span>';
-    }
-    
+/** Post settings. Returns the server's answer, or null after showing an error. */
+async function postConfig(values) {
+    const t = window.translations || {};
+    const fail = message => { showNotification(message, 'error'); return null; };
+    const failed = t.failed_to_save_configuration || 'Failed to save configuration';
     try {
-        await saveConfiguration();
-        // Success notification is already shown in saveConfiguration
-    } catch (error) {
-        console.error('Save button error:', error);
-        showNotification('Failed to save configuration', 'error');
-    } finally {
-        buttonElement.disabled = false;
-        buttonElement.innerHTML = originalHTML;
-    }
-}
-
-// Global function that can be called from onclick
-window.saveConfigFromButton = async function(buttonId) {
-    const button = document.getElementById(buttonId);
-    await handleSaveButtonClick(button);
-};
-
-// Save configuration function that can be called from buttons
-async function saveConfiguration() {
-    try {
-        const formConfig = {}; 
-        // Collect all form values
-        document.querySelectorAll('[data-config-key]').forEach(element => {
-            const key = element.dataset.configKey;
-            
-            if (element.getValue) {
-                const value = element.getValue();
-                formConfig[key] = value;
-            } else if (element.type === 'checkbox') {
-                formConfig[key] = element.checked;
-            } else if (element.type === 'number') {
-                const n = _numFieldValue(element);
-                if (n !== undefined) formConfig[key] = n;
-            } else {
-                formConfig[key] = element.value;
-            }
-        });
-        
-        // Fallback: ensure all boolean fields are properly collected if missed above
-        const expectedBooleanFields = ['prioritize_large_scaled_meme', 'color_mode_dark', 'show_btc_price_block', 'show_bitaxe_block', 'show_wallet_balances_block', 'show_donation_block', 'e-ink-display-connected', 'mempool_is_private'];
-        expectedBooleanFields.forEach(fieldName => {
-            if (!(fieldName in formConfig)) {
-                const element = document.querySelector(`[data-config-key="${fieldName}"]`);
-                if (element && element.getValue) {
-                    formConfig[fieldName] = element.getValue();
-                } else if (element && element.classList && element.classList.contains('boolean-switch')) {
-                    const switchEl = element.querySelector('.switch');
-                    if (switchEl) formConfig[fieldName] = switchEl.classList.contains('active');
-                }
-            }
-        });
-        
-        // If we have a pending language change, make sure it's included in formConfig
-        if (pendingLanguageChange) {
-            formConfig.language = pendingLanguageChange;
-        }
-        
-        // Transport gate: Tor routing and .onion hosts travel together.
-        const _transportErr = typeof mempoolTransportError === 'function'
-            ? mempoolTransportError(formConfig) : null;
-        if (_transportErr) {
-            showNotification(_transportErr, 'error');
-            return false;
-        }
-
-        // Privacy gate: warn when mempool host changed and private checkbox is unchecked
-        const savedHost = (currentConfig.mempool_host || '').trim().toLowerCase();
-        const newHost = (formConfig.mempool_host || '').trim().toLowerCase();
-        if (newHost && newHost !== savedHost && !formConfig.mempool_is_private) {
-            const accepted = await _showPrivacyWarning();
-            if (!accepted) return false;
-        }
-
-        // Merge form values with current config to preserve non-form fields
-        const newConfig = { ...currentConfig, ...formConfig };
-
         const response = await fetch('/api/config', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(newConfig)
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(values)
         });
-        
         if (response.status === 401) {
-            // Session expired - try to handle gracefully
-            showNotification(window.translations?.session_expired || 'Session expired. Redirecting to login...', 'error');
-            setTimeout(() => {
-                window.location.href = '/login';
-            }, 2000);
-            return false;
+            setTimeout(() => { window.location.href = '/login'; }, 2000);
+            return fail(t.session_expired || 'Session expired. Redirecting to login...');
         }
-        
-        if (response.status === 429) {
-            const errorData = await response.json();
-            const retryAfter = errorData.retry_after || 60;
-            const rateLimitMessage = window.translations?.rate_limit_exceeded || 'Rate limit exceeded. Please wait {seconds} seconds before trying again.';
-            showNotification(rateLimitMessage.replace('{seconds}', retryAfter), 'error');
-            return false;
-        }
-        
         const result = await response.json();
-        
-        if (result.success) {
-            // Check if language was changed using pendingLanguageChange
-            const oldLanguage = currentConfig.language;
-            const newLanguage = pendingLanguageChange || formConfig.language;
-            const languageChanged = pendingLanguageChange !== null || (newLanguage && newLanguage !== oldLanguage);
-
-            // Update current config
-            currentConfig = newConfig;
-            window.currentConfig = newConfig; // Make available globally
-
-            // Language already applied live via setLanguage() on dropdown change — just clear pending flag
-            if (languageChanged) {
-                pendingLanguageChange = null;
-            }
-
-            // Save SSH keys if the section added/removed any
-            if (typeof window._sshSaveHook === 'function') {
-                try { await window._sshSaveHook(); } catch (_) { /* error shown in SSH section */ }
-            }
-
-            // Rename the logged-in user if the username field was edited
-            if (typeof window._usernameSaveHook === 'function') {
-                try { await window._usernameSaveHook(); } catch (_) { /* error shown by the hook */ }
-            }
-
-            // A save of the Nostr settings starts a fetch: reload the posts once it is done
-            if (typeof window._nostrSaveHook === 'function') {
-                try { window._nostrSaveHook(); } catch (_) { /* the list reloads on its own within a minute */ }
-            }
-
-            // Block notifications are always enabled - no need to update subscription
-            return true;
-        } else {
-            showNotification(result.message || 'Failed to save configuration', 'error');
-            return false;
+        if (response.status === 429) {
+            const message = t.rate_limit_exceeded || 'Rate limit exceeded. Please wait {seconds} seconds before trying again.';
+            return fail(message.replace('{seconds}', result.retry_after || 60));
         }
+        return result.success ? result : fail(result.message || failed);
     } catch (error) {
-        console.error('Save configuration error:', error);
-        showNotification('Failed to save configuration', 'error');
-        return false;
+        console.error('Error saving configuration:', error);
+        return fail(failed);
     }
 }
 
-// Save configuration
-const saveButton = document.getElementById('save-button');
-if (saveButton) {
-    saveButton.addEventListener('click', async () => {
-        document.querySelectorAll('#desktop-save-button, #mobile-save-button').forEach(btn => {
-            btn.classList.remove('unsaved-changes');
-        });
-        saveButton.disabled = true;
-        saveButton.textContent = '';
-        try {
-            // Only show toast after save result, not before
-            const formConfig = {};
-            document.querySelectorAll('[data-config-key]').forEach(element => {
-                const key = element.dataset.configKey;
-                if (element.getValue) {
-                    const value = element.getValue();
-                    formConfig[key] = value;
-                } else if (element.type === 'checkbox') {
-                    formConfig[key] = element.checked;
-                } else if (element.type === 'number') {
-                    const n = _numFieldValue(element);
-                    if (n !== undefined) formConfig[key] = n;
-                } else {
-                    formConfig[key] = element.value;
-                }
-            });
-            if (pendingLanguageChange) {
-                formConfig.language = pendingLanguageChange;
-            }
-            const response = await fetch('/api/config', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(formConfig)
-            });
-            const result = await response.json();
-            if (result.success) {
-                const oldLanguage = currentConfig.language;
-                const newLanguage = pendingLanguageChange || formConfig.language;
-                const languageChanged = pendingLanguageChange !== null || (newLanguage && newLanguage !== oldLanguage);
-                currentConfig = { ...currentConfig, ...formConfig };
-                if (languageChanged) {
-                    pendingLanguageChange = null;
-                }
-                if (result.partial && Array.isArray(result.skipped_sensitive) && result.skipped_sensitive.length) {
-                    // The public settings were written but the encrypted ones
-                    // could not be. A success toast here would let the operator
-                    // believe an edit took effect when it did not, so this is a
-                    // modal: it names what was left unchanged and has to be
-                    // acknowledged rather than fading away unread.
-                    const t = window.translations || {};
-                    const body =
-                        (t.configuration_saved_partial
-                         || 'General settings were saved. Encrypted storage is currently unavailable, so these were left unchanged:')
-                        + '\n\n• ' + result.skipped_sensitive.join('\n• ')
-                        + '\n\n' + (t.tang_retry_hint
-                                    || 'Their existing values on the device are untouched. Restore the Tang server and save again to apply your changes.');
-                    if (typeof window.showAlertModal === 'function') {
-                        window.showAlertModal({
-                            title: t.configuration_saved_partial_title || 'Partially saved',
-                            message: body,
-                        });
-                    } else {
-                        showNotification(body, 'warning', 20000);
-                    }
-                } else {
-                    showNotification(window.translations?.configuration_saved || 'Configuration saved successfully!', 'success');
-                }
-                _markClean();
-            } else {
-                showNotification(result.message || window.translations?.failed_to_save_configuration || 'Failed to save configuration', 'error');
-            }
-        } catch (error) {
-            console.error('Error saving configuration:', error);
-            showNotification(window.translations?.failed_to_save_configuration || 'Failed to save configuration', 'error');
-        } finally {
-            saveButton.disabled = false;
-            saveButton.textContent = 'Save Configuration';
-        }
+// The public settings were written but the encrypted ones could not be. A modal
+// rather than a toast: it names what was left unchanged and has to be
+// acknowledged.
+function _showPartialSave(skipped) {
+    const t = window.translations || {};
+    window.showAlertModal({
+        title: t.configuration_saved_partial_title || 'Partially saved',
+        message: (t.configuration_saved_partial
+                  || 'General settings were saved. Encrypted storage is currently unavailable, so these were left unchanged:')
+            + '\n\n• ' + skipped.join('\n• ')
+            + '\n\n' + (t.tang_retry_hint
+                        || 'Their existing values on the device are untouched. Restore the Tang server and save again to apply your changes.'),
     });
 }
 
-// Listen for config changes from header toggles
-document.addEventListener('configChange', async (event) => {
-    const { key, value } = event.detail;
-    
-    // Update the configuration immediately
-    const formElement = document.querySelector(`[data-config-key="${key}"]`);
-    if (formElement) {
-        if (formElement.type === 'checkbox') {
-            formElement.checked = value;
-        } else {
-            formElement.value = value;
-        }
-    }
-    
-    // Save the configuration automatically
-    try {
-        const result = await saveConfigurationSilent({ ...currentConfig, [key]: value });
-        if (result.success) {
-        }
-    } catch (error) {
-        console.error('Error saving section toggle:', error);
-    }
-});
+/**
+ * Save the whole form, plus `extra` values that it does not hold.
+ *
+ * Shows every error itself. Returns whether all of it was stored.
+ */
+async function saveConfiguration(extra = {}) {
+    const values = { ..._collectFormValues(), ...extra };
+    if (pendingLanguageChange) values.language = pendingLanguageChange;
+    if (!await _maySave(values)) return false;
 
-// Meme Modal Functions
+    const result = await postConfig(values);
+    if (!result) return false;
+
+    currentConfig = { ...currentConfig, ...values };
+    window.currentConfig = currentConfig;
+    pendingLanguageChange = null;
+
+    // Before _markClean(), or the SSH keys and a changed username would still
+    // count as unsaved. Both hooks show their own errors.
+    for (const hook of [window._sshSaveHook, window._usernameSaveHook]) {
+        try { await hook?.(); } catch (error) { console.error('Error saving:', error); }
+    }
+    // A save of the Nostr settings starts a fetch: reload the posts after it.
+    window._nostrSaveHook?.();
+    _markClean();
+
+    if (result.partial && result.skipped_sensitive?.length) {
+        _showPartialSave(result.skipped_sensitive);
+        return false;
+    }
+    return true;
+}
+
 let currentModalMeme = null;
 
 function openMemeModal(filename, url, tags, apiTags) {
@@ -433,7 +238,6 @@ function openMemeModal(filename, url, tags, apiTags) {
         // User tags = tags that are NOT in the API set
         const userTags = (currentModalMeme.tags || []).filter(t => !apiTagsLower.has(t.toLowerCase()));
 
-        // Wrapper div for the combined display
         const wrapper = document.createElement('div');
         wrapper.style.display = 'flex';
         wrapper.style.flexWrap = 'wrap';
@@ -452,7 +256,6 @@ function openMemeModal(filename, url, tags, apiTags) {
             wrapper.appendChild(pill);
         });
 
-        // Editable tags input for user-added tags
         const placeholder = window.translations?.tags_placeholder || 'Add tag...';
         const tagsInput = createTagsInput(userTags, placeholder);
         tagsInput.style.flex = '1';
@@ -484,13 +287,11 @@ function openMemeModal(filename, url, tags, apiTags) {
         }
     }
 
-    // Set loading state for dimensions
     if (modalDimensions) {
         const loadingText = window.translations?.loading || 'Loading...';
         modalDimensions.textContent = loadingText;
     }
     
-    // Set loading state for filesize
     if (modalFilesize) {
         const loadingText = window.translations?.loading || 'Loading...';
         modalFilesize.textContent = loadingText;
@@ -596,7 +397,6 @@ async function saveMemeTags() {
         });
         const result = await response.json();
         if (result.success) {
-            // Merge API tags + user tags for the full list
             const apiTags = currentModalMeme.apiTags || [];
             const apiLower = new Set(apiTags.map(t => t.toLowerCase()));
             const uniqueUserTags = tags.filter(t => !apiLower.has(t.toLowerCase()));
@@ -648,7 +448,6 @@ async function saveMemeTags() {
     }
 }
 
-// Close modal when clicking outside of it
 const memeModal = document.getElementById('meme-modal');
 if (memeModal) {
     memeModal.addEventListener('click', function(event) {

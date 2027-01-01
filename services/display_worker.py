@@ -224,7 +224,6 @@ class DisplayWorkerMixin:
         if self._display_worker and self._display_worker.poll() is None:
             return self._display_worker
 
-        # Start fresh worker
         script_path = os.path.join(PROJECT_ROOT, "lib", "display_worker.py")
         # Drain any stale results from a previous worker
         while not self._display_worker_results.empty():
@@ -243,14 +242,12 @@ class DisplayWorkerMixin:
         )
         self._display_worker = proc
 
-        # Start background thread that reads worker stdout into the results queue
         threading.Thread(
             target=self._read_display_worker_stdout,
             args=(proc,),
             daemon=True
         ).start()
         
-        # Start background thread to forward worker stderr to our logs
         threading.Thread(
             target=self._read_display_worker_stderr,
             args=(proc,),
@@ -290,7 +287,6 @@ class DisplayWorkerMixin:
                             # Log non-JSON output from worker (debugging info)
                             print(f"   [worker] {line}")
         finally:
-            # Check if there's stderr output to provide better error context
             stderr_output = ""
             try:
                 # Try to read any remaining stderr (non-blocking)
@@ -301,7 +297,6 @@ class DisplayWorkerMixin:
             except Exception:
                 pass
             
-            # Notify any waiting caller that the worker died
             error_msg = "Worker process died"
             if stderr_output:
                 error_msg = f"Worker process died: {stderr_output[:200]}"  # Limit length
@@ -317,7 +312,6 @@ class DisplayWorkerMixin:
             for line in proc.stderr:
                 line = line.strip()
                 if line:
-                    # Forward stderr from worker to our logs
                     print(f"   [worker stderr] {line}")
         except Exception:
             pass
@@ -330,9 +324,7 @@ class DisplayWorkerMixin:
     # The display has three states. Enabled and disabled are the operator's
     # switch, e-ink-display-connected in the config. Error is the app's own
     # finding that the panel is failing, and lives here instead: config saves
-    # validate and normalise what they write, and the auto-disable marker that
-    # used to share the config was wiped by its own save, leaving a broken panel
-    # indistinguishable from a switched-off one - dark until someone noticed.
+    # validate and normalise what they write, and would wipe it.
     # Kept on disk so that the error survives a restart and the SSH banner can
     # show it; a restart in error retries on the first block like any other.
     DISPLAY_FAULT_PATH = os.path.join('cache', 'display_state.json')
@@ -396,11 +388,9 @@ class DisplayWorkerMixin:
     DISPLAY_REBOOT_MAX_ATTEMPTS = 2
 
     # Held on disk, not in memory: this is the one piece of state that has to
-    # outlive the very reboot it governs. Keeping it in an attribute meant every
-    # boot started with a clean slate, so a panel a reboot could not fix would
-    # be rebooted again on the next boot, and the next - forever, and without
-    # even tripping the power-cycle panic threshold, because these reboots
-    # deliberately write the graceful marker that excludes them from it.
+    # outlive the very reboot it governs. Otherwise a panel a reboot cannot fix
+    # would be rebooted on every boot, without even tripping the power-cycle
+    # threshold, since these reboots write the marker that excludes them from it.
     DISPLAY_REBOOT_STATE_PATH = os.path.join('cache', '.eink-recovery-reboot')
 
     # ── Refresh-time history: what is normal on this device ────────

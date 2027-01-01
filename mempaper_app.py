@@ -30,15 +30,13 @@ from flask import Flask
 from flask_socketio import SocketIO
 from flask_compress import Compress
 
-# Import custom modules
 from utils import network_gate
 network_gate.install()
 from lib.mempool_api import MempoolAPI
 from lib.image_renderer import ImageRenderer
 from utils.translations import translations
 from managers.config_manager import ConfigManager
-from utils.technical_config import (TechnicalConfig, build_mempool_api_url,
-                                    build_mempool_proxies)
+from utils.technical_config import TechnicalConfig
 from utils.tor_recovery import tor_recovery
 from utils.retired_cron import remove_retired_entries
 from utils.security_config import SecurityConfig
@@ -56,7 +54,6 @@ from services.installed_version import installed_version
 from services.updates import UpdateSchedulerMixin
 from services.nostr import NostrMixin, NOSTR_FETCH_KEYS
 
-# Disable SSL warnings for local mempool connections
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # Probe WebP encoding once at startup in a subprocess.
@@ -109,6 +106,13 @@ def _socket_origin_allowed(origin, environ=None):
     return bool(fwd_host) and origin == f"{fwd_proto}://{fwd_host}"
 
 
+def _labelled_addresses(table):
+    """{address: comment} of a settings table."""
+    return {entry['address'].strip(): entry.get('comment', '').strip()
+            for entry in table or []
+            if isinstance(entry, dict) and entry.get('address', '').strip()}
+
+
 class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                   DisplayWorkerMixin, CachingMixin, UpdateSchedulerMixin, NostrMixin):
     """Main application class that coordinates all components."""
@@ -121,11 +125,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             config_path (str): Path to configuration file
         """
         
-        # Ensure required directories exist
         os.makedirs("config", exist_ok=True)
         os.makedirs("cache", exist_ok=True)
 
-        # Setup-mode flag used by delivery onboarding flow
         self.setup_mode_flag_path = os.path.join("cache", "setup_mode.json")
         # Delivery mode flag: written by delivery_state.py before shipping.
         self._startup_timestamp = time.time()
@@ -167,28 +169,22 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self._last_captive_reinit_try = 0.0
         self._captive_reinit_failures = 0
         
-        # Initialize configuration manager
         self.config_manager = ConfigManager(config_path)
         self.config = self.config_manager.get_current_config()
         
-        # Merge in hardcoded technical settings
         technical_settings = TechnicalConfig.get_all_technical_settings()
         self.config.update(technical_settings)
         
-        # Log technical configuration for debugging
         TechnicalConfig.log_technical_settings()
         
-        # Initialize Flask app and SocketIO
         self._init_app_components()
     
     def _init_flask_app(self):
         """Initialize Flask application and configure it."""
-        # Initialize Flask app
         self.app = Flask(__name__, static_folder="static")
         Compress(self.app)
         self.app.secret_key = SecurityConfig.get_secret_key_from_env_or_generate()  # For session management
         
-        # Configure session settings
         self.app.config['PERMANENT_SESSION_LIFETIME'] = SecurityConfig.SESSION_TIMEOUT
         # Secure is decided per request instead of here - see
         # SchemeAwareSessionInterface below. The same device is reached both
@@ -201,7 +197,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # Enforce upload size limit — rejects oversized requests before they hit the handler
         self.app.config['MAX_CONTENT_LENGTH'] = 15 * 1024 * 1024  # 15 MB
         
-        # TEMPORARY: Disable session cookie domain to fix gevent issues
         self.app.config['SESSION_COOKIE_DOMAIN'] = None
         self.app.config['SESSION_COOKIE_PATH'] = '/'
         
@@ -210,7 +205,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # https through a proxy without a setting to say which it is today.
         self.app.session_interface = SchemeAwareSessionInterface()
 
-        # Ensure JSON responses are properly formatted
         self.app.config['JSONIFY_PRETTYPRINT_REGULAR'] = False
         self.app.config['JSON_SORT_KEYS'] = False
 
@@ -229,25 +223,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
     def _init_socketio(self):
         """Initialize SocketIO with proper configuration."""
-        # Configure SocketIO with extended timeouts for 48-hour sessions
         if self.config.get("skip_socketio_on_startup", False):
             print("⚙️ Skipping SocketIO initialization for faster startup")
             self.socketio = None
         else:
-            # Auto-detect async mode based on environment and available packages
             is_production = os.getenv('FLASK_ENV') == 'production' or os.getenv('GUNICORN_CMD_ARGS') is not None
-
-            # Check if gevent is available
-            try:
-                gevent_available = True
-            except ImportError:
-                gevent_available = False
-
-            # Use gevent only if available and in production, otherwise use threading
-            async_mode = "gevent" if (is_production and gevent_available) else "threading"
-
-            # Raspberry Pi Zero WH optimizations (512MB RAM, single core)
-            # is_pi_zero = os.path.exists('/proc/device-tree/model') and 'Zero' in open('/proc/device-tree/model', 'rb').read().decode('utf-8', errors='ignore')
+            async_mode = "gevent" if is_production else "threading"
 
             socketio_config = {
                 # Same origin only, worked out the way the rest of the app
@@ -260,7 +241,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 # refused with a 400. '*' would let any site on the internet
                 # open a socket to the device, so it is not that either.
                 'cors_allowed_origins': _socket_origin_allowed,
-                'async_mode': async_mode,  # Auto-detect: gevent for production, threading for development
+                'async_mode': async_mode,
                 'ping_timeout': 120,       # Increase timeout to 2 minutes
                 'ping_interval': 45,       # Increase ping interval  
                 'max_http_buffer_size': 10000000,  # 10MB buffer
@@ -398,43 +379,35 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
     def _init_app_components(self):
         """Initialize the main application components."""
-        # Initialize Flask app first
         self._init_flask_app()
 
-        # Initialize SocketIO
         self._init_socketio()
 
-        # Relay wallet scan progress to the settings page.
         self._init_wallet_scan_progress()
         
-        # Initialize authentication manager with config_manager for secure password handling
         self.auth_manager = AuthManager(self.config_manager)
 
-        # Initialize block notification subscription tracking
         self.block_notification_subscribers = set()  # Track clients subscribed to block notifications
         
-        # Get translations for configured language
         lang = self.config.get("language", "en")
         self.translations = translations.get(lang, translations["en"])
         
-        # Initialize API clients
         self._init_api_clients()
         
-        # Initialize image renderer
         self.image_renderer = ImageRenderer(self.config, self.translations)
         
-        # Initialize block reward monitor (with block callbacks as backup to WebSocket)
         from lib.block_monitor import initialize_block_monitor
         self.block_monitor = initialize_block_monitor(
             self.config_manager, 
-            self.on_new_block_received,  # Use same callback as WebSocket for consistency
-            self.on_new_block_notification if hasattr(self, 'on_new_block_notification') else None
+            self.on_new_block_received,
+            self.on_new_block_notification
         )
         # Asked on every reconnect: the monitor knows the socket is back,
         # and this side knows what height was last rendered. Without it a
         # block found during the gap waits for the pre-cache loop to notice,
         # which is up to precache_update_interval_seconds later.
         self.block_monitor.on_reconnect = self._catch_up_after_reconnect
+        self.block_monitor.on_reward_found = lambda: self._emit_found_blocks(self.config)
 
         # Have the server push wallet activity instead of waiting for the next
         # block to poll for it. Only takes effect on an instance the user has
@@ -443,7 +416,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self.block_monitor.on_wallet_activity = self._on_wallet_activity
         self._refresh_tracked_wallet_addresses()
         
-        # Summary: Cache loading complete
         print("💾 Secure caches loaded")
 
         # Ensure a per-installation donation webhook secret exists; generate once and persist.
@@ -453,7 +425,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self.config_manager.save_config()
             print("✅ Generated donation webhook token")
 
-        # Note: Cache sync and monitoring start moved to _run_background_startup for faster website availability
         print("⚙️ Block monitor initialized (sync and monitoring will start in background)")
         
         # Check e-Paper display configuration
@@ -513,12 +484,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 # ConfigManager ran load_config() back at construction, before
                 # anything had opened the store, so every sealed field came back
                 # empty - admin_users among them. Unlocking here does not undo
-                # that on its own: without this re-read the process spends its
-                # whole life with no configured users, and every login is
-                # answered "Invalid credentials" no matter what is typed. The
-                # retry path already recovered this way via _on_tang_unlocked;
-                # the path where the server answers first time did not, so the
-                # working case was the broken one.
+                # that on its own: without this re-read there are no configured
+                # users, and every login is answered "Invalid credentials".
                 self.config_manager._reload_config_from_file()
                 self.config = self.config_manager.get_current_config()
                 self.config.update(TechnicalConfig.get_all_technical_settings())
@@ -545,7 +512,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # until somebody restarts the service.
             self._start_tang_unlock_retry()
         
-        # 🚀 Pre-rendered next-block images (ready before block arrives)
+        # Pre-rendered next-block images (ready before block arrives)
         self._prerendered = {
             'block_height': None,        # Expected next block height
             'eink_img': None,            # Pre-rendered e-ink PIL Image
@@ -577,7 +544,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self.last_eink_block_height = None
         self.last_eink_block_hash = None
         
-        # Track currently displayed info blocks and their data for smart regeneration
         self.displayed_info_blocks = []  # List of block types shown: ['wallet', 'bitaxe', 'price']
         self.displayed_bitaxe_data = None  # Cache Bitaxe data shown in current image
         
@@ -589,11 +555,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # Block height at which the most-recent donation was received (used by "auto" display mode).
         self._latest_donation_block_height = None
         self._load_donations()
-        # Webhook listener moved to _run_background_startup() to reduce CPU
-        # contention on single-core Pi Zero during boot.
 
-        # Block tracker for e-ink display race condition prevention
-        
         # Persistent e-ink display worker (avoids ~10s Python startup per block)
         self._display_worker = None           # subprocess.Popen, kept alive
         self._display_worker_lock = threading.Lock()   # one display at a time; acquired non-blocking (see _display_on_epaper_async)
@@ -601,19 +563,16 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self._last_display_error = None       # set on failure, cleared on success
         self._consecutive_display_failures = 0  # reset on success; auto-disable only after DISPLAY_FAILURE_DISABLE_THRESHOLD in a row
 
-        # Dependency health check
         self._dependency_health_issues = None  # list of {name, detail} or None
 
         # Flag: an e-ink refresh was requested while the display was busy (e.g. donation during block update)
         self._pending_eink_refresh = False
 
-        # Image generation lock to prevent concurrent generation
         self.generation_lock = threading.Lock()
         
-        # Block processing lock to prevent duplicate block processing
         self._block_processing_lock = threading.Lock()
         
-        # 🚀 Pre-cached data for fast image generation (refreshed in background)
+        # Pre-cached data for fast image generation (refreshed in background)
         self._precache = {
             'price_data': None,
             'bitaxe_data': None,
@@ -634,15 +593,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             'lock': threading.Lock()
         }
         
-        # Load persistent cache state from file
         self._load_cache_metadata()
         
-        # Pre-cache updater moved to _run_background_startup() to reduce CPU
-        # contention on single-core Pi Zero during boot.
-
-        # Note: Configuration change callbacks registered at end of __init__
-        
-        # Setup Flask routes
         self._setup_routes()
 
         self._setup_instant_startup()
@@ -724,8 +676,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 if name in wanted and version != wanted[name]:
                     drifted.append(name)
         # A pin the archive no longer offers cannot be reached, so calling it
-        # drift sent the startup check to the apt wrapper on every boot, for a
-        # refresh and an install that fail the same way each time. The wrapper
+        # drift would send the startup check to the apt wrapper on every boot,
+        # for an install that fails the same way each time. The wrapper
         # reports such pins itself whenever an update does run it. Judged
         # against the local index: a pin newer than that index is skipped here
         # too, and the updater - which refreshes the index - applies it.
@@ -759,13 +711,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self._check_pip_packages(project_dir)
 
         # ── Compatibility checks ──
-        # Catches an apt package silently losing compatibility after a security
-        # update (e.g. the Trixie nft-vs-iptables-nft break we already hit once).
+        # An apt package can silently lose compatibility with a security update.
         # These validate syntax only (nft --check, dnsmasq --test) — neither
         # touches the live firewall ruleset or binds a socket, so they're safe
         # to run on every boot regardless of hotspot/network state. Pillow/image
-        # encoding is intentionally not covered here (see comment near
-        # self._dependency_health_issues in __init__).
+        # encoding needs none: a fault there shows on the first render.
         issues = [issue for issue in (self._check_nftables_syntax(),
                                       self._check_dnsmasq_syntax()) if issue]
         self._dependency_health_issues = issues or None
@@ -828,16 +778,14 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                   f'cd {project_dir} && sudo bash tools/install_permissions.sh {_user}')
             return
 
-        # Through the mempaper-apt unit, and without a timeout: a reconcile
-        # killed at ten minutes left dpkg mid-transaction on a slow Pi.
+        # Through the mempaper-apt unit, and without a timeout: killing a slow
+        # reconcile would leave dpkg mid-transaction.
         from utils.apt_run import run_apt_step
         output = []
         run_apt_step('reconcile', lambda line, header=False: output.append(line))
-        # Re-query rather than trusting the exit code: this used to print
-        # success unconditionally, so a failed install (stale package index,
-        # one unavailable package aborting the whole batch, no sudoers entry)
-        # looked identical to a good one and the package stayed missing
-        # through every subsequent update.
+        # Re-query rather than trusting the exit code, which does not tell a
+        # failed install (stale package index, one unavailable package aborting
+        # the whole batch, no sudoers entry) from a good one.
         still_missing = self._missing_apt_packages(missing_apt)
         still_drifted = self._drifted_pins(
             {k: v for k, v in pinned_versions(apt_entries).items()
@@ -981,34 +929,16 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         }
     
     def _init_api_clients(self):
-        # Mempool API setup with HTTPS support
-        mempool_host = self.config.get("mempool_host", "127.0.0.1")
-        mempool_rest_port = self.config.get("mempool_rest_port", "4081")
-        mempool_use_https = self.config.get("mempool_use_https", False)
-        mempool_verify_ssl = self.config.get("mempool_verify_ssl", True)
-        mempool_username = self.config.get("mempool_username", "")
-        mempool_password = self.config.get("mempool_password", "")
-        
-        mempool_proxies = build_mempool_proxies(self.config)
         tor_recovery.set_auto_restart(self.config.get("tor_auto_restart", True))
+        self.mempool_api = MempoolAPI.from_config(self.config)
 
         if not hasattr(self, '_api_clients_initialized'):
-            print(f"🌐 Mempool API: {build_mempool_api_url(mempool_host, mempool_rest_port, mempool_use_https)}")
-            if mempool_proxies:
+            print(f"🌐 Mempool API: {self.mempool_api.base_url}")
+            if self.mempool_api.proxies:
                 print(f"🧅 Mempool traffic routed via Tor "
                       f"({self.config.get('tor_socks_host', '127.0.0.1')}:"
                       f"{self.config.get('tor_socks_port', 9050)})")
             self._api_clients_initialized = True
-
-        self.mempool_api = MempoolAPI(
-            host=mempool_host,
-            port=mempool_rest_port,
-            use_https=mempool_use_https,
-            verify_ssl=mempool_verify_ssl,
-            username=mempool_username or None,
-            password=mempool_password or None,
-            proxies=mempool_proxies
-        )
 
     def _catch_up_after_reconnect(self):
         """Ask the chain what it is at, now that the block socket is back.
@@ -1026,55 +956,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             return
         if tip:
             self._check_for_missed_block(tip)
-
-    def _warm_up_apis(self):
-        """
-        Warm up all API clients by fetching initial data to ensure they're ready.
-        This prevents the first image from showing incomplete data.
-        """
-        
-        # Warm up BTC price API
-        try:
-            price_data = self.image_renderer.fetch_btc_price()
-            # Silently warm up - only log errors
-            if not price_data or price_data.get("error"):
-                print("⚠️ BTC price API warm-up returned no data (may work on retry)")
-        except Exception as e:
-            print(f"⚠️ BTC price API warm-up failed: {e}")
-        
-        # Warm up wallet balance API (if configured and enabled)
-        # Get wallet entries from modern table format
-        wallet_entries = self.config.get("wallet_balance_addresses_with_comments", []) if self.config.get("show_wallet_balances_block", True) else []
-        # Extract actual addresses from table format for validation
-        wallet_addresses = []
-        for entry in wallet_entries:
-            if isinstance(entry, dict) and entry.get("address"):
-                wallet_addresses.append(entry["address"].strip())
-            elif isinstance(entry, str):
-                wallet_addresses.append(entry.strip())
-        
-        if wallet_addresses:
-            try:
-                # Use cached data to warm up wallet API
-                balance_data = self.image_renderer.wallet_api.get_cached_wallet_balances()
-                # Silently warm up - only log errors
-                if not balance_data or balance_data.get("error"):
-                    print("⚠️ Wallet balance API warm-up returned no data (may work on retry)")
-            except Exception as e:
-                print(f"⚠️ Wallet balance API warm-up failed: {e}")
-        
-        # Warm up Bitaxe API only when Bitaxe block is actually enabled for display.
-        bitaxe_ip = self.config.get("bitaxe_ip", "")
-        show_bitaxe_block = self.config.get("show_bitaxe_block", True)
-        bitaxe_enabled = self.config.get("bitaxe_enabled", True)
-        if show_bitaxe_block and bitaxe_enabled and bitaxe_ip and bitaxe_ip != "192.168.1.1":
-            try:
-                bitaxe_data = self.image_renderer.fetch_bitaxe_stats()
-                # Silently warm up - only log errors
-                if not bitaxe_data or bitaxe_data.get("error"):
-                    print("⚠️ Bitaxe API warm-up returned no data (may work on retry)")
-            except Exception as e:
-                print(f"⚠️ Bitaxe API warm-up failed: {e}")
 
     # ── Multi-power-cycle factory reset detection ─────────────────────────────
     BOOT_TIMESTAMPS_PATH = os.path.join('cache', 'boot_timestamps.json')
@@ -1117,7 +998,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # the stale dashboard image over it.
             self._pending_boot_refresh = False
 
-        # Check if we have a cached image to show immediately
         has_cached_image = (os.path.exists(self.current_image_path) and
                            os.path.exists(self.current_eink_image_path))
 
@@ -1168,7 +1048,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             display_w = self.config.get("display_width", 800)
             display_h = self.config.get("display_height", 480)
             width, height = min(display_w, display_h), max(display_w, display_h)
-            # Use background color that respects dark mode setting
             is_dark_mode = self.config.get("color_mode_dark", False)
             bg_color = (46, 50, 78) if is_dark_mode else (255, 255, 255)  # Dark: #2e324e, Light: white
             text_color = (255, 255, 255) if is_dark_mode else (0, 0, 0)  # White text for dark, black for light
@@ -1185,7 +1064,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 medium_font = ImageFont.load_default()
                 small_font = ImageFont.load_default()
 
-            # Draw main title
             title = "mempaper"
             bbox = draw.textbbox((0, 0), title, font=medium_font)
             title_width = bbox[2] - bbox[0]
@@ -1193,7 +1071,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             title_y = 120
             draw.text((title_x, title_y), title, fill=text_color, font=medium_font)
 
-            # Draw loading message
             loading_msg = self.translations.get("loading_bitcoin_data", "Loading Bitcoin data...")
             bbox = draw.textbbox((0, 0), loading_msg, font=small_font)
             loading_width = bbox[2] - bbox[0]
@@ -1210,7 +1087,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             progress_y = loading_y + 40
             draw.text((progress_x, progress_y), progress_msg, fill='#f7931a', font=small_font)
 
-            # Draw bottom message
             bottom_msg = "Website ready • Background processing in progress"
             bbox = draw.textbbox((0, 0), bottom_msg, font=small_font)
             bottom_width = bbox[2] - bbox[0]
@@ -1219,13 +1095,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             bottom_gray = (140, 140, 140) if is_dark_mode else (102, 102, 102)
             draw.text((bottom_x, bottom_y), bottom_msg, fill=bottom_gray, font=small_font)
 
-            # Cache placeholder in RAM and save to disk
             self._publish_web_image(img)
             self._write_eink_image(img)
 
             print("💾 Created informative placeholder images for instant startup")
 
-            # Set basic cache state
             self.image_is_current = False
             self.current_block_height = None
             self.current_block_hash = None
@@ -1291,7 +1165,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 except Exception as e:
                     print(f"⚠️ Cache sync failed: {e}")
 
-            # Start block monitoring if addresses are configured and not skipped for fast startup
             skip_block_monitoring = self.config.get("skip_block_monitoring_on_startup", False)
             if not skip_block_monitoring:
                 self.block_monitor.start_monitoring()
@@ -1299,9 +1172,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 total_addresses = len(block_table_addresses)
                 if total_addresses > 0:
                     print(f"👁️ Block reward monitoring started for {total_addresses} addresses")
-
-            # Warm up APIs
-            self._warm_up_apis()
 
             self._refresh_display_after_startup()
 
@@ -1323,7 +1193,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
         except Exception as e:
             print(f"⚠️ Background initialization failed: {e}")
-            # Notify web clients of the error
             if hasattr(self, 'socketio') and self.socketio:
                 self.socketio.emit('background_error', {
                     'message': f'Background processing failed: {e}',
@@ -1433,11 +1302,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             new_config: New configuration
         """
         try:
-            # Extract wallet addresses from both configs
             old_addresses = self._extract_wallet_addresses_from_config(old_config)
             new_addresses = self._extract_wallet_addresses_from_config(new_config)
 
-            # Find addresses that were removed
             removed_addresses = old_addresses - new_addresses
 
             if not removed_addresses:
@@ -1445,7 +1312,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             print(f"🧹 Cleaning up cache for {len(removed_addresses)} removed wallet address(es)")
 
-            # 1. Clear async address cache manager
             async_cache_cleared = self._clear_async_wallet_cache(removed_addresses)
 
             # 2. Drop the monitoring state kept per extended key
@@ -1469,19 +1335,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             from managers.config_observer import get_async_cache_manager
             async_cache = get_async_cache_manager()
 
-            # Clear cache entries for each removed address
             for address in removed_addresses:
                 print(f"   🗑️ Cleaning cache for: {address[:20]}...")
-
-                # Clear patterns for the removed address/XPUB (async cache)
-                if hasattr(async_cache, 'invalidate_cache'):
-                    # Use the actual method name from AsyncAddressCacheManager
-                    async_cache.invalidate_cache(address[:20])
-                    print(f"      ✅ Cleared async cache patterns for: {address[:20]}...")
-                    cleared = True
-                else:
-                    print("      ⚠️ Async cache manager does not support pattern clearing")
-
+                async_cache.invalidate_cache(address[:20])
+                cleared = True
         except ImportError:
             print("   ⚠️ Async cache manager not available - skipping async cache cleanup")
         except Exception as e:
@@ -1490,7 +1347,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
     def _reinitialize_after_config_change(self, old_config=None):
         """Reinitialize components after configuration changes."""
-        # Update translations
         lang = self.config.get("language", "en")
         self.translations = translations.get(lang, translations["en"])
 
@@ -1562,10 +1418,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # Clean up cache for removed wallet addresses before reinitializing
         self._cleanup_removed_wallet_caches(old_config, self.config)
         
-        # Reinitialize components
         self._reinitialize_after_config_change(old_config)
         
-        # Notify connected web clients of config change
         try:
             if self.socketio:
                 self.socketio.emit('config_reloaded', {
@@ -1623,15 +1477,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 force_eink=force_eink
             )
             
-            # Emit to web clients from RAM cache
-            with self.app.app_context():
-                try:
-                    image_data = self._get_web_image_base64()
-                    if image_data and len(image_data) > 50:
-                        self.socketio.emit('new_image', {'image': image_data})
-                except Exception as e:
-                    print(f"⚠️ Failed to read generated image: {e}")
-                    
+            self._emit_new_image()
         except Exception as e:
             print(f"❌ Background image generation failed: {e}")
         finally:
@@ -1643,11 +1489,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
         width, height = 480, 800
 
-        # Create simple placeholder
         img = Image.new('RGB', (width, height), color='#667eea')
         draw = ImageDraw.Draw(img)
 
-        # Simple text
         try:
             font = ImageFont.truetype(self.config.get("font_bold", "static/fonts/Roboto-Bold.ttf"), 48)
         except Exception:
@@ -1673,10 +1517,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         """
         print("🔧 Configuration change detected, checking if image refresh needed...")
 
-        # Compare old and new config for image-affecting changes
         old_config = self.config
 
-        # Restart webhook relay listener immediately if its URL changed
         if old_config.get("webhook_relay_ws_url") != new_config.get("webhook_relay_ws_url"):
             print("⚡ webhook relay URL changed — restarting listener")
             self._restart_webhook_site_listener()
@@ -1779,18 +1621,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             'show_donation_block', 'donation_display_mode',
         }
 
-        changed_settings = []
-
-        for setting in image_affecting_settings:
-            old_value = old_config.get(setting)
-            new_value = new_config.get(setting)
-            # Ignore transitions from a real value to absent (None) — that means
-            # the field was an auto-set default not stored in config.json, not a
-            # deliberate user change.
-            if old_value != new_value and (
-                old_value is None or new_value is not None
-            ):
-                changed_settings.append(setting)
+        def changed(setting):
+            # A value that is gone was a default filled in at runtime and not
+            # stored in config.json, rather than a change by the user.
+            old_value, new_value = old_config.get(setting), new_config.get(setting)
+            return old_value != new_value and (old_value is None or new_value is not None)
 
         # Color settings: only trigger refresh when the affected block is currently displayed.
         # 'always'  → date text and hash frame, always visible
@@ -1812,35 +1647,21 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # The block height is part of the hash frame, drawn on every render.
             'color_block_height_light': 'always', 'color_block_height_dark': 'always',
         }
-        displayed_blocks = getattr(self, 'displayed_info_blocks', []) or []
-        today_is_holiday = bool(
-            hasattr(self, 'image_renderer') and self.image_renderer and
-            self.image_renderer.get_today_btc_holiday()
-        )
-        for setting, visibility in color_affecting_settings.items():
-            old_value = old_config.get(setting)
-            new_value = new_config.get(setting)
-            if old_value == new_value or (old_value is not None and new_value is None):
-                continue
-            if (visibility == 'always' or
-                    (visibility == 'holiday' and today_is_holiday) or
-                    visibility in displayed_blocks):
-                changed_settings.append(setting)
-
-        return changed_settings
+        visible = {'always', *(getattr(self, 'displayed_info_blocks', None) or [])}
+        if self.image_renderer.get_today_btc_holiday():
+            visible.add('holiday')
+        return ([s for s in image_affecting_settings if changed(s)]
+                + [s for s, where in color_affecting_settings.items() if where in visible and changed(s)])
 
     def _apply_config_image_refresh(self, new_config, changed_settings, prioritize_layout_toggled):
         """Adopt the new config and kick off the regeneration it calls for."""
-        # Update config references
         self.config = new_config
 
-        # Update translations if language changed
         if 'language' in changed_settings:
             lang = new_config.get("language", "en")
             self.translations = translations.get(lang, translations["en"])
             print(f"🌐 Updated translations to language: {lang}")
 
-        # Recreate image renderer with new config
         self.image_renderer = ImageRenderer(self.config, self.translations)
 
         # Force current image refresh path to run even if block height/hash are unchanged.
@@ -1887,21 +1708,18 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
     def _check_block_reward_address_changes(self, old_config, new_config):
         """Check if block reward addresses have changed and update cache accordingly."""
         try:
-            # Get old addresses from table
             old_addresses = {
                 entry["address"]
                 for entry in old_config.get("block_reward_addresses_table", [])
                 if isinstance(entry, dict) and entry.get("address")
             }
 
-            # Get new addresses from table
             new_addresses = {
                 entry["address"]
                 for entry in new_config.get("block_reward_addresses_table", [])
                 if isinstance(entry, dict) and entry.get("address")
             }
 
-            # Check for changes
             if old_addresses != new_addresses:
                 added_addresses = new_addresses - old_addresses
                 removed_addresses = old_addresses - new_addresses
@@ -1912,7 +1730,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 if removed_addresses:
                     print(f"➖ Removed block reward addresses: {', '.join(removed_addresses)}")
 
-                # Update block monitor and cache
                 if hasattr(self, 'block_monitor') and self.block_monitor:
                     self.block_monitor._update_monitored_addresses()
                     print("✅ Block reward cache updated with new address list")
@@ -1930,11 +1747,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 if not os.path.exists(self.current_meme_path):
                     print(f"⚠️ Cached meme {self.current_meme_path} no longer exists, will select new one")
                     self.current_meme_path = None
-                    # Fall back to normal generation
                     self._generate_new_image(self.current_block_height, self.current_block_hash, skip_epaper=False, use_new_meme=False)
                     return
 
-                # Generate images with the cached meme
                 self.image_renderer._donation_data = self._get_active_donation()
                 precached = self._get_precached_data()
                 web_img, eink_img, meme_path = self.image_renderer.render_dual_images_with_cached_meme(
@@ -1953,26 +1768,17 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 self.image_is_current = True
                 self._deferred_save_cache_metadata()
 
-                # Display on e-Paper if enabled
                 if self.e_ink_enabled:
                     self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
 
-                # Push fresh image to connected web clients from RAM cache
-                try:
-                    if image_data := self._get_web_image_base64():
-                        self.socketio.emit('new_image', {'image': image_data})
-                except Exception as e:
-                    print(f"⚠️ Failed to send image to web clients: {e}")
+                self._emit_new_image()
 
-                # Start async wallet refresh in background
                 self._start_wallet_refresh(self.current_block_height)
 
-                # Re-build pre-rendered next-block image with updated settings
                 threading.Thread(target=self._prerender_next_block, daemon=True).start()
 
         except Exception as e:
             print(f"❌ Error regenerating image with cached meme: {e}")
-            # Fall back to normal generation
             self._generate_new_image(self.current_block_height, self.current_block_hash, skip_epaper=False, use_new_meme=False)
 
     def _refresh_eink_for_opsec_toggle(self, opsec_enabled):
@@ -2012,14 +1818,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             self._write_eink_image(eink_img)
 
-            # Display on e-Paper in background thread
             self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
 
             # Rebuild the next-block image for the mode now in force, so the
             # block is served from the cache instead of waiting on a render.
             threading.Thread(target=self._prerender_next_block, daemon=True).start()
 
-            # Notify web clients so the UI can reflect the opsec state change
             self.socketio.emit('image_updated', {
                 'message': 'E-ink display refreshed for opsec mode change',
                 'block_height': self.current_block_height,
@@ -2029,7 +1833,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         except Exception as e:
             print(f"❌ Error in opsec e-ink refresh: {e}")
 
-    # Track previous emission values for change detection
     _last_emitted_bitaxe = {}   # {ip: {'best_diff': ..., 'online': ...}}
     _last_emitted_blocks = {}   # {address: count}
 
@@ -2255,73 +2058,48 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
     def _emit_bitaxe_stats(self, config):
         """Bitaxe stats for all configured miners (with labels)."""
-        miner_table = config.get('bitaxe_miner_table', [])
-        bitaxe_enabled = config.get('bitaxe_enabled', True) and config.get('show_bitaxe_block', True)
-        if not miner_table or not bitaxe_enabled:
+        labels = _labelled_addresses(config.get('bitaxe_miner_table'))
+        if not (labels and config.get('bitaxe_enabled', True) and config.get('show_bitaxe_block', True)):
             return
 
-        from lib.bitaxe_api import BitaxeAPI
-        bitaxe_api = getattr(self.image_renderer, 'bitaxe_api', None) or BitaxeAPI()
         miners = {}
-        for entry in miner_table:
-            ip = entry.get('address', '').strip() if isinstance(entry, dict) else ''
-            if not ip:
-                continue
-            label = entry.get('comment', '').strip() if isinstance(entry, dict) else ''
+        for ip, label in labels.items():
+            previous = self._last_emitted_bitaxe.get(ip, {})
+            stats = {'best_diff': 0, 'online': False}
             try:
-                info = bitaxe_api.get_miner_info(ip)
-                prev = self._last_emitted_bitaxe.get(ip, {})
-                miners[ip] = {
-                    'best_diff': info.get('best_diff', 0),
-                    'online': info.get('online', False),
-                    'label': label or ip,
-                    'prev_best_diff': prev.get('best_diff', 0),
-                    'prev_online': prev.get('online', False),
-                }
-                self._last_emitted_bitaxe[ip] = {
-                    'best_diff': info.get('best_diff', 0),
-                    'online': info.get('online', False),
-                }
+                info = self.image_renderer.bitaxe_api.get_miner_info(ip)
+                stats = {key: info.get(key, default) for key, default in stats.items()}
+                self._last_emitted_bitaxe[ip] = stats
             except Exception:
-                miners[ip] = {'best_diff': 0, 'online': False, 'label': label or ip, 'prev_best_diff': 0, 'prev_online': False}
-
-        if miners:
-            bitaxe_cache = self._precache.get('bitaxe_data', {}) if hasattr(self, '_precache') else {}
-            self.socketio.emit('bitaxe_stats_updated', {
-                'miners': miners,
-                'hashrate_ths': bitaxe_cache.get('total_hashrate_ths', 0),
-                'valid_blocks': bitaxe_cache.get('valid_blocks', 0),
-            }, room='authenticated')
+                previous = {}
+            miners[ip] = {
+                **stats,
+                'label': label or ip,
+                'prev_best_diff': previous.get('best_diff', 0),
+                'prev_online': previous.get('online', False),
+            }
+        bitaxe_cache = self._precache.get('bitaxe_data') or {}
+        self.socketio.emit('bitaxe_stats_updated', {
+            'miners': miners,
+            'hashrate_ths': bitaxe_cache.get('total_hashrate_ths', 0),
+            'valid_blocks': bitaxe_cache.get('valid_blocks', 0),
+        }, room='authenticated')
 
     def _emit_found_blocks(self, config):
         """Found blocks for all configured addresses (with labels)."""
-        block_reward_table = config.get('block_reward_addresses_table', [])
-        if not block_reward_table or not getattr(self, 'block_monitor', None):
+        labels = _labelled_addresses(config.get('block_reward_addresses_table'))
+        if not labels or not getattr(self, 'block_monitor', None):
             return
-
         blocks = {}
-        for entry in block_reward_table:
-            address = entry.get('address', '').strip() if isinstance(entry, dict) else ''
-            if not address:
-                continue
-            label = entry.get('comment', '').strip() if isinstance(entry, dict) else ''
-            try:
-                count = self.block_monitor.get_coinbase_count(address) if hasattr(self.block_monitor, 'get_coinbase_count') else 0
-                blocks[address] = {
-                    'count': count,
-                    'prev_count': self._last_emitted_blocks.get(address, 0),
-                    'label': label or f'{address[:12]}...',
-                }
-                self._last_emitted_blocks[address] = count
-            except Exception:
-                blocks[address] = {
-                    'count': 0,
-                    'prev_count': 0,
-                    'label': label or f'{address[:12]}...',
-                }
-
-        if blocks:
-            self.socketio.emit('found_blocks_updated', {'blocks': blocks}, room='authenticated')
+        for address, label in labels.items():
+            count = self.block_monitor.get_coinbase_count(address)
+            blocks[address] = {
+                'count': count,
+                'prev_count': self._last_emitted_blocks.get(address, 0),
+                'label': label or f'{address[:12]}...',
+            }
+            self._last_emitted_blocks[address] = count
+        self.socketio.emit('found_blocks_updated', {'blocks': blocks}, room='authenticated')
 
     def _start_wallet_refresh(self, block_height):
         """Re-read the watched balances in the background, if they are shown."""
@@ -2467,7 +2245,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             _fee_entry_existed = str(next_height) in getattr(
                 self.image_renderer, 'block_fee_cache', {})
 
-            # Sync donation data
             self.image_renderer._donation_data = self._get_active_donation()
 
             web_img, eink_img, content_path, displayed_blocks = self.image_renderer.render_dual_images(
@@ -2532,7 +2309,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print("⚠️ Pre-render mode mismatch detected — regenerating with current config")
             return False
 
-        # Pre-rendered image matches! Use it instantly.
         age = time.time() - pr['timestamp']
         if age > 3600:
             print(f"⚠️ Pre-rendered image for block {block_height} is {age:.0f}s old, regenerating")
@@ -2566,21 +2342,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self.current_meme_path = pr['meme_path']
         self.displayed_info_blocks = pr['displayed_blocks']
 
-        # Update state
         self.current_block_height = block_height
         self.current_block_hash = block_hash
         self.image_is_current = True
 
-        # Emit to web clients IMMEDIATELY (with correct hash frame)
-        with self.app.app_context():
-            try:
-                image_data = self._get_web_image_base64()
-                self.socketio.emit('new_image', {'image': image_data})
-                print("📶 Pre-rendered image sent to web clients instantly")
-            except Exception as e:
-                print(f"⚠️ Failed to emit pre-rendered image: {e}")
+        self._emit_new_image()
 
-        # Start e-ink display immediately
         if self.e_ink_enabled and eink_img_patched is not None:
             self._write_eink_image(eink_img_patched)
             self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
@@ -2591,7 +2358,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self._deferred_save_cache_metadata()
         threading.Thread(target=_persist, daemon=True).start()
 
-        # Clear pre-rendered state
         pr['block_height'] = None
         pr['eink_img'] = None
         pr['web_img'] = None
@@ -2608,13 +2374,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         """Generate a new dashboard image and cache it."""
         print(f"⚙️ Generating dashboard image for block {block_height}...")
 
-        # Sync latest donation data to renderer
         self.image_renderer._donation_data = self._get_active_donation()
 
-        # 🚀 Get pre-cached data for instant image generation
         precached = self._get_precached_data()
         
-        # Decide whether to use cached meme or pick a new one
         if use_new_meme or not hasattr(self, 'current_meme_path') or not self.current_meme_path or not os.path.exists(self.current_meme_path):
             print("⚙️ Selecting new random meme for this block...")
             web_img, eink_img, content_path, displayed_blocks = self.image_renderer.render_dual_images(
@@ -2623,10 +2386,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 mempool_api=self.mempool_api,
                 **precached
             )
-            # Cache the selected meme and displayed blocks for this block
             self.current_meme_path = content_path
             self.displayed_info_blocks = displayed_blocks
-            # Cache current Bitaxe state if displayed
             if 'bitaxe' in displayed_blocks and precached['precached_bitaxe']:
                 self.displayed_bitaxe_data = precached['precached_bitaxe']
         else:
@@ -2639,13 +2400,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 **precached
             )
         
-        # Save images: cache in RAM instantly, persist to disk in background
-        # Race condition check: Verify block is still current before saving
+        # A newer block may have been shown while this one was being drawn.
         current_stored_height = getattr(self, 'current_block_height', 0) or 0
         if block_height < current_stored_height:
             print(f"⏭️ Skipping image save for old block {block_height} (current: {current_stored_height})")
-            return  # Abort - newer block already processed
-        
+            return
+
         try:
             self._publish_web_image(web_img)
             # E-ink display subprocess needs file on disk — save synchronously
@@ -2657,212 +2417,144 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             traceback.print_exc()
             return
         
-        # Update cache state
         self.current_block_height = block_height
         self.current_block_hash = block_hash
         self.image_is_current = True
         
-        # Defer cache metadata save to reduce SD card writes
         self._deferred_save_cache_metadata()
         
-        # Start e-ink display update in background
-        # Skip if the onboarding connected screen is still showing — the fresh
-        # generation after the 60s timer will push the correct image.
-        if self._onboarding_connected_active:
-            print('⏭️ Skipping e-ink update — onboarding connected screen is active')
-        elif not skip_epaper and (self.e_ink_enabled
-                                  or self._retry_display_in_error()):
-            current_eink_height = getattr(self, 'last_eink_block_height', 0) or 0
-            if (int(block_height or 0) != int(current_eink_height) or force_eink
-                    or getattr(self, '_display_fault', None)):
-                self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
-        
+        if not skip_epaper:
+            self._update_panel(block_height, block_hash, force_eink)
         self._start_wallet_refresh(block_height)
 
-        # Pre-render next block's image in background
         threading.Thread(target=self._prerender_next_block, daemon=True).start()
         
-        return web_img  # Return web image for web clients IMMEDIATELY
+        return web_img
+
+    def _update_panel(self, block_height, block_hash, force):
+        """Show the new e-ink image, unless the panel has this block already."""
+        if self._onboarding_connected_active:
+            # The image generated when that screen's 60 s are over replaces it.
+            print('⏭️ Skipping e-ink update — onboarding connected screen is active')
+            return
+        if not (self.e_ink_enabled or self._retry_display_in_error()):
+            return
+        shown_height = getattr(self, 'last_eink_block_height', 0) or 0
+        if force or int(block_height or 0) != int(shown_height) or getattr(self, '_display_fault', None):
+            self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
     
     def on_new_block_received(self, block_height, block_hash):
         """
         Handle new block data received from WebSocket.
         
         Args:
-            block_height (str): New block height
+            block_height (int): New block height
             block_hash (str): New block hash
         """
-        # Convert block_height to integer if it's a string
         try:
-            if isinstance(block_height, str):
-                block_height_int = int(float(block_height)) if '.' in block_height else int(block_height)
-            else:
-                block_height_int = int(block_height)
+            height = int(block_height)
         except (ValueError, TypeError) as e:
             print(f"❌ Failed to convert block height {block_height}: {e}")
             return
-        
-        # 🔧 FIX: Prevent duplicate block processing and race conditions
-        current_height = getattr(self, 'current_block_height', None)
-        try:
-            current_height_int = int(current_height) if current_height is not None else None
-        except (ValueError, TypeError):
-            current_height_int = None
-
-        if current_height_int is not None and block_height_int <= current_height_int:
+        if not self._is_newer_block(height) or not self._block_processing_lock.acquire(blocking=False):
             return
-        
-        # Note: Block notification is sent by block_monitor callback before this is called
-        # No need to send duplicate notification here
-        
-        # Acquire lock to prevent concurrent block processing
-        if not self._block_processing_lock.acquire(blocking=False):
-            return
-        
         try:
-            # Double-check after acquiring lock
-            current_height = getattr(self, 'current_block_height', None)
-            try:
-                current_height_int = int(current_height) if current_height is not None else None
-            except (ValueError, TypeError):
-                current_height_int = None
-
-            if current_height_int is not None and block_height_int <= current_height_int:
+            # Another thread may have processed it before the lock was free.
+            if not self._is_newer_block(height):
                 return
-            
-            # 🚀 Try pre-rendered image first for instant delivery
             self.image_is_current = False
             try:
-                used_prerender = self._use_prerendered_image(block_height_int, block_hash)
+                if self._use_prerendered_image(height, block_hash):
+                    return
             except Exception as e:
                 print(f"⚠️ Pre-rendered image failed, falling back to fresh generation: {e}")
-                used_prerender = False
-            if used_prerender:
-                return  # Pre-rendered image used — all tasks handled
-
-            # Fallback: generate fresh image (no pre-render available)
-            self.regenerate_dashboard(block_height_int, block_hash)
-            
+            self.regenerate_dashboard(height, block_hash)
         finally:
             self._block_processing_lock.release()
+
+    def _is_newer_block(self, height):
+        try:
+            return height > int(self.current_block_height)
+        except (ValueError, TypeError):
+            return True  # none shown yet
     
     def on_new_block_notification(self, block_height, block_hash):
         """
-        Handle new block notification to web clients (INSTANT, no API wait).
-        Sends basic notification immediately, enriches data in background.
-        
+        Tell web clients about a new block at once, and send the details after.
+
         Args:
             block_height (int): New block height
             block_hash (str): New block hash
         """
         try:
-            # 🚀 INSTANT NOTIFICATION - Send basic data immediately (no API wait)
-            notification_data = {
+            self._notify_block_subscribers({
                 'block_height': block_height,
                 'block_hash': self._format_block_hash_for_display(block_hash),
                 'block_hash_full': block_hash,
-                'timestamp': int(time.time()),  # Use current time as approximate
-                'pool_name': 'Loading...',  # Will be updated in background
-                'total_reward_btc': 3.125,  # Current default subsidy
-                'total_fees_btc': 0,  # Will be updated
+                'timestamp': int(time.time()),
+                'pool_name': 'Loading...',
+                'total_reward_btc': 3.125,
+                'total_fees_btc': 0,
                 'subsidy_btc': 3.125,
-                'median_fee_sat_vb': 0  # Will be updated
-            }
-
-
-            # Send instant notification to subscribed clients
-            with self.app.app_context():
-                if self.block_notification_subscribers:
-                    for client_id in self.block_notification_subscribers.copy():
-                        self.socketio.emit('new_block_notification', notification_data, room=client_id)
-                    print(f"📡 Instant notification sent to {len(self.block_notification_subscribers)} clients")
-
-                # Push updated countdown/halving data to config page preview cards
-                with contextlib.suppress(Exception):
-                    from lib.image_renderer import ImageRenderer as _IR
-                    bh = block_height
-                    sup = _IR._compute_supply_stats(bh)
-                    hal = _IR._compute_halving_stats(bh, self._precache.get('network_data'))
-                    self.socketio.emit('countdown_updated', {
-                        'countdown': {
-                            'remaining_btc': round(sup['remaining_btc'], 2),
-                            'pct_mined': sup['pct_mined'],
-                            'block_height': int(bh),
-                        },
-                        'halving': {
-                            'days_remaining': hal['days_remaining'],
-                            'hours_remaining': hal['hours_remaining'],
-                            'estimated_date': hal['estimated_date'].isoformat() if hal.get('estimated_date') else None,
-                        },
-                    }, room='authenticated')
-
-            # 🔄 Enrich notification data in background (non-blocking)
-            def enrich_notification():
-                try:
-                    # Check if there are subscribers BEFORE making expensive API call
-                    if not self.block_notification_subscribers:
-                        return  # Skip enrichment if no clients subscribed
-
-                    print("🌐 Enriching block notification with API data...")
-                    base_url = self._get_mempool_base_url()
-                    # Route through Tor when configured. Without this the .onion
-                    # host is handed to the system resolver, which cannot resolve
-                    # it — every block logged a name-resolution failure — and a
-                    # clearnet host would be contacted directly, bypassing Tor.
-                    _proxies = build_mempool_proxies(self.config)
-                    block_response = requests.get(
-                        f"{base_url}/v1/block/{block_hash}",
-                        timeout=40 if _proxies else 10,   # a circuit needs longer
-                        verify=self.config.get("mempool_verify_ssl", True),
-                        proxies=_proxies,
-                    )
-
-                    if block_response.ok:
-                        block_data = block_response.json()
-                        timestamp = block_data.get('timestamp', int(time.time()))
-                        total_fees = block_data.get('extras', {}).get('totalFees', 0)
-                        subsidy = block_data.get('extras', {}).get('reward', 3.125 * 100000000)
-                        pool_name = block_data.get('extras', {}).get('pool', {}).get('name', 'Unknown')
-                        median_fee = block_data.get('extras', {}).get('medianFee', 0)
-
-                        enriched_data = {
-                            'block_height': block_height,
-                            'block_hash': self._format_block_hash_for_display(block_hash),
-                            'block_hash_full': block_hash,
-                            'timestamp': timestamp,
-                            'pool_name': pool_name,
-                            'total_reward_btc': (subsidy + total_fees) / 100000000,
-                            'total_fees_btc': total_fees / 100000000,
-                            'subsidy_btc': subsidy / 100000000,
-                            'median_fee_sat_vb': median_fee,
-                            'enriched': True  # Flag to indicate this is enriched data
-                        }
-
-                        print(f"✅ Block notification enriched: {pool_name}")
-
-                        # Send updated notification
-                        with self.app.app_context():
-                            if self.block_notification_subscribers:
-                                for client_id in self.block_notification_subscribers.copy():
-                                    self.socketio.emit('new_block_notification', enriched_data, room=client_id)
-                                print(f"📡 Enriched notification sent to {len(self.block_notification_subscribers)} clients")
-                except Exception as e:
-                    print(f"⚠️ Failed to enrich notification: {e}")
-
-            # Run enrichment in background thread
-            threading.Thread(target=enrich_notification, daemon=True).start()
-
+                'median_fee_sat_vb': 0
+            })
+            with contextlib.suppress(Exception):
+                self._emit_countdown(block_height)
+            if self.block_notification_subscribers:
+                threading.Thread(target=self._send_block_details,
+                                 args=(block_height, block_hash), daemon=True).start()
         except Exception as e:
             print(f"⚠️ Error sending new block notification: {e}")
             traceback.print_exc()
-    
-    def _get_mempool_base_url(self):
-        """Get mempool API base URL from configuration."""
-        return build_mempool_api_url(
-            self.config.get("mempool_host", "127.0.0.1"),
-            self.config.get("mempool_rest_port", "8080"),
-            self.config.get("mempool_use_https", False)
-        )
+
+    def _notify_block_subscribers(self, notification):
+        subscribers = self.block_notification_subscribers.copy()
+        with self.app.app_context():
+            for client_id in subscribers:
+                self.socketio.emit('new_block_notification', notification, room=client_id)
+        if subscribers:
+            print(f"📡 Block notification sent to {len(subscribers)} clients")
+
+    def _emit_countdown(self, block_height):
+        """Send the supply and halving figures of the settings page previews."""
+        supply = ImageRenderer._compute_supply_stats(block_height)
+        halving = ImageRenderer._compute_halving_stats(block_height, self._precache.get('network_data'))
+        date = halving.get('estimated_date')
+        with self.app.app_context():
+            self.socketio.emit('countdown_updated', {
+                'countdown': {
+                    'remaining_btc': round(supply['remaining_btc'], 2),
+                    'pct_mined': supply['pct_mined'],
+                    'block_height': int(block_height),
+                },
+                'halving': {
+                    'days_remaining': halving['days_remaining'],
+                    'hours_remaining': halving['hours_remaining'],
+                    'estimated_date': date.isoformat() if date else None,
+                },
+            }, room='authenticated')
+
+    def _send_block_details(self, block_height, block_hash):
+        """Look up pool, reward and fees of a block for the subscribed clients."""
+        try:
+            block = self.mempool_api.get_json(f"/v1/block/{block_hash}")
+            extras = block.get('extras', {})
+            fees = extras.get('totalFees', 0)
+            reward = extras.get('reward', 3.125 * 100000000 + fees)  # subsidy and fees together
+            self._notify_block_subscribers({
+                'block_height': block_height,
+                'block_hash': self._format_block_hash_for_display(block_hash),
+                'block_hash_full': block_hash,
+                'timestamp': block.get('timestamp', int(time.time())),
+                'pool_name': extras.get('pool', {}).get('name', 'Unknown'),
+                'total_reward_btc': reward / 100000000,
+                'total_fees_btc': fees / 100000000,
+                'subsidy_btc': (reward - fees) / 100000000,
+                'median_fee_sat_vb': extras.get('medianFee', 0),
+                'enriched': True
+            })
+        except Exception as e:
+            print(f"⚠️ Failed to enrich notification: {e}")
     
     def _format_block_hash_for_display(self, block_hash):
         """
@@ -2877,11 +2569,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         if len(block_hash) < 16:
             return block_hash  # Return as-is if too short
 
-        # Get first 8 and last 8 characters
         first_eight = block_hash[:8]
         last_eight = block_hash[-8:]
 
-        # Group in pairs with spaces
         first_formatted = ' '.join([first_eight[i:i+2] for i in range(0, 8, 2)])
         last_formatted = ' '.join([last_eight[i:i+2] for i in range(0, 8, 2)])
 
@@ -2895,53 +2585,46 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             block_height (str): Bitcoin block height
             block_hash (str): Bitcoin block hash
         """
-        
-        # 🔧 FIX: Prevent concurrent regeneration calls
         if not self.generation_lock.acquire(blocking=False):
             return
-
         try:
-            # Check if we already have this block cached to avoid unnecessary regeneration
-            if (self.current_block_height == block_height and 
-                self.current_block_hash == block_hash and 
-                self.image_is_current and 
-                os.path.exists(self.current_image_path) and
-                os.path.exists(self.current_eink_image_path)):
+            if (self.current_block_height == block_height and
+                    self.current_block_hash == block_hash and
+                    self.image_is_current and
+                    os.path.exists(self.current_image_path) and
+                    os.path.exists(self.current_eink_image_path)):
                 print(f"💾 Dashboard already current for block {block_height} - no regeneration needed")
                 return
 
             max_retries = 3
             for attempt in range(1, max_retries + 1):
                 try:
-                    if self._generate_new_image(
-                        block_height, block_hash, use_new_meme=True
-                    ):
-                        with self.app.app_context():
-                            try:
-                                image_data = self._get_web_image_base64()
-                                if image_data and len(image_data) > 50:
-                                    self.socketio.emit('new_image', {'image': image_data})
-                                    print("📶 New image sent to web clients via WebSocket")
-                                else:
-                                    print("⚠️ Invalid image data generated, not sending to clients")
-                            except Exception as e:
-                                print(f"⚠️ Failed to encode image for WebSocket: {e}")
-                        # Background tasks (wallet refresh + e-ink display) are already started in _generate_new_image
-                        break
-                    else:
-                        print(f"❌ Image generation returned None (attempt {attempt})")
+                    if self._generate_new_image(block_height, block_hash, use_new_meme=True):
+                        self._emit_new_image()
+                        return
+                    print(f"❌ Image generation returned None (attempt {attempt})")
                 except Exception as e:
                     print(f"❌ Error regenerating dashboard for block {block_height} (attempt {attempt}): {e}")
                     traceback.print_exc()
                 if attempt < max_retries:
                     print("🔁 Retrying image generation in 2 seconds...")
                     time.sleep(2)
-                else:
-                    print(f"❌ All {max_retries} attempts to generate dashboard image failed for block {block_height}")
-
+            print(f"❌ All {max_retries} attempts to generate dashboard image failed for block {block_height}")
         finally:
-            # Always release the generation lock
             self.generation_lock.release()
+
+    def _emit_new_image(self):
+        """Send the current image to every open dashboard."""
+        try:
+            image_data = self._get_web_image_base64()
+            if not image_data:
+                print("⚠️ No image to send to web clients")
+                return
+            with self.app.app_context():
+                self.socketio.emit('new_image', {'image': image_data})
+            print("📶 New image sent to web clients via WebSocket")
+        except Exception as e:
+            print(f"⚠️ Failed to send image to web clients: {e}")
     
     def _setup_routes(self):
         """Register every route. Groups live in the routes package."""
@@ -2999,7 +2682,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         print(f"🚀 Starting mempaper server on {host}:{port}")
         self._install_shutdown_flush_handler()
 
-        # Run Flask app
         if self.socketio:
             self.socketio.run(self.app, host=host, port=port, debug=debug, allow_unsafe_werkzeug=True)
         else:
@@ -3007,7 +2689,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self.app.run(host=host, port=port, debug=debug)
 
 
-# Global app instance for WSGI compatibility
 _app_instance = None
 
 def get_app_instance():
@@ -3031,7 +2712,6 @@ def get_socketio():
 
 
 if __name__ == '__main__':
-    # Create and run the application directly
     print("🚀 Starting mempaper Bitcoin Dashboard (Direct Mode)")
     print("=" * 60)
     mempaper_app = MempaperApp()

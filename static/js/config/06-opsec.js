@@ -39,7 +39,6 @@ function createOpsecThumb(img) {
     return thumb;
 }
 
-// Opsec infinite scroll
 let opsecScrollObserver = null;
 let opsecScrollLoading = false;
 
@@ -74,7 +73,6 @@ async function loadOpsecImages() {
 
         list.innerHTML = '';
 
-        // Update count label
         const countLabel = document.getElementById('opsec-image-count');
         if (countLabel) countLabel.textContent = `(${data.total || images.length})`;
 
@@ -172,7 +170,6 @@ function createOpsecManagementInterface(field) {
     const container = document.createElement('div');
     container.className = 'meme-management-container';
 
-    // Upload section
     const uploadSection = document.createElement('div');
     uploadSection.className = 'form-group';
     uploadSection.style.marginBottom = '30px';
@@ -208,7 +205,6 @@ function createOpsecManagementInterface(field) {
     uploadSection.appendChild(uploadArea);
     uploadSection.appendChild(uploadProgress);
 
-    // Current images section
     const imagesSection = document.createElement('div');
     imagesSection.className = 'form-group';
 
@@ -233,7 +229,6 @@ function createOpsecManagementInterface(field) {
     container.appendChild(uploadSection);
     container.appendChild(imagesSection);
 
-    // Wire up upload area
     setTimeout(() => {
         const area = document.getElementById('opsec-upload-area');
         const fileInput = document.getElementById('opsec-file-input');

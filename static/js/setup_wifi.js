@@ -13,7 +13,6 @@ function t(key) {
 function applyLanguage(lang) {
     _currentLang = lang || 'en';
 
-    // Update all elements with data-i18n (textContent)
     document.querySelectorAll('[data-i18n]').forEach(function(el) {
         var key = el.getAttribute('data-i18n');
         el.textContent = t(key);
@@ -34,18 +33,15 @@ function applyLanguage(lang) {
             return;
         }
         var val = t(key);
-        // Prefix the success title with check icon
         if (key === 'setup_success_title') val = '<span style="display:inline-block;width:1.1em;height:1.1em;background-color:#22c55e;-webkit-mask-image:url(\'/static/icons/check.svg\');mask-image:url(\'/static/icons/check.svg\');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:-0.15em;margin-right:4px"></span>' + val;
         el.innerHTML = val;
     });
 
-    // Update all elements with data-i18n-placeholder
     document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
         var key = el.getAttribute('data-i18n-placeholder');
         el.placeholder = t(key);
     });
 
-    // Update button text based on admin section visibility
     var connectBtn = document.getElementById('connect-button');
     if (connectBtn && connectBtn.style.display !== 'none') {
         connectBtn.textContent = _adminVisible ? t('setup_connect_admin_button') : t('setup_connect_button');
@@ -282,8 +278,7 @@ function connectProgress() {
 // Ask the device how joining is going until it answers connected or failed,
 // or until well past the estimate. Each request gives up after 4 seconds:
 // once the hotspot is down a request has nowhere to go, and without a limit
-// the browser held each one for minutes, which is why "disconnected" used to
-// appear long after the phone had actually lost the network.
+// the browser holds each one for minutes, delaying "disconnected" as long.
 function pollConnectStatus(progress) {
     return new Promise((resolve, reject) => {
         const started = Date.now();
@@ -402,7 +397,6 @@ async function connectWifi() {
         setMessage('', false);
         document.getElementById('scan-status').textContent = connName;
 
-        // Show success box
         const successBox = document.getElementById('success-box');
         const successNetwork = document.getElementById('success-network');
         if (successBox) {
@@ -469,7 +463,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const langSelect = document.getElementById('language-select');
     const resetBtn = document.getElementById('reset-button');
 
-    // Wire language selector
     if (langSelect) {
         langSelect.addEventListener('change', function() {
             applyLanguage(this.value);
@@ -517,7 +510,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     connectBtn.textContent = t('setup_connect_admin_button');
                     connectBtn.disabled = true;  // disabled until validation passes
 
-                    // Wire live validation on admin fields
                     ['admin-username', 'admin-password', 'admin-confirm'].forEach(function(id) {
                         var el = document.getElementById(id);
                         if (el) el.addEventListener('input', validateForm);

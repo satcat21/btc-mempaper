@@ -104,7 +104,6 @@ class BitaxeAPI:
         """
         self.config = config or {}
 
-        # Load miner configuration from table format
         bitaxe_table = self.config.get("bitaxe_miner_table", [])
         self.miner_ips = [entry.get("address", "").strip() for entry in bitaxe_table
                         if isinstance(entry, dict) and entry.get("address", "").strip()]
@@ -112,7 +111,6 @@ class BitaxeAPI:
                              for entry in bitaxe_table
                              if isinstance(entry, dict) and entry.get("address", "").strip()}
 
-        # Remove cached entries for IPs no longer in the miner table
         active = set(self.miner_ips)
         for ip in list(BitaxeAPI._best_diff_cache.keys()):
             if ip not in active:
@@ -220,7 +218,6 @@ class BitaxeAPI:
             miners_online = 0
             max_best_difficulty = 0.0
             
-            # Fetch stats from each miner
             for ip in self.miner_ips:
                 miner_info = self.get_miner_info(ip)
                 miners.append(miner_info)
@@ -232,10 +229,8 @@ class BitaxeAPI:
                     if current_diff > max_best_difficulty:
                         max_best_difficulty = current_diff
             
-            # Convert to TH/s
             total_hashrate_ths = total_hashrate_ghs / 1000
             
-            # Get valid blocks count from block monitor
             valid_blocks = self._get_valid_blocks_count()
             
             return {

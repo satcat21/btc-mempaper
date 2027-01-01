@@ -169,7 +169,6 @@ def _finish_setup(self, connection):
     network_gate.set_offline(False)
     _note_connect_state('connected', f'Connected to {connection}', connection=connection)
     print(f'✅ Setup Wi-Fi connected to {connection}')
-    # Clean up all leftover mempaper-setup profiles
     self._cleanup_legacy_setup_hotspots()
     self._nmcli(['connection', 'delete', 'mempaper-setup'])
     if self.e_ink_enabled:
@@ -184,15 +183,10 @@ def setup_wifi_page(self):
 
     setup_data = setup_mode_payload(self)
 
-    # No page password. There used to be one, derived from the interface
-    # MAC - which the AP broadcasts as its BSSID, so every client in range
-    # could compute it - and it guarded a page reached over an open
-    # network, where the Wi-Fi and admin credentials being typed into it
-    # travelled in the clear anyway. The hotspot is WPA2 now, with a random
-    # passphrase shown only on the panel: joining the network is the
-    # authentication, and it protects the packets as well as the page.
+    # No page password: the hotspot is WPA2 with a random passphrase shown only
+    # on the panel, so joining the network is the authentication, and it
+    # protects the packets as well as the page.
 
-    # Collect setup_* keys from all languages for client-side i18n
     setup_i18n = {}
     for lang_code, lang_dict in translations.items():
         setup_i18n[lang_code] = {k: v for k, v in lang_dict.items()
@@ -324,7 +318,6 @@ def setup_wifi_connect(self):
         self.config_manager.save_config()
         self.config['language'] = language
         self.translations = translations.get(language, translations['en'])
-        # Recreate image renderer so dashboard images use the new language
         self.image_renderer = ImageRenderer(self.config, self.translations)
 
     interface = self._detect_wifi_interface()

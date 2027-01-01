@@ -159,12 +159,6 @@ def _hex(rgb):
 # The fee slider's far right, as a multiple of the value it centres on. Four
 # times the median is log2 = 2.0, exactly the last stop of the warm ramp: the
 # whole scale is reachable and the track ends where it runs out of colors.
-#
-# It used to run to 10x, on the reasoning that a stretch which no longer changes
-# is itself a reading - past 4x normal, dearer stops being a distinction worth
-# drawing. In practice that spent the last third of the travel on one flat
-# color, and against a low median the numbers up there stopped being fees anyone
-# recognised: at a median of 2 the track ran to 20 sat/vB.
 SLIDER_HEADROOM = 4.0
 
 # Where the constant scale centres its slider. It has no baseline to sit on and
@@ -191,7 +185,7 @@ class FormattingMixin:
         """A fee as the label shows it, with decimals only where they say something.
 
         Below 10 sat/vB the tenth is the reading: 0,8 and 1,4 are a different
-        market, and both used to print as "1". Above 10 a tenth is noise, and a
+        market. Above 10 a tenth is noise, and a
         whole number stays whole rather than gaining a hollow "2,0". The
         separator follows the display language, as every other number does.
         """
@@ -301,11 +295,7 @@ class FormattingMixin:
     def _preview_block_context(self):
         """The tip the panel is showing, and the floor beneath every tier.
 
-        Returns (cheap_floor, block_height, height, prev_height). The preview
-        drew a hardcoded 914427 before, which is a plausible-looking number and
-        nothing more: the reader cannot tell a preview of their own device from
-        a mock-up, and the digit count is the whole geometry of the thing being
-        previewed.
+        Returns (cheap_floor, block_height, height, prev_height).
         """
         cheap_floor = FALLBACK_CHEAP_FLOOR
         block_height = None
@@ -336,28 +326,15 @@ class FormattingMixin:
         store = getattr(self, "fee_baseline", None)
         tiers = {}
         for tier in TIERS:
-            tier_baseline, tier_stats = None, None
+            baseline = stats = None
             if store is not None:
                 try:
-                    tier_baseline = store.baseline(tier)
-                    tier_stats = store.stats(tier)
-                except Exception:
-                    tier_baseline, tier_stats = None, None
-            tier_fee = None
-            if height is not None:
-                try:
-                    tier_fee = self._get_fee_for_parameter(height, tier)
-                except Exception:
-                    tier_fee = None
-            tier_prev_fee = None
-            if prev_height is not None:
-                try:
-                    tier_prev_fee = self._get_fee_for_parameter(prev_height, tier)
-                except Exception:
-                    tier_prev_fee = None
-            tiers[tier] = {"baseline": tier_baseline, "stats": tier_stats,
-                           "current_fee": tier_fee,
-                           "previous_fee": tier_prev_fee}
+                    baseline, stats = store.baseline(tier), store.stats(tier)
+                except Exception as e:
+                    print(f"⚠️ No fee history for {tier}: {e}")
+            tiers[tier] = {"baseline": baseline, "stats": stats,
+                           "current_fee": self._get_fee_for_parameter(height, tier),
+                           "previous_fee": self._get_fee_for_parameter(prev_height, tier)}
         return tiers
 
     def _preview_slider_ranges(self, baseline):
@@ -399,13 +376,8 @@ class FormattingMixin:
     def block_height_preview_scale(self):
         """The scale itself, so the config page can color any fee the user picks.
 
-        The preview used to be four fixed scenarios colored here and shipped as
-        finished swatches - the page held no scale tables, so it could not
-        disagree with the renderer. A fee slider ends that arrangement: the
-        reader chooses the fee now, continuously, and no enumeration of samples
-        answers for a value the server was never asked about.
-
-        So what travels is the scale rather than its output - the same stop
+        The reader chooses the fee on a slider, so finished samples would not
+        do. What travels is the scale rather than its output - the same stop
         tables, neutral band, baseline and floor `_fee_color_for` maps with. The
         page walks the identical curve instead of approximating it, and these
         tables stay the only definition: retuning a stop is still an edit to this
@@ -528,15 +500,10 @@ class FormattingMixin:
         recommendations - below which nothing is meaningfully cheaper. Omitted
         means no floor, which is what a cleared mempool deserves.
 
-        e-ink gets the same treatment as the web image. It used to snap both ends
-        to inks the panel could print outright, to keep the driver from dithering
-        thin digits into speckle. That cost more than it saved: with five or six
-        inks two fees an hour apart land on the same one, so the gradient printed
-        flat and said nothing, and a cheap fee could take the panel's blue, which
-        is 2.4:1 against a black background - the fee sitting under the number was
-        barely readable. Letting the driver dither an intermediate tone gives back
-        the gradient and the lighter end, at the cost of some texture in the
-        glyphs, which at this size reads as shading rather than noise.
+        e-ink gets the same treatment as the web image, and leaves it to the
+        driver to dither. Snapping both ends to inks the panel prints outright
+        would turn most gradients flat, and a cheap fee could take the panel's
+        blue, which is hardly readable on black.
         """
         if web_quality:
             is_dark = self.config.get("color_mode_dark", False)
@@ -598,7 +565,6 @@ class FormattingMixin:
                 bottom_color if bottom_is_base else _deepen(bottom_color))
 
 
-
     def get_localized_date(self, block_height=None):
         """
         Get current date formatted according to the configured language.
@@ -645,7 +611,6 @@ class FormattingMixin:
             return format_date(today, format="d MMMM y", locale="it")
         
         else:
-            # Fallback to ISO format
             return today.strftime("%Y-%m-%d")
     
     def get_optimal_date_font_size(self, date_text, max_width=None, max_font_size=None, min_font_size=None):
@@ -680,7 +645,6 @@ class FormattingMixin:
                 if text_width <= max_width:
                     return font_size
             except Exception:
-                # If font loading fails, continue with smaller size
                 continue
         
         # If all else fails, return minimum font size

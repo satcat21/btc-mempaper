@@ -53,7 +53,6 @@ class SecurityConfig:
     # Secret key length (industry standard)
     SECRET_KEY_LENGTH = 64  # 64 bytes = 512 bits
     
-    # Cache for persistent secret key
     _cached_secret_key = None
     
     @staticmethod
@@ -114,7 +113,6 @@ class SecurityConfig:
         Returns:
             str: Secret key that persists across restarts
         """
-        # Use cached key if available
         if SecurityConfig._cached_secret_key:
             return SecurityConfig._cached_secret_key
         
@@ -125,13 +123,11 @@ class SecurityConfig:
             SecurityConfig._cached_secret_key = env_key
             return env_key
         
-        # Try to load from persistent file
         file_key = SecurityConfig._load_secret_key_from_file()
         if file_key:
             SecurityConfig._cached_secret_key = file_key
             return file_key
         
-        # Generate a new secure key and save it for persistence
         secret_key = SecurityConfig.generate_secret_key()
         SecurityConfig._save_secret_key_to_file(secret_key)
         SecurityConfig._cached_secret_key = secret_key

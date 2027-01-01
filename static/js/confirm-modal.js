@@ -111,7 +111,6 @@
             overlay.appendChild(dialog);
             document.body.appendChild(overlay);
 
-            // Animate in
             requestAnimationFrame(() => overlay.classList.add('visible'));
 
             function close(result) {

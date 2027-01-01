@@ -10,6 +10,7 @@ so an attacker holding the SD card has nothing to guess: recovering it requires
 the Tang server's private key.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -90,11 +91,6 @@ class TangError(Exception):
     def __init__(self, code):
         self.code = code
         super().__init__(TANG_MESSAGES.get(code, TANG_FALLBACK))
-
-
-def safe_message(exc):
-    """The operator-facing text for a failure, read from the fixed table."""
-    return TANG_MESSAGES.get(getattr(exc, 'code', None), TANG_FALLBACK)
 
 
 def _detail(context, text):
@@ -323,74 +319,59 @@ class TangManager:
             if target:
                 entry['url'] = target
             checks.append(entry)
-            return ok
 
+        def attempt(key, name, action, target=''):
+            """The result of a step. A failure is reported and ends the walk."""
+            try:
+                return action()
+            except TangError as e:
+                add(key, name, False, code=e.code, target=target)
+                raise
+
+        with contextlib.suppress(TangError):
+            self._walk_path(url, thumbprint, add, attempt)
+        return checks
+
+    def _walk_path(self, url, thumbprint, add, attempt):
+        """The steps of check(). Each needs the ones before it."""
         if not self.clevis_available():
             add('clevis_installed', 'clevis installed', False, code='clevis_missing')
-            return checks
+            return
         add('clevis_installed', 'clevis installed', True, detail=shutil.which('clevis'))
 
         if not url:
             add('url_configured', 'Tang URL configured', False, code='no_url')
-            return checks
-        try:
-            url = self._checked_url(url)
-        except TangError as e:
-            add('url_configured', 'Tang URL configured', False, code=e.code)
-            return checks
+            return
+        url = attempt('url_configured', 'Tang URL configured', lambda: self._checked_url(url))
         add('url_configured', 'Tang URL configured', True, target=url)
+        thumbprint = attempt('thumbprint_format', 'Thumbprint well-formed',
+                             lambda: self._checked_thumbprint(thumbprint))
 
-        try:
-            thumbprint = self._checked_thumbprint(thumbprint)
-        except TangError as e:
-            add('thumbprint_format', 'Thumbprint well-formed', False, code=e.code)
-            return checks
-
-        try:
-            advertisement = self.fetch_advertisement(url)
-        except TangError as e:
-            add('server_reachable', 'Server reachable', False,
-                target=f'{url}/adv', code=e.code)
-            return checks
+        advertisement = attempt('server_reachable', 'Server reachable',
+                                lambda: self.fetch_advertisement(url), target=f'{url}/adv')
         add('server_reachable', 'Server reachable', True, target=f'{url}/adv',
             detail=f'{len(advertisement)} bytes')
+        served = attempt('advertisement_valid', 'Advertisement valid',
+                         lambda: self.signing_thumbprint(advertisement))
+        add('advertisement_valid', 'Advertisement valid', True, detail=served)
 
-        try:
-            server_thumbprint = self.signing_thumbprint(advertisement)
-        except TangError as e:
-            add('advertisement_valid', 'Advertisement valid', False, code=e.code)
-            return checks
-        add('advertisement_valid', 'Advertisement valid', True, detail=server_thumbprint)
-
-        if thumbprint:
-            matched = thumbprint == server_thumbprint
-            # The two thumbprints go in detail rather than into the message, so
-            # the message itself stays a fixed string the page can translate.
-            add('thumbprint_matches', 'Thumbprint matches', matched,
-                detail=('pinned' if matched else
-                        f'configured: {thumbprint}\nserver:     {server_thumbprint}'),
-                code='' if matched else 'thumbprint_mismatch')
-            if not matched:
-                return checks
-        else:
+        if not thumbprint:
             add('thumbprint_pinned', 'Thumbprint pinned', False,
-                detail=server_thumbprint, code='no_thumbprint_pinned')
+                detail=served, code='no_thumbprint_pinned')
+        elif thumbprint == served:
+            add('thumbprint_matches', 'Thumbprint matches', True, detail='pinned')
+        else:
+            # Both go in detail, so that the message stays a fixed string the
+            # page can translate.
+            add('thumbprint_matches', 'Thumbprint matches', False, code='thumbprint_mismatch',
+                detail=f'configured: {thumbprint}\nserver:     {served}')
+            return
 
         probe = os.urandom(32)
-        try:
-            jwe = self.seal(probe, url=url, thumbprint=thumbprint or server_thumbprint)
-        except TangError as e:
-            add('seal_test', 'Seal test key', False, code=e.code)
-            return checks
+        jwe = attempt('seal_test', 'Seal test key', lambda: self.seal(probe, url=url, thumbprint=served))
         add('seal_test', 'Seal test key', True, detail=f'{len(jwe)} bytes JWE')
-
-        try:
-            recovered = self.unseal(jwe)
-        except TangError as e:
-            add('unseal_test', 'Unseal test key', False, code=e.code)
-            return checks
-        add('unseal_test', 'Unseal test key', recovered == probe,
-            detail='byte-identical' if recovered == probe else '',
-            code='' if recovered == probe else 'unseal_mismatch')
-
-        return checks
+        recovered = attempt('unseal_test', 'Unseal test key', lambda: self.unseal(jwe))
+        if recovered == probe:
+            add('unseal_test', 'Unseal test key', True, detail='byte-identical')
+        else:
+            add('unseal_test', 'Unseal test key', False, code='unseal_mismatch')

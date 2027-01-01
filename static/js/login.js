@@ -41,7 +41,6 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     }
 });
 
-// Focus username field on load
 document.getElementById('username').focus();
 
 

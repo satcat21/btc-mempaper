@@ -74,7 +74,6 @@ class RateLimiter:
         while self.requests[ip] and self.requests[ip][0] < now - window:
             self.requests[ip].popleft()
         
-        # Check if under limit
         if len(self.requests[ip]) < max_requests:
             self.requests[ip].append(now)
             return True
@@ -219,10 +218,8 @@ class AuthManager:
         self.login_attempts = LoginAttemptStore()
         self.rate_limiter = RateLimiter()
         
-        # Initialize secure password manager
         self.password_manager = SecurePasswordManager(config_manager)
         
-        # Handle password migration and setup on initialization
         self._initialize_password_security()
         
     def _initialize_password_security(self):
@@ -231,17 +228,14 @@ class AuthManager:
         Handles migration from cleartext and first-time setup.
         """
         try:
-            # First, try to migrate any existing cleartext password
             migration_success = self.password_manager.migrate_cleartext_password()
 
             if not migration_success:
                 logger.error("Password migration failed")
                 return False
 
-            # Migrate legacy single-user format to admin_users dict
             self.password_manager._migrate_to_multi_user()
 
-            # If no user is set up, trigger first-time setup
             if not self.password_manager.is_password_set():
                 logger.info("No admin password configured - starting first-time setup")
                 setup_success = self.password_manager.setup_first_time_password()
@@ -281,7 +275,6 @@ class AuthManager:
             bool: True if credentials are valid
         """
         try:
-            # Use the secure password manager for authentication
             return self.password_manager.authenticate_user(username, password)
         except Exception as e:
             logger.error(f"Credential verification failed: {e}")
@@ -294,7 +287,6 @@ class AuthManager:
         Returns:
             bool: True if session is authenticated and valid
         """
-        # Check if authenticated flag exists
         authenticated = session.get('authenticated', False)
         if not authenticated:
             logger.debug("Session check failed: not authenticated")
@@ -309,7 +301,6 @@ class AuthManager:
             session.clear()
             return False
         
-        # Check session timeout
         login_time = session.get('login_time', 0)
         session_timeout = SecurityConfig.SESSION_TIMEOUT
         current_time = time.time()
@@ -318,12 +309,10 @@ class AuthManager:
         logger.debug(f"Session check: login_time={login_time}, current_time={current_time}, elapsed={elapsed_time}, timeout={session_timeout}")
         
         if elapsed_time > session_timeout:
-            # Session expired, clear it
             logger.info(f"Session expired: {elapsed_time} seconds > {session_timeout} seconds timeout")
             session.clear()
             return False
         
-        # Session is valid
         logger.debug(f"Session valid: {session_timeout - elapsed_time} seconds remaining")
         return True
     
@@ -374,10 +363,6 @@ class AuthManager:
         ids = self._load_session_ids()
         if ids.pop(sid, None) is not None:
             self._save_session_ids(ids)
-
-    def revoke_all_sessions(self) -> None:
-        """Refuse every session currently outstanding, on any device."""
-        self._save_session_ids({})
 
     def refresh_session(self) -> bool:
         """
@@ -438,7 +423,6 @@ class AuthManager:
             session['username'] = username
             session['login_time'] = time.time()
             session['sid'] = self._issue_session_id()
-            # Make session permanent to leverage Flask's session management
             session.permanent = True
             return True
 
@@ -516,14 +500,12 @@ def require_auth(auth_manager: AuthManager):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
-            # Check authentication first
             if not auth_manager.is_authenticated():
                 return jsonify({
                     'error': 'Authentication required',
                     'message': 'Please login to access this resource'
                 }), 401
             
-            # Automatically refresh session on any authenticated activity
             auth_manager.refresh_session()
             
             # If authenticated, skip rate limiting for API requests
@@ -545,13 +527,10 @@ def require_web_auth(auth_manager: AuthManager):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
-            # Check authentication first
             if not auth_manager.is_authenticated():
-                # Redirect to login page for web requests
                 from flask import redirect, url_for
                 return redirect(url_for('login_page'))
 
-            # Automatically refresh session on any authenticated activity
             auth_manager.refresh_session()
 
             # Prevent browsers from caching authenticated pages.
@@ -618,7 +597,7 @@ def client_ip() -> str:
     """The address to hold responsible for this request.
 
     X-Forwarded-For is written by whoever sends the request, so reading it
-    unconditionally - as this used to - let anyone claim a new address per
+    unconditionally would let anyone claim a new address per
     attempt, and so a fresh rate-limit bucket. Ignoring it entirely is no good
     either: behind a reverse proxy every request arrives from the proxy, and
     the whole internet would then share one bucket.

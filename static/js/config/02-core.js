@@ -10,7 +10,6 @@ let configCurrentUser = '';
 let pendingLanguageChange = null;
 let memeToDelete = null;
 
-// Dark mode management functions
 function applyDarkMode(isDarkMode) {
     // Both elements, and not interchangeably. Every rule in the stylesheets is
     // written against body, while color-scheme is only honoured on the root -
@@ -25,7 +24,6 @@ function applyDarkModeFromStorage() {
     // Theme is applied server-side via body class — no client-side action needed
 }
 
-// Check if we're on the config page
 const isConfigPage = window.location.pathname.includes('/config');
 
 // Privacy: detect whether the configured mempool is a public (non-local) instance
@@ -111,7 +109,6 @@ function _initMempoolPrivacyWatch() {
     hostInput.addEventListener('blur', onHostSettled);
 }
 
-// Helper function to get the toggle key for a category
 function getSectionToggleKey(categoryId) {
     const toggleMapping = {
         'price_stats': 'show_btc_price_block',
@@ -134,18 +131,15 @@ function createCustomSelect(field, value) {
     const container = document.createElement('div');
     container.className = 'custom-select-container';
     
-    // Create the select button
     const selectButton = document.createElement('div');
     selectButton.className = 'form-select custom-select-trigger';
     selectButton.style.cursor = 'pointer';
     selectButton.style.userSelect = 'none';
     
-    // Create dropdown list
     const dropdownList = document.createElement('div');
     dropdownList.className = 'custom-select-options';
     dropdownList.style.display = 'none';
     
-    // Find the currently selected option
     let currentOption = field.options.find(opt => opt.value === value) || field.options[0];
     
     // Set initial button content
@@ -161,7 +155,6 @@ function createCustomSelect(field, value) {
     
     updateButtonDisplay(currentOption);
     
-    // Create options
     field.options.forEach(option => {
         const optionDiv = document.createElement('div');
         optionDiv.className = 'custom-select-option';
@@ -176,31 +169,24 @@ function createCustomSelect(field, value) {
             optionDiv.textContent = option.label;
         }
         
-        // Mark current selection
         if (option.value === value) {
             optionDiv.classList.add('selected');
         }
         
-        // Add click handler
         optionDiv.addEventListener('click', function(e) {
             e.stopPropagation();
             
-            // Remove selected class from all options
             dropdownList.querySelectorAll('.custom-select-option').forEach(opt => {
                 opt.classList.remove('selected');
             });
             
-            // Add selected class to clicked option
             optionDiv.classList.add('selected');
             
-            // Update button display
             updateButtonDisplay(option);
             
-            // Update hidden input
             hiddenInput.value = option.value;
             currentOption = option;
             
-            // Hide dropdown
             dropdownList.style.display = 'none';
             container.classList.remove('open');
             
@@ -212,18 +198,15 @@ function createCustomSelect(field, value) {
         dropdownList.appendChild(optionDiv);
     });
     
-    // Create hidden input for form compatibility
     const hiddenInput = document.createElement('input');
     hiddenInput.type = 'hidden';
     hiddenInput.value = value;
     
-    // Toggle dropdown on button click
     selectButton.addEventListener('click', function(e) {
         e.stopPropagation();
         
         const isOpen = dropdownList.style.display === 'block';
         
-        // Close all other custom selects
         document.querySelectorAll('.custom-select-container').forEach(container => {
             const options = container.querySelector('.custom-select-options');
             if (options && options !== dropdownList) {
@@ -242,7 +225,6 @@ function createCustomSelect(field, value) {
         }
     });
     
-    // Close dropdown when clicking outside
     document.addEventListener('click', function(e) {
         if (!container.contains(e.target)) {
             dropdownList.style.display = 'none';
@@ -255,7 +237,6 @@ function createCustomSelect(field, value) {
     container.appendChild(dropdownList);
     container.appendChild(hiddenInput);
     
-    // Add value property for compatibility
     Object.defineProperty(container, 'value', {
         get: () => hiddenInput.value,
         set: (newValue) => {
@@ -265,7 +246,6 @@ function createCustomSelect(field, value) {
                 updateButtonDisplay(option);
                 currentOption = option;
                 
-                // Update selected state in options
                 dropdownList.querySelectorAll('.custom-select-option').forEach(opt => {
                     opt.classList.toggle('selected', opt.getAttribute('data-value') === newValue);
                 });
@@ -273,7 +253,6 @@ function createCustomSelect(field, value) {
         }
     });
     
-    // Add addEventListener method for compatibility
     container.addEventListener = function(event, handler) {
         hiddenInput.addEventListener(event, handler);
     };
@@ -289,7 +268,6 @@ function createPasswordChangeInterface(key, field) {
     const container = document.createElement('div');
     container.className = 'password-change-container';
     
-    // Create styled wrapper for the "Change Password" button (matches password form styling)
     const buttonWrapper = document.createElement('div');
     buttonWrapper.className = 'password-button-wrapper';
     buttonWrapper.style.padding = '15px';
@@ -298,7 +276,6 @@ function createPasswordChangeInterface(key, field) {
     buttonWrapper.style.backgroundColor = 'var(--bg-color)';
     buttonWrapper.style.textAlign = 'center';
     
-    // Create "Change Password" button
     const changeButton = document.createElement('button');
     changeButton.type = 'button';
     changeButton.className = 'form-button';
@@ -310,7 +287,6 @@ function createPasswordChangeInterface(key, field) {
     changeButton.style.cursor = 'pointer';
     changeButton.textContent = window.translations?.change_password || 'Change Password';
     
-    // Create password change form (initially hidden)
     const passwordForm = document.createElement('form');
     passwordForm.className = 'password-change-form';
     passwordForm.style.display = 'none';
@@ -326,7 +302,6 @@ function createPasswordChangeInterface(key, field) {
     _hiddenUser.setAttribute('aria-hidden', 'true'); _hiddenUser.style.display = 'none';
     passwordForm.appendChild(_hiddenUser);
 
-    // New password field
     const newPasswordLabel = document.createElement('label');
     newPasswordLabel.textContent = window.translations?.new_password || 'New Password';
     newPasswordLabel.style.display = 'block';
@@ -338,51 +313,8 @@ function createPasswordChangeInterface(key, field) {
     newPasswordInput.placeholder = window.translations?.new_password || 'New Password';
     newPasswordInput.maxLength = 128;
     newPasswordInput.autocomplete = 'new-password';
-    newPasswordInput.style.marginBottom = '6px';
+    newPasswordInput.style.marginBottom = '16px';
 
-    // Password strength checklist (admin_password only) or advisory (mempool_password)
-    const pwFeedback = document.createElement('div');
-    pwFeedback.style.marginBottom = '10px';
-    let updateSaveState = () => {};
-    if (key === 'admin_password') {
-        pwFeedback.className = 'pw-strength';
-        const tr = window.translations || {};
-        const pwRules = [
-            { re: null,              min: 16, label: tr.pw_rule_min_length || 'At least 16 characters' },
-            { re: /[A-Z]/,           min: 0,  label: tr.pw_rule_uppercase  || 'Uppercase letter (A–Z)' },
-            { re: /[a-z]/,           min: 0,  label: tr.pw_rule_lowercase  || 'Lowercase letter (a–z)' },
-            { re: /[0-9]/,           min: 0,  label: tr.pw_rule_number     || 'Number (0–9)' },
-            { re: /[^A-Za-z0-9]/,   min: 0,  label: tr.pw_rule_special    || 'Special character (!@#…)' },
-        ];
-        function renderPwStrength(pw) {
-            pwFeedback.innerHTML = '';
-            if (!pw) { pwFeedback.style.display = 'none'; return; }
-            pwRules.forEach(r => {
-                const ok = r.re ? r.re.test(pw) : pw.length >= r.min;
-                const el = document.createElement('div');
-                el.className = 'pw-rule' + (ok ? ' ok' : '');
-                el.textContent = r.label;
-                pwFeedback.appendChild(el);
-            });
-            pwFeedback.style.display = 'flex';
-        }
-        updateSaveState = () => {
-            const pw = newPasswordInput.value;
-            const conf = confirmPasswordInput.value;
-            const allPass = pwRules.every(r => r.re ? r.re.test(pw) : pw.length >= r.min);
-            saveButton.disabled = !(allPass && conf.length > 0 && pw === conf);
-        };
-        newPasswordInput.addEventListener('input', () => {
-            renderPwStrength(newPasswordInput.value);
-            errorMessage.style.display = 'none';
-            updateSaveState();
-        });
-        newPasswordInput.addEventListener('blur', () => {
-            if (newPasswordInput.value) renderPwStrength(newPasswordInput.value);
-        });
-    }
-
-    // Confirm password field
     const confirmPasswordLabel = document.createElement('label');
     confirmPasswordLabel.textContent = window.translations?.confirm_password || 'Confirm Password';
     confirmPasswordLabel.style.display = 'block';
@@ -412,29 +344,24 @@ function createPasswordChangeInterface(key, field) {
             ? (window.translations?.passwords_match || 'Passwords match')
             : (window.translations?.passwords_do_not_match || 'Passwords do not match');
     }
-    confirmPasswordInput.addEventListener('input', () => { updateMatchHint(); updateSaveState(); });
+    confirmPasswordInput.addEventListener('input', updateMatchHint);
     newPasswordInput.addEventListener('input', updateMatchHint);
 
-    // Error message div
     const errorMessage = document.createElement('div');
     errorMessage.className = 'password-error';
     errorMessage.style.color = 'red';
     errorMessage.style.marginBottom = '10px';
     errorMessage.style.display = 'none';
     
-    // Action buttons container
     const buttonContainer = document.createElement('div');
     buttonContainer.style.display = 'flex';
     buttonContainer.style.gap = '10px';
     
-    // Save button
     const saveButton = document.createElement('button');
     saveButton.type = 'button';
     saveButton.className = 'form-button pw-save-btn';
     saveButton.textContent = window.translations?.save || 'Save';
-    if (key === 'admin_password') saveButton.disabled = true;
 
-    // Cancel button
     const cancelButton = document.createElement('button');
     cancelButton.type = 'button';
     cancelButton.className = 'form-button';
@@ -446,25 +373,10 @@ function createPasswordChangeInterface(key, field) {
     cancelButton.style.cursor = 'pointer';
     cancelButton.textContent = window.translations?.cancel || 'Cancel';
     
-    // Event handlers
     changeButton.addEventListener('click', () => {
         passwordForm.style.display = 'block';
         buttonWrapper.style.display = 'none';
-        if (key === 'admin_password') saveButton.disabled = true;
         newPasswordInput.focus();
-        // Pre-size button once to the saving-state width so it never shifts during save
-        if (key === 'admin_password' && !saveButton._widthSet) {
-            requestAnimationFrame(() => {
-                const label = saveButton.textContent;
-                saveButton.style.visibility = 'hidden';
-                saveButton.innerHTML = (window.translations?.saving || 'Saving')
-                    + '<span style="display:inline-block;width:1.4em"></span>';
-                saveButton.style.minWidth = saveButton.getBoundingClientRect().width + 'px';
-                saveButton.textContent = label;
-                saveButton.style.visibility = '';
-                saveButton._widthSet = true;
-            });
-        }
     });
 
     cancelButton.addEventListener('click', () => {
@@ -473,7 +385,6 @@ function createPasswordChangeInterface(key, field) {
         newPasswordInput.value = '';
         confirmPasswordInput.value = '';
         errorMessage.style.display = 'none';
-        if (key === 'admin_password') { pwFeedback.innerHTML = ''; pwFeedback.style.display = 'none'; saveButton.disabled = true; }
         matchHint.style.display = 'none';
     });
 
@@ -481,7 +392,6 @@ function createPasswordChangeInterface(key, field) {
         const newPassword = newPasswordInput.value;
         const confirmPassword = confirmPasswordInput.value;
 
-        // Validate passwords
         if (!newPassword || !confirmPassword) {
             errorMessage.textContent = 'Please fill in both password fields';
             errorMessage.style.display = 'block';
@@ -494,30 +404,19 @@ function createPasswordChangeInterface(key, field) {
             return;
         }
 
-        const failedRules = key === 'admin_password'
-            ? pwRules.filter(r => !(r.re ? r.re.test(newPassword) : newPassword.length >= r.min))
-            : [];
-        if (failedRules.length > 0) {
-            // Force checklist visible so user sees exactly what's missing
-            renderPwStrength(newPassword);
-            errorMessage.textContent = window.translations?.password_too_short || 'Password does not meet requirements';
-            errorMessage.style.display = 'block';
-            return;
-        }
         if (newPassword.length > 128) {
             errorMessage.textContent = window.translations?.password_too_long || 'Password too long (max 128 characters)';
             errorMessage.style.display = 'block';
             return;
         }
 
-        // Save the password
         try {
             saveButton.disabled = true;
             saveButton.innerHTML = `${window.translations?.saving || 'Saving'}<span class="mpa-dots"></span>`;
 
-            // Update the config with new password
-            currentConfig[key] = newPassword;
-            await saveConfiguration();
+            if (!await saveConfiguration({ [key]: newPassword })) {
+                throw new Error('not saved');
+            }
 
             // Hide form and show success
             passwordForm.style.display = 'none';
@@ -526,7 +425,6 @@ function createPasswordChangeInterface(key, field) {
             confirmPasswordInput.value = '';
             errorMessage.style.display = 'none';
 
-            // Show success message
             showNotification(window.translations?.password_changed_successfully || 'Password changed successfully', 'success');
 
         } catch (error) {
@@ -535,14 +433,13 @@ function createPasswordChangeInterface(key, field) {
             errorMessage.style.display = 'block';
         } finally {
             saveButton.textContent = window.translations?.save || 'Save';
-            updateSaveState();
+            saveButton.disabled = false;
         }
     });
 
     // Assemble the form
     passwordForm.appendChild(newPasswordLabel);
     passwordForm.appendChild(newPasswordInput);
-    passwordForm.appendChild(pwFeedback);
     passwordForm.appendChild(confirmPasswordLabel);
     passwordForm.appendChild(confirmPasswordInput);
     passwordForm.appendChild(matchHint);
@@ -551,14 +448,12 @@ function createPasswordChangeInterface(key, field) {
     buttonContainer.appendChild(cancelButton);
     passwordForm.appendChild(buttonContainer);
     
-    // Assemble the button wrapper
     buttonWrapper.appendChild(changeButton);
     
     // Assemble the container
     container.appendChild(buttonWrapper);
     container.appendChild(passwordForm);
     
-    // Set data-config-key for form collection
     container.dataset.configKey = key;
     
     // Add getValue method for form collection compatibility
@@ -577,7 +472,6 @@ function createPasswordChangeInterface(key, field) {
     return container;
 }
 
-// Load configuration on page load
 document.addEventListener('DOMContentLoaded', () => {
     loadConfiguration();
     loadMemes();
@@ -588,7 +482,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // Always register and subscribe for block notifications if authenticated
     registerPageForNotifications('config');
     subscribeToBlockNotifications();
-    // Listen for notifications from other pages
     window.addEventListener('storage', function(e) {
         if (e.key === 'mempaper_block_notification') {
             try {
@@ -602,13 +495,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     
-    // Apply dark mode from localStorage if available
     applyDarkModeFromStorage();
 });
 
-// Setup modal functionality
 function setupModals() {
-    // Delete confirmation modal
     const confirmDeleteBtn = document.getElementById('confirm-delete');
     const cancelDeleteBtn = document.getElementById('cancel-delete');
     
@@ -632,7 +522,6 @@ function setupModals() {
     }
 }
 
-// Modal helper functions
 function showDeleteModal(filename) {
     memeToDelete = filename;
     const deleteModal = document.getElementById('delete-modal');
@@ -653,7 +542,6 @@ function hideDeleteModal() {
     }
 }
 
-// Setup upload functionality
 function setupUpload() {
     const uploadArea = document.getElementById('upload-area');
     const fileInput = document.getElementById('file-input');
@@ -747,9 +635,8 @@ function buildActionButton(iconName, label, extraClass, onClick) {
 }
 
 // Populate a meme thumbnail's action row and filename label.
-// Built as elements rather than markup: the filename comes from the server (and
-// for synced memes, ultimately from an external source), and was previously
-// interpolated both into an inline onclick and into the label's HTML.
+// Built as elements rather than markup, since the filename was chosen by whoever
+// named the file.
 function renderMemeThumbBody(memeDiv, meme) {
     const actions = document.createElement('div');
     actions.className = 'meme-actions';
@@ -1215,7 +1102,6 @@ async function uploadFiles(files) {
     await uploadImageBatch('memes', files);
 }
 
-// Download meme function
 async function downloadMeme(filename) {
     try {
         const response = await fetch(`/api/download-meme/${filename}`);
@@ -1324,7 +1210,6 @@ async function deleteMeme(filename) {
     }
 }
 
-// Rename meme function
 async function renameMeme(oldFilename, newFilename) {
     try {
         const response = await fetch('/api/rename-meme', {
@@ -1353,7 +1238,6 @@ async function renameMeme(oldFilename, newFilename) {
                 if (imgElement) {
                     const memeDiv = imgElement.closest('.meme-thumbnail');
                     if (memeDiv) {
-                        // Update the filename in data attribute
                         imgElement.dataset.filename = newFilename;
                         
                         // Update URL if needed
@@ -1369,7 +1253,6 @@ async function renameMeme(oldFilename, newFilename) {
                             filenameDiv.textContent = newFilename;
                         }
                         
-                        // Update action buttons to use new filename
                         const actionsDiv = memeDiv.querySelector('.meme-actions');
                         if (actionsDiv) {
                             actionsDiv.replaceChildren(
@@ -1395,7 +1278,6 @@ async function renameMeme(oldFilename, newFilename) {
     }
 }
 
-// Inline rename functions for preview modal
 function startRenameInModal() {
     if (!currentModalMeme) return;
 
@@ -1446,7 +1328,6 @@ function startRenameInModal() {
         }
     };
 
-    // Remove any previous listener before adding a new one
     filenameInput._modalValidate && filenameInput.removeEventListener('input', filenameInput._modalValidate);
     filenameInput._modalValidate = validateModalInput;
     filenameInput.addEventListener('input', validateModalInput);
@@ -1498,11 +1379,9 @@ async function saveRenameInModal() {
     // Perform the rename
     await renameMeme(oldFilename, newFilename);
 
-    // Update modal with new filename
     currentModalMeme.filename = newFilename;
     currentModalMeme.url = assetUrl('/static/memes/', newFilename);
 
-    // Update display
     const filenameDisplay = document.getElementById('meme-modal-filename-display');
     const modalTitle = document.getElementById('meme-modal-title');
     if (filenameDisplay) {
@@ -1588,7 +1467,6 @@ class MemeCache {
     }
 }
 
-// Global meme cache instance
 const memeCache = new MemeCache();
 
 // Lazy loading implementation
@@ -1603,7 +1481,6 @@ class MemeLoader {
     }
     
     setupIntersectionObserver() {
-        // Set up intersection observer for lazy loading
         this.observer = new IntersectionObserver((entries) => {
             entries.forEach(entry => {
                 if (entry.isIntersecting) {
@@ -1675,7 +1552,6 @@ class MemeLoader {
     }
 }
 
-// Global meme loader instance
 const memeLoader = new MemeLoader();
 
 // The filter the grid is currently showing, held for as long as it is shown.
@@ -1701,7 +1577,6 @@ async function loadMemes(search = '') {
         }
         // Show loading indicator
         memesList.innerHTML = '<div style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">Loading memes...</div>';
-        // Load first page
         const data = await memeLoader.loadMemePage(1, search, currentMemeUntagged);
         // Bail out if a newer search superseded this one while we were waiting
         if (thisGen !== memeLoadGeneration) return;
@@ -1711,7 +1586,6 @@ async function loadMemes(search = '') {
         }
         memesList.innerHTML = '';
 
-        // Update count label
         const memeCountLabel = document.getElementById('meme-image-count');
         if (memeCountLabel) memeCountLabel.textContent = `(${_fmtNum(data.total || 0)})`;
 
@@ -1730,7 +1604,6 @@ async function loadMemes(search = '') {
                 img.style.cursor = 'pointer';
                 img.title = 'Click to inspect';
                 img.onclick = () => openMemeModal(meme.filename, meme.url, meme.tags || [], meme.api_tags || []);
-                // Add placeholder until loaded
                 img.src = '/static/icons/image.svg';
                 img.classList.add('meme-lazy');
                 // Set up lazy loading observer
@@ -1762,7 +1635,6 @@ async function loadMemes(search = '') {
     }
 }
 
-// Infinite scroll observer for meme grid
 let memeScrollObserver = null;
 let memeScrollLoading = false;
 
@@ -1821,7 +1693,6 @@ async function loadMoreMemes(page, sentinel) {
             memesList.insertBefore(memeDiv, sentinel);
         });
         
-        // Update sentinel for next page or remove it
         if (data.has_next) {
             sentinel.dataset.nextPage = page + 1;
         } else {
@@ -1835,12 +1706,10 @@ async function loadMoreMemes(page, sentinel) {
     memeScrollLoading = false;
 }
 
-// Clear cache when memes are uploaded or deleted
 function clearMemeCache() {
     memeCache.clear();
 }
 
-// Logout functionality
 const logoutButton = document.getElementById('logout-button');
 if (logoutButton) {
     logoutButton.addEventListener('click', () => {
@@ -1881,29 +1750,22 @@ async function loadConfiguration() {
         window._rebootWindow = data.reboot_window || null;
         configCurrentUser = data.current_user || '';
         
-        // Check wallet configuration data
         colorOptions = data.color_options || [];
         
-        // Apply dark mode based on config
         if (currentConfig.color_mode_dark !== undefined) {
             applyDarkMode(currentConfig.color_mode_dark);
         }
         
-        // console.log('Config loaded:', currentConfig);
-        // console.log('Schema loaded:', configSchema);
-        // console.log('Categories loaded:', categories);
         
         renderConfigurationForm();
         // Start tracking unsaved changes after a short delay (let form render settle)
         setTimeout(_initDirtyTracking, 300);
         // Privacy: monitor mempool_host changes and reset mempool_is_private when host changes
         setTimeout(_initMempoolPrivacyWatch, 400);
-        // Enhance display select with availability badges from API
         setTimeout(_enhanceDisplaySelect, 150);
     setTimeout(_initTorToggleWatch, 160);
     setTimeout(_initTangToggleWatch, 160);
     } catch (error) {
-        // console.error('Configuration load error:', error);
         const failedMessage = window.translations?.failed_to_load_configuration || 'Failed to load configuration';
         showNotification(`${failedMessage}: ${error.message}`, 'error');
     }

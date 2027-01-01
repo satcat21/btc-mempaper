@@ -65,7 +65,6 @@ function openOpsecModal(filename, url) {
         opsecModal.style.display = 'flex';
     }
 
-    // Fetch file size
     fetch(url, { method: 'HEAD' })
         .then(response => {
             const contentLength = response.headers.get('content-length');
@@ -166,7 +165,6 @@ async function saveRenameInOpsecModal() {
     const newFilename = newName + extension;
     await renameOpsecImage(oldFilename, newFilename);
 
-    // Update modal with new filename
     currentModalOpsec.filename = newFilename;
     currentModalOpsec.url = assetUrl('/static/opsec/', newFilename);
 
@@ -219,7 +217,6 @@ async function renameOpsecImage(oldFilename, newFilename) {
                 if (thumb) {
                     const nameEl = thumb.querySelector('.meme-filename');
                     if (nameEl) nameEl.textContent = newFilename;
-                    // Update action buttons to use new filename
                     const actionsDiv = thumb.querySelector('.meme-actions');
                     if (actionsDiv) {
                         actionsDiv.replaceChildren(
@@ -229,7 +226,6 @@ async function renameOpsecImage(oldFilename, newFilename) {
                                 () => showOpsecDeleteModal(newFilename))
                         );
                     }
-                    // Update onclick to use new filename
                     img.onclick = () => openOpsecModal(newFilename, assetUrl('/static/opsec/', newFilename));
                 }
             }
@@ -287,7 +283,6 @@ document.addEventListener('DOMContentLoaded', () => {
         opsecCancelDelete.addEventListener('click', hideOpsecDeleteModal);
     }
 
-    // Close opsec modal when clicking outside
     const opsecModal = document.getElementById('opsec-modal');
     if (opsecModal) {
         opsecModal.addEventListener('click', function(event) {
@@ -296,7 +291,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-// Load cached wallet balances for display in config table
 async function loadCachedWalletBalances(tbody) {
     try {
         let walletEntries = [];
@@ -372,7 +366,6 @@ async function loadCachedWalletBalances(tbody) {
             // Use cached balances directly from config
             await updateWalletTableWithEntries(tbody, walletEntries);
         } else {
-            // Fetch balances from API
             await fetchAndUpdateBalances(tbody, walletEntries);
         }
         
@@ -381,17 +374,14 @@ async function loadCachedWalletBalances(tbody) {
     }
 }
 
-// Helper function to update wallet table with entries (including balances)
 async function updateWalletTableWithEntries(tbody, walletEntries) {
     let currentRows = tbody.querySelectorAll('tr');
     
-    // Add more rows if needed
     while (currentRows.length < walletEntries.length) {
                 addWalletTableRow(tbody, { address: '', comment: '', balance: 0 });
         currentRows = tbody.querySelectorAll('tr');
     }
     
-    // Update each row with the corresponding data
     walletEntries.forEach((entry, index) => {
         if (index < currentRows.length) {
             const row = currentRows[index];
@@ -407,13 +397,11 @@ async function updateWalletTableWithEntries(tbody, walletEntries) {
                 commentInput.value = entry.comment;
                             }
             
-            // Update the balance display
             const balanceDisplay = row.querySelector('.wallet-balance-display');
             if (balanceDisplay) {
                 const balance = entry.cached_balance || 0.0;
                 _setWalletBalanceText(balanceDisplay, `${balance.toFixed(8)}`);
                 balanceDisplay.style.color = 'var(--accent)';
-                // Add styling to indicate cached data
                 if (balance > 0) {
                     balanceDisplay.style.opacity = '0.8';
                     balanceDisplay.title = 'Cached balance data from configuration';
@@ -423,9 +411,7 @@ async function updateWalletTableWithEntries(tbody, walletEntries) {
     });
 }
 
-// Helper function to fetch balances from API and update table
 async function fetchAndUpdateBalances(tbody, walletEntries) {
-    // Call the cached wallet balance API with credentials
     const response = await fetch('/api/wallet_balance_cached', {
         method: 'POST',
         headers: {
@@ -438,7 +424,6 @@ async function fetchAndUpdateBalances(tbody, walletEntries) {
     if (response.ok) {
         const balanceData = await response.json();
         
-        // Add balances to entries
         if (balanceData.balances) {
             walletEntries.forEach((entry, index) => {
                 if (index < balanceData.balances.length) {
@@ -447,7 +432,6 @@ async function fetchAndUpdateBalances(tbody, walletEntries) {
             });
         }
         
-        // Update table with entries including balances
         await updateWalletTableWithEntries(tbody, walletEntries);
     } else {
         // Still update table with entries (without balances)
@@ -475,9 +459,7 @@ function connectConfigSocket() {
 function setupConfigSocketHandlers() {
     configSocket.on('connect', () => {
         reconnectingConfig = false;
-        // Register this page for notifications
         registerPageForNotifications('config');
-        // Subscribe to block notifications (always enabled)
         subscribeToBlockNotifications();
         // Re-sync preview cards (price/network/countdown/halving/bitaxe/wallet/donation).
         // Covers reconnects that happen without a full page reload — e.g. a brief drop —
@@ -519,11 +501,9 @@ function setupConfigSocketHandlers() {
         attemptConfigReconnect();
     });
 
-    // Listen for wallet balance updates
     configSocket.on('wallet_balance_updated', (data) => {
         if (window._suppressWalletUpdates) return;
         updateWalletBalancesFromWebSocket(data);
-        // Update wallet preview card with new totals
         if (data && data.total_btc != null) {
             window._previewData.wallet = window._previewData.wallet || {};
             window._previewData.wallet.total_btc = data.total_btc;
@@ -533,7 +513,6 @@ function setupConfigSocketHandlers() {
         }
     });
 
-    // Listen for live price updates
     configSocket.on('price_stats_updated', (data) => {
         if (!data) return;
         window._previewData.price = { ...window._previewData.price, ...data };
@@ -994,7 +973,6 @@ function setupConfigSocketHandlers() {
         if (window._refreshDonationPreview) window._refreshDonationPreview(data);
     });
 
-    // Listen for block notifications
     configSocket.on('new_block_notification', (data) => {
         // Store latest block hash so holiday color preview can show it
         if (data?.block_hash_full || data?.block_hash) {
@@ -1052,7 +1030,6 @@ function setupConfigSocketHandlers() {
         console.error('❌ [CONFIG] Block notification error:', data.error);
     });
 
-    // Listen for notifications from other pages
     window.addEventListener('storage', function(e) {
         if (e.key === 'mempaper_block_notification') {
             try {
@@ -1085,7 +1062,6 @@ function attemptConfigReconnect() {
     }, 2000);
 }
 
-// Initial connection
 connectConfigSocket();
 
 function updateWalletBalancesFromWebSocket(balanceData) {
@@ -1145,7 +1121,6 @@ function updateWalletBalancesFromWebSocket(balanceData) {
     });
 }
 
-// Setup responsive navigation buttons
 function setupNavigationButtons() {
     // Back button functionality (both desktop and mobile)
     const setupBackButton = (buttonId) => {
@@ -1157,114 +1132,23 @@ function setupNavigationButtons() {
         }
     };
     
-    // Save button functionality (both desktop and mobile)  
     const setupSaveButton = (buttonId) => {
-        const button = document.getElementById(buttonId);
-        if (button) {
-            button.addEventListener('click', async () => {
-                document.querySelectorAll('#desktop-save-button, #mobile-save-button').forEach(btn => {
-                    btn.classList.remove('unsaved-changes');
-                    btn.classList.add('saving');
-                    btn.disabled = true;
-                });
-                // Keep original content, just disable the button
-                
-                try {
-                    const formConfig = {};
-
-                    // Collect all form values using the proper method that handles custom getValue() functions
-                    document.querySelectorAll('[data-config-key]').forEach(element => {
-                        const key = element.dataset.configKey;
-
-                        if (element.getValue) {
-                            formConfig[key] = element.getValue();
-                        } else if (element.type === 'checkbox') {
-                            formConfig[key] = element.checked;
-                        } else if (element.type === 'number') {
-                            const n = _numFieldValue(element);
-                            if (n !== undefined) formConfig[key] = n;
-                        } else {
-                            formConfig[key] = element.value;
-                        }
-                    });
-
-                    // If we have a pending language change, make sure it's included in formConfig
-                    if (pendingLanguageChange) {
-                        formConfig.language = pendingLanguageChange;
-                    }
-
-                    // Transport gate: Tor routing and .onion hosts travel together.
-                    const _transportErr = typeof mempoolTransportError === 'function'
-                        ? mempoolTransportError(formConfig) : null;
-                    if (_transportErr) {
-                        showNotification(_transportErr, 'error');
-                        return false;
-                    }
-
-                    // Privacy gate: warn when mempool host changed and private checkbox is unchecked
-                    const savedHost = (currentConfig.mempool_host || '').trim().toLowerCase();
-                    const newHost = (formConfig.mempool_host || '').trim().toLowerCase();
-                    if (newHost && newHost !== savedHost && !formConfig.mempool_is_private) {
-                        const accepted = await _showPrivacyWarning();
-                        if (!accepted) {
-                            button.disabled = false;
-                            return;
-                        }
-                    }
-
-                    const response = await fetch('/api/config', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify(formConfig)
-                    });
-                    
-                    const result = await response.json();
-                    
-                    if (result.success) {
-                        // (oldDeviceName/oldDisplayEnabled no longer used — driver install always fires)
-
-                        // Check if language was changed using pendingLanguageChange
-                        const oldLanguage = currentConfig.language;
-                        const newLanguage = pendingLanguageChange || formConfig.language;
-                        const languageChanged = pendingLanguageChange !== null || (newLanguage && newLanguage !== oldLanguage);
-
-                        // Update current config
-                        currentConfig = { ...currentConfig, ...formConfig };
-
-                        if (languageChanged) {
-                            pendingLanguageChange = null;
-                        }
-
-                        // Save SSH keys if changed — must run before _markClean() so
-                        // savedKeys is updated and _sshIsDirty() returns false.
-                        if (typeof window._sshSaveHook === 'function') {
-                            try { await window._sshSaveHook(); } catch (_) { /* error shown in SSH section */ }
-                        }
-
-                        // Same for a renamed user: configCurrentUser has to be
-                        // updated before _markClean() or the form stays dirty.
-                        if (typeof window._usernameSaveHook === 'function') {
-                            try { await window._usernameSaveHook(); } catch (_) { /* error shown by the hook */ }
-                        }
-
-                        showNotification(window.translations?.configuration_saved || 'Configuration saved successfully!', 'success');
-                        _markClean();
-                    } else {
-                        showNotification(result.message || window.translations?.failed_to_save_configuration || 'Failed to save configuration', 'error');
-                    }
-                } catch (error) {
-                    console.error('Error saving configuration:', error);
-                    showNotification(window.translations?.failed_to_save_configuration || 'Failed to save configuration', 'error');
-                } finally {
-                    document.querySelectorAll('#desktop-save-button, #mobile-save-button').forEach(btn => {
-                        btn.classList.remove('saving');
-                        btn.disabled = false;
-                    });
-                }
+        document.getElementById(buttonId)?.addEventListener('click', async () => {
+            const buttons = document.querySelectorAll('#desktop-save-button, #mobile-save-button');
+            buttons.forEach(btn => {
+                btn.classList.remove('unsaved-changes');
+                btn.classList.add('saving');
+                btn.disabled = true;
             });
-        }
+            if (await saveConfiguration()) {
+                showNotification(window.translations?.configuration_saved || 'Configuration saved successfully!', 'success');
+            }
+            buttons.forEach(btn => {
+                btn.classList.remove('saving');
+                btn.disabled = false;
+            });
+            _checkDirty();
+        });
     };
 
     // Logout button functionality (both desktop and mobile)
@@ -1292,7 +1176,6 @@ function setupNavigationButtons() {
         }
     };
     
-    // Setup all buttons
     setupBackButton('desktop-back-button');
     setupBackButton('mobile-back-button');
     setupSaveButton('desktop-save-button');
@@ -1349,7 +1232,6 @@ function unsubscribeFromBlockNotifications() {
 
 // Show block notification toast (adapted for config page)
 function showBlockToast(blockData) {
-    // Create toast container if it doesn't exist
     let toastContainer = document.getElementById('block-toast-container');
     if (!toastContainer) {
         toastContainer = document.createElement('div');
@@ -1376,7 +1258,6 @@ function showBlockToast(blockData) {
     const isDark = document.body.classList.contains('dark-mode');
 
     if (!toast) {
-        // Create new toast element
         toast = document.createElement('div');
         toast.id = toastId;
         const toastBg = isDark ? 'rgba(30, 30, 36, 0.92)' : 'rgba(255, 255, 255, 0.95)';
@@ -1408,7 +1289,6 @@ function showBlockToast(blockData) {
             line-height: 1.4;
         `;
 
-        // Create close button
         const closeBtn = document.createElement('button');
         closeBtn.innerHTML = '×';
         closeBtn.setAttribute('aria-label', 'Close notification');
@@ -1433,7 +1313,6 @@ function showBlockToast(blockData) {
             line-height: 1;
         `;
 
-        // Close toast function
         const closeToast = () => {
             toast.style.opacity = '0';
             toast.style.transform = 'translateX(100%)';
@@ -1460,7 +1339,6 @@ function showBlockToast(blockData) {
         toast.addEventListener('click', closeToast);
         toast.style.cursor = 'pointer';
         
-        // Append close button to toast
         toast.appendChild(closeBtn);
         
         // Store close function for auto-close
@@ -1475,7 +1353,6 @@ function showBlockToast(blockData) {
     const feesFormatted = _fmtFixed(blockData.total_fees_btc, 4);
     const medianFeeFormatted = _fmtFixed(blockData.median_fee_sat_vb, 1);
     
-    // Find the content div or create toast content
     let contentDiv = toast.querySelector('.toast-content');
     if (!contentDiv) {
         contentDiv = document.createElement('div');
@@ -1513,7 +1390,6 @@ function showBlockToast(blockData) {
     `;
     
     if (!isUpdate) {
-        // New toast - add to container and animate in
         toastContainer.appendChild(toast);
         
         // Animate in
@@ -1595,10 +1471,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 800);
     }
 
-    // Setup navigation buttons
     setupNavigationButtons();
 
-    // Connect the WebSocket
     initializeWebSocket();
 });
 

@@ -423,7 +423,6 @@ def main():
 
         sys.exit(0)
 
-    # Interactive mode
     while True:
         list_available_devices()
         print("Options:")

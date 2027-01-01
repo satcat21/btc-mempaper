@@ -113,49 +113,47 @@ def _uleb128(buf, i):
 
 def _arm_attributes(data, endian):
     """{tag: value} from a .ARM.attributes section, aeabi vendor, file scope."""
-    if not data or data[:1] != b'A':
-        return {}
     attrs = {}
-    pos, size = 1, len(data)
-    while pos + 4 <= size:
-        section_len, = struct.unpack_from(endian + 'I', data, pos)
-        if section_len < 5 or pos + section_len > size:
-            break
-        section_end = pos + section_len
-        cursor = pos + 4
-        vendor_end = data.find(b'\0', cursor, section_end)
+    if data[:1] != b'A':
+        return attrs
+    for start, end in _length_prefixed(data, 1, len(data), endian, 0):
+        vendor_end = data.find(b'\0', start, end)
         if vendor_end < 0:
             break
-        vendor = data[cursor:vendor_end]
-        cursor = vendor_end + 1
-        # Other vendors define their own tags; skipping the whole subsection is
-        # the only safe move, since their layout is not ours to parse.
-        while vendor == b'aeabi' and cursor < section_end:
-            scope, after_scope = _uleb128(data, cursor)
-            if after_scope + 4 > section_end:
-                break
-            sub_len, = struct.unpack_from(endian + 'I', data, after_scope)
-            sub_end = cursor + sub_len
-            if sub_len < 5 or sub_end > section_end:
-                break
-            inner = after_scope + 4
-            # 1 is file scope, which is what applies to the object as a whole;
-            # 2 and 3 scope attributes to sections and symbols and are skipped
-            # by their own length.
-            while scope == 1 and inner < sub_end:
-                tag, inner = _uleb128(data, inner)
-                if tag in _STRING_ATTRS:
-                    end = data.find(b'\0', inner, sub_end)
-                    if end < 0:
-                        break
-                    attrs.setdefault(tag, data[inner:end].decode('latin-1'))
-                    inner = end + 1
-                else:
-                    value, inner = _uleb128(data, inner)
-                    attrs.setdefault(tag, value)
-            cursor = sub_end
-        pos = section_end
+        # Other vendors define their own tags, in a layout of their own.
+        if data[start:vendor_end] != b'aeabi':
+            continue
+        # A sub-section starts with its scope: 1 applies to the whole file, 2
+        # and 3 to sections and symbols. Its length counts from that byte.
+        for inner, sub_end in _length_prefixed(data, vendor_end + 1, end, endian, 1):
+            if data[inner - 5] == 1:
+                _read_attributes(data, inner, sub_end, attrs)
     return attrs
+
+
+def _length_prefixed(data, pos, end, endian, lead):
+    """(content start, end) of consecutive blocks. Each starts with lead bytes
+    and a 32-bit length that covers the block from its first byte."""
+    while pos + lead + 4 <= end:
+        length, = struct.unpack_from(endian + 'I', data, pos + lead)
+        if length < 5 or pos + length > end:
+            return
+        yield pos + lead + 4, pos + length
+        pos += length
+
+
+def _read_attributes(data, pos, end, attrs):
+    while pos < end:
+        tag, pos = _uleb128(data, pos)
+        if tag in _STRING_ATTRS:
+            stop = data.find(b'\0', pos, end)
+            if stop < 0:
+                return
+            attrs.setdefault(tag, data[pos:stop].decode('latin-1'))
+            pos = stop + 1
+        else:
+            value, pos = _uleb128(data, pos)
+            attrs.setdefault(tag, value)
 
 
 def elf_profile(path):

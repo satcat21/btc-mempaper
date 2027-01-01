@@ -2,11 +2,27 @@
 data, and the NetworkManager overrides that reset depends on.
 """
 
+from services.wifi import WIFI_TYPES, nmcli_rows
 from utils.atomic_io import atomic_write_json
+import contextlib
 import json
 import os
 import subprocess
 import time
+import traceback
+
+
+def _read_boot_id():
+    """The kernel's id of this boot, None where there is none (not on Linux).
+
+    Unlike a start time worked out from the uptime, it does not move when NTP
+    corrects the clock.
+    """
+    try:
+        with open('/proc/sys/kernel/random/boot_id', 'r') as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return None
 
 
 class RecoveryMixin:
@@ -15,112 +31,61 @@ class RecoveryMixin:
     def _check_power_cycle_reset(self):
         """Detect rapid power-cycling (3 reboots in 15 min) and trigger factory reset.
 
-        Each unique system boot (identified by /proc/sys/kernel/random/boot_id)
-        is recorded. Service restarts on the same boot are deduplicated and do
-        NOT count.  Using boot_id instead of (now - uptime) avoids false
-        positives caused by NTP clock corrections after boot.
-        If 3+ distinct reboots occur within the window, a full factory reset is
-        triggered: admin + sensitive data cleared, saved WiFi profiles deleted,
-        and the delivery-state e-ink image rendered.
+        Each system boot is recorded once, by its boot_id; restarts of the
+        service on the same boot do not count.
 
-        Returns True if a reset was triggered (caller should skip normal startup).
+        Returns True if a reset is due. The caller runs _execute_factory_reset()
+        synchronously, so that Wi-Fi profiles are deleted before the Wi-Fi check
+        thread starts, and skips normal startup.
         """
         now = time.time()
+        # Also exposed via /api/health, so the frontend can tell an actual
+        # reboot apart from a service restart.
+        self._current_boot_id = boot_id = _read_boot_id()
 
-        # Distinguish real reboots from service restarts using the kernel
-        # boot_id — a UUID that changes on every reboot but stays constant
-        # across service restarts.  Unlike (now - uptime), this is immune to
-        # NTP clock corrections that shift the computed boot epoch.
-        boot_id = None
-        try:
-            with open('/proc/sys/kernel/random/boot_id', 'r') as f:
-                boot_id = f.read().strip()
-            print(f'⏱️ Kernel boot_id: {boot_id}')
-        except (OSError, ValueError):
-            pass  # Not on Linux (dev machine)
-        # Exposed via /api/health so the frontend can tell an actual reboot
-        # (new boot_id) apart from a same-boot service restart.
-        self._current_boot_id = boot_id
-
-        # Consume the one-shot "this reboot was triggered from the authenticated
-        # web UI" marker. Still want the usual boot-confirmation e-ink refresh
-        # below — just skip counting this boot toward the panic-recovery
-        # threshold, since the user already has full access (they just used it).
-        graceful_reboot = os.path.exists(self.GRACEFUL_REBOOT_MARKER_PATH)
-        if graceful_reboot:
-            try:
-                os.remove(self.GRACEFUL_REBOOT_MARKER_PATH)
-            except OSError:
-                pass
+        # A reboot triggered in the web UI does not count towards the threshold:
+        # whoever did that has full access already. It still gets the refresh
+        # that confirms the boot on the display.
+        if os.path.exists(self.GRACEFUL_REBOOT_MARKER_PATH):
+            self._remove_files([self.GRACEFUL_REBOOT_MARKER_PATH])
             print('🔄 Power-cycle reset check: skipped (reboot was triggered from the web UI)')
             self._pending_boot_refresh = True
             return False
 
-        # Load existing boot records — stored as {boot_id: timestamp} pairs
-        # to deduplicate multiple service restarts within the same boot.
-        boot_records = {}  # {boot_id_str: first_seen_timestamp}
-        try:
-            if os.path.exists(self.BOOT_TIMESTAMPS_PATH):
-                with open(self.BOOT_TIMESTAMPS_PATH, 'r', encoding='utf-8') as f:
-                    raw = json.load(f)
-                # Migrate from old list/dict format that used numeric keys
-                if isinstance(raw, list):
-                    boot_records = {}
-                    print('🔄 Migrating boot_timestamps from old list format')
-                elif isinstance(raw, dict):
-                    # Detect old numeric-key format and discard it
-                    if raw and all(k.replace('-', '').isdigit() or len(k) < 30 for k in raw):
-                        boot_records = {}
-                        print('🔄 Migrating boot_timestamps from old numeric format')
-                    else:
-                        boot_records = raw
-        except (json.JSONDecodeError, OSError):
-            pass
-
-        # Prune records outside the detection window
-        boot_records = {k: v for k, v in boot_records.items()
-                        if (now - v) < self.POWER_CYCLE_RESET_WINDOW}
-
-        if boot_id is not None:
-            if boot_id in boot_records:
-                print('🔄 Power-cycle reset check: skipped (service restart on same boot)')
-                return False
-            # New boot — record it, and remember to push a fast refresh once
-            # startup finishes, so power-cycling the device is visibly
-            # confirmed instead of leaving the user unsure it's alive.
-            boot_records[boot_id] = now
-            self._pending_boot_refresh = True
-        else:
-            # Fallback (non-Linux): use timestamp as key (old behavior)
-            boot_records[str(int(now))] = now
-            self._pending_boot_refresh = True
-
-        # Persist updated boot records atomically (temp file + os.replace, both
-        # fsync'd) so a power loss mid-write never leaves a truncated/corrupt file.
-        try:
+        boot_records = self._recent_boot_records(now)
+        if boot_id in boot_records:
+            print('🔄 Power-cycle reset check: skipped (service restart on same boot)')
+            return False
+        # Without a boot_id (not on Linux) every start counts as a boot.
+        boot_records[boot_id or str(int(now))] = now
+        # Confirms on the display that the device is alive again.
+        self._pending_boot_refresh = True
+        with contextlib.suppress(OSError):
             atomic_write_json(self.BOOT_TIMESTAMPS_PATH, boot_records)
-        except OSError:
-            pass
 
         boot_count = len(boot_records)
         print(f'🔄 Power-cycle reset check: {boot_count}/{self.POWER_CYCLE_RESET_THRESHOLD} '
               f'unique boots in {self.POWER_CYCLE_RESET_WINDOW}s window')
+        if boot_count < self.POWER_CYCLE_RESET_THRESHOLD:
+            return False
+        print('🔄 Power-cycle reset detected - triggering factory reset...')
+        self._remove_files([self.BOOT_TIMESTAMPS_PATH])
+        return True
 
-        if boot_count >= self.POWER_CYCLE_RESET_THRESHOLD:
-            print(f'🔄 Power-cycle reset detected! ({boot_count} boots in {self.POWER_CYCLE_RESET_WINDOW}s window)')
-            print('🔄 Triggering factory reset...')
-
-            # Clear the timestamps file so the next boot is clean
-            try:
-                os.remove(self.BOOT_TIMESTAMPS_PATH)
-            except OSError:
-                pass
-
-            # Caller runs _execute_factory_reset() synchronously so WiFi
-            # profiles are deleted before the WiFi check thread starts.
-            return True
-
-        return False
+    def _recent_boot_records(self, now):
+        """{boot_id: first seen} of the boots within the detection window."""
+        try:
+            with open(self.BOOT_TIMESTAMPS_PATH, 'r', encoding='utf-8') as f:
+                records = json.load(f)
+        except (ValueError, OSError):
+            return {}
+        # Earlier versions stored a list, or used timestamps as keys.
+        if not isinstance(records, dict) or (
+                records and all(k.replace('-', '').isdigit() or len(k) < 30 for k in records)):
+            print('🔄 Discarding boot_timestamps in an old format')
+            return {}
+        return {boot: seen for boot, seen in records.items()
+                if now - seen < self.POWER_CYCLE_RESET_WINDOW}
 
     BOOT_REFRESH_MARKER_PATH = os.path.join('cache', 'boot_refresh_pending')
 
@@ -356,82 +321,55 @@ class RecoveryMixin:
             self._remove_files(targets)
 
     def _factory_reset_clear_wifi(self):
-        """Delete all saved client WiFi profiles.
-
-        Uses 'sudo nmcli' for both listing and deleting because system-owned
-        WiFi connections (created via 'sudo nmcli device wifi connect') are
-        not visible to unprivileged nmcli queries.
-        """
+        """Delete all saved client WiFi profiles."""
         try:
-            # Must use sudo to see system-owned connections
-            result = self._nmcli(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show'])
-            if result is None:
-                print('⚠️ WiFi cleanup: nmcli command failed to execute')
-                return
-            if result.returncode != 0:
-                print(f'⚠️ WiFi cleanup: nmcli list failed: {(result.stderr or result.stdout or "").strip()}')
-                return
-
-            print(f'🔍 WiFi cleanup: nmcli output: {result.stdout.strip()!r}')
-
-            deleted = []
-            failed = []
-            for line in result.stdout.splitlines():
-                # Format: NAME:UUID:TYPE — rsplit from right so SSIDs with colons are handled
-                parts = line.strip().rsplit(':', 2)
-                if len(parts) < 3:
-                    continue
-                name, uuid, conn_type = parts[0], parts[1], parts[2]
-                if conn_type not in ('wifi', '802-11-wireless'):
-                    continue
-                if name.startswith('mempaper-setup'):
-                    continue
-                print(f'🧹 Deleting WiFi profile: {name}')
-                # Try by name first; fall back to UUID for Pi Imager "immutable" profiles
-                r = self._nmcli(['connection', 'delete', name])
-                if r is None or r.returncode != 0:
-                    r = self._nmcli(['connection', 'delete', 'uuid', uuid])
-                if r is not None and r.returncode == 0:
-                    deleted.append(name)
-                else:
-                    err = (r.stderr or r.stdout or '').strip() if r else 'no result'
-                    failed.append(f'{name}: {err}')
-                    print(f'⚠️ Failed to delete WiFi profile {name} ({uuid}): {err}')
-
-            if deleted:
-                print(f'🧹 Deleted {len(deleted)} WiFi profile(s): {", ".join(deleted)}')
-            elif not failed:
-                print('ℹ️ No saved WiFi profiles to delete')
-            if failed:
-                print(f'⚠️ nmcli delete failed for {len(failed)} profile(s)')
-
-            # Always run the wrapper too, even when every nmcli delete reported
-            # success. For Pi-Imager/netplan-managed profiles, 'nmcli connection
-            # delete' can return 0 after removing the live NM connection object
-            # while leaving the underlying /etc/netplan/*.yaml 'wifis:' section
-            # completely untouched — the deletion "succeeds" but NetworkManager's
-            # own internal 'netplan generate' (or mempaper-netplan-pregenerate)
-            # silently recreates the identical profile from that YAML on the very
-            # next boot. Only stripping the netplan source when nmcli explicitly
-            # failed missed exactly this case. The wrapper's netplan edit is
-            # idempotent (checks for a 'wifis:' section first), so re-running it
-            # here is a no-op when there's nothing left to strip.
-            wrapper = '/usr/local/bin/mempaper-clear-wifi'
-            if os.path.exists(wrapper):
-                r = subprocess.run(['sudo', wrapper], capture_output=True, text=True)
-                if r.returncode == 0:
-                    print('🧹 Netplan-sourced WiFi config cleared via wrapper')
-                else:
-                    print(f'❌ Wrapper failed: {(r.stderr or r.stdout or "").strip()}')
-            else:
-                print('❌ WiFi clear wrapper not installed — re-run install_permissions.sh')
+            self._delete_wifi_profiles()
+            self._clear_netplan_wifi()
         except Exception as e:
             print(f'⚠️ WiFi cleanup failed: {e}')
-            import traceback
             traceback.print_exc()
-
         self._disable_cloudinit_network_config()
         self._write_wlan0_unmanaged_override()
+
+    def _delete_wifi_profiles(self):
+        # sudo, because system-owned profiles are not visible without it.
+        listing = self._nmcli(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show'])
+        if listing is None or listing.returncode != 0:
+            reason = (listing.stderr or listing.stdout or '').strip() if listing else 'command did not run'
+            print(f'⚠️ WiFi cleanup: nmcli list failed: {reason}')
+            return
+        profiles = [(name, uuid) for name, uuid, kind in nmcli_rows(listing, 3)
+                    if kind in WIFI_TYPES and not name.startswith('mempaper-setup')]
+        if not profiles:
+            print('ℹ️ No saved WiFi profiles to delete')
+        for name, uuid in profiles:
+            # By UUID as well, for the "immutable" profiles of the Pi Imager.
+            result = self._nmcli(['connection', 'delete', name])
+            if result is None or result.returncode != 0:
+                result = self._nmcli(['connection', 'delete', 'uuid', uuid])
+            if result is not None and result.returncode == 0:
+                print(f'🧹 Deleted WiFi profile: {name}')
+            else:
+                reason = (result.stderr or result.stdout or '').strip() if result else 'no result'
+                print(f'⚠️ Failed to delete WiFi profile {name} ({uuid}): {reason}')
+
+    @staticmethod
+    def _clear_netplan_wifi():
+        """Take the networks out of the netplan files as well.
+
+        Needed even when nmcli reported success: for a profile that comes from
+        netplan it only removes the live object, and the next boot generates
+        the same profile again from the YAML.
+        """
+        wrapper = '/usr/local/bin/mempaper-clear-wifi'
+        if not os.path.exists(wrapper):
+            print('❌ WiFi clear wrapper not installed — re-run install_permissions.sh')
+            return
+        result = subprocess.run(['sudo', wrapper], capture_output=True, text=True)
+        if result.returncode == 0:
+            print('🧹 Netplan-sourced WiFi config cleared via wrapper')
+        else:
+            print(f'❌ Wrapper failed: {(result.stderr or result.stdout or "").strip()}')
 
     def _write_net_override(self, name, path, content):
         """Write one of the two config files a WiFi reset needs, as root.

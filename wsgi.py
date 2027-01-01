@@ -16,12 +16,10 @@ import sys
 # Tell Flask-SocketIO to use gevent mode (matches monkey.patch_all() above)
 os.environ.setdefault('FLASK_ENV', 'production')
 
-# Add the current directory to the Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mempaper_app import create_app, get_socketio
 
-# Create the Flask application instance
 application = create_app()
 
 # Export the SocketIO instance for Gunicorn gevent worker

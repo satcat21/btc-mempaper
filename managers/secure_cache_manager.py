@@ -32,7 +32,6 @@ class SecureCacheManager:
         self.encrypted_cache_file = cache_file.replace('.json', '.sensitive.json')
         self.cache_lock = threading.RLock()
         
-        # Ensure cache directory exists
         cache_dir = os.path.dirname(cache_file)
         if cache_dir and not os.path.exists(cache_dir):
             os.makedirs(cache_dir, exist_ok=True)
@@ -81,7 +80,6 @@ class SecureCacheManager:
                 except Exception as e:
                     print(f"⚠️ Error loading encrypted cache: {e}")
             
-            # Return empty cache if encrypted cache not found
             return {}
     
     def save_cache(self, cache_data: Dict[str, Any]) -> bool:
@@ -96,11 +94,10 @@ class SecureCacheManager:
         """
         with self.cache_lock:
             try:
-                # Only save encrypted cache
                 if self.encryption_available and self.secure_manager:
-                    # Plain, like the other sensitive files. The device key it
-                    # used to be wrapped in was recomputable by anyone holding
-                    # the Pi; Tang seals this file when it is switched on.
+                    # Plain, like the other sensitive files: a device key could
+                    # be recomputed by anyone holding the Pi. Tang seals this
+                    # file when it is switched on.
                     encrypted_cache = {
                         '_encrypted_cache': False,
                         '_version': '2.0',

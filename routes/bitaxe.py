@@ -18,9 +18,8 @@ def get_bitaxe_best_diff(self, ip):
         if not ip:
             return jsonify({'success': False, 'message': 'No IP provided'}), 400
 
-        # Reject before any request is made: this value comes straight
-        # from the request path and used to be interpolated into the
-        # miner URL unvalidated (SSRF).
+        # Reject before any request is made: this value comes straight from the
+        # request path and becomes part of the miner URL (SSRF).
         from lib.bitaxe_api import parse_miner_address
         if parse_miner_address(ip) is None:
             return jsonify({'success': False,

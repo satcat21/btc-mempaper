@@ -23,23 +23,17 @@ Cache Structure:
 
 import json
 import os
-from utils.http_session import http_session
 import time
 import threading
-from utils.technical_config import build_mempool_proxies, mempool_request_timeout
+from lib.mempool_api import MempoolAPI
 from typing import Dict, List, Optional
-import urllib3
 
-# Import unified secure cache
 try:
     from managers.unified_secure_cache import get_unified_cache
     UNIFIED_CACHE_AVAILABLE = True
 except ImportError:
     UNIFIED_CACHE_AVAILABLE = False
     print("⚠️ Unified secure cache not available, using local cache")
-
-# Disable SSL warnings for self-signed certificates
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 class BlockRewardCache:
@@ -63,7 +57,6 @@ class BlockRewardCache:
             "last_full_scan": 0
         }
         
-        # Try to use unified secure cache, fallback to individual file
         self.use_secure_cache = UNIFIED_CACHE_AVAILABLE
         if self.use_secure_cache:
             try:
@@ -72,7 +65,6 @@ class BlockRewardCache:
                 print(f"⚠️ Failed to initialize secure cache: {e}")
                 self.use_secure_cache = False
         
-        # Load existing cache
         self._load_cache()
         
         # Only log initialization if there are addresses to monitor
@@ -81,44 +73,11 @@ class BlockRewardCache:
             if self.cache_data['global_sync_height'] > 0:
                 print(f"💾 Global sync height: {self.cache_data['global_sync_height']}")
     
-    def _get_mempool_base_url(self) -> str:
-        """Get mempool API base URL with unified host field and HTTPS support."""
-        if self.config_manager:
-            config = self.config_manager.get_current_config()
-            mempool_host = config.get("mempool_host", "127.0.0.1")
-            mempool_rest_port = config.get("mempool_rest_port", 4081)
-            mempool_use_https = config.get("mempool_use_https", False)
-            
-            # Build URL with proper protocol
-            protocol = "https" if mempool_use_https else "http"
-            
-            # Don't include port in URL if using standard ports with domain/hostname
-            if (mempool_use_https and str(mempool_rest_port) in ["443", "80"]) or \
-               (not mempool_use_https and str(mempool_rest_port) in ["80", "443"]):
-                return f"{protocol}://{mempool_host}/api"
-            else:
-                return f"{protocol}://{mempool_host}:{mempool_rest_port}/api"
-        
-        # Fallback
-        return "http://127.0.0.1:4081/api"
-    
-    def _get_mempool_proxies(self):
-        """Proxy dict for mempool calls, or None when Tor routing is off."""
-        if not self.config_manager:
-            return None
-        return build_mempool_proxies(self.config_manager.get_current_config())
+    def _mempool(self) -> MempoolAPI:
+        """A client for the configured instance, which a save may have changed."""
+        config = self.config_manager.get_current_config() if self.config_manager else {}
+        return MempoolAPI.from_config(config)
 
-    def _mempool_timeout(self, base):
-        """Timeout for one REST call, widened when it routes over Tor."""
-        return mempool_request_timeout(base, self._get_mempool_proxies())
-
-    def _get_mempool_verify_ssl(self) -> bool:
-        """Get SSL verification setting from configuration."""
-        if self.config_manager:
-            config = self.config_manager.get_current_config()
-            return config.get("mempool_verify_ssl", True)
-        return True
-    
     def _crop_address_for_log(self, address: str) -> str:
         """
         Crop Bitcoin address for privacy in logs.
@@ -137,40 +96,24 @@ class BlockRewardCache:
     def _load_cache(self):
         """Load cache from secure storage or file."""
         try:
-            if self.use_secure_cache:
-                # Load from unified secure cache
-                cache_data = self.unified_cache.get_cache("block_reward_cache")
-                if cache_data and self._validate_cache_structure(cache_data):
-                    self.cache_data = cache_data
-                else:
-                    print("📁 No secure cache data, initializing new cache")
-                    self._save_cache()
-            else:
-                # Fallback to individual file
-                # Ensure cache directory exists
-                cache_dir = os.path.dirname(self.cache_file)
-                if cache_dir and not os.path.exists(cache_dir):
-                    os.makedirs(cache_dir, exist_ok=True)
-                    print(f"📁 Created cache directory: {cache_dir}")
-                
-                if os.path.exists(self.cache_file):
-                    with open(self.cache_file, 'r') as f:
-                        loaded_data = json.load(f)
-                        
-                    # Validate cache structure
-                    if self._validate_cache_structure(loaded_data):
-                        self.cache_data = loaded_data
-                    else:
-                        print("⚠️ Invalid cache structure, initializing new cache")
-                        self._save_cache()
-                else:
-                    print("📁 No existing cache file, creating new one")
-                    self._save_cache()
-                
+            stored = self._read_stored()
         except Exception as e:
             print(f"❌ Error loading cache: {e}")
-            # Initialize with default structure on error
+            stored = None
+        if stored and self._validate_cache_structure(stored):
+            self.cache_data = stored
+        else:
+            print("📁 No usable block reward cache, starting a new one")
             self._save_cache()
+
+    def _read_stored(self) -> Optional[Dict]:
+        if self.use_secure_cache:
+            return self.unified_cache.get_cache("block_reward_cache")
+        os.makedirs(os.path.dirname(self.cache_file) or '.', exist_ok=True)
+        if not os.path.exists(self.cache_file):
+            return None
+        with open(self.cache_file, 'r') as f:
+            return json.load(f)
     
     def _validate_cache_structure(self, data: Dict) -> bool:
         """Validate cache data structure."""
@@ -181,11 +124,9 @@ class BlockRewardCache:
         """Save cache to secure storage or file."""
         try:
             with self.cache_lock:
-                # Add metadata
                 self.cache_data["last_updated"] = time.time()
                 
                 if self.use_secure_cache:
-                    # Save to unified secure cache
                     self.unified_cache.set_cache("block_reward_cache", self.cache_data)
                 else:
                     # Fallback to individual file
@@ -195,13 +136,11 @@ class BlockRewardCache:
                         import shutil
                         shutil.copy2(self.cache_file, backup_file)
                     
-                    # Save cache
                     with open(self.cache_file, 'w') as f:
                         json.dump(self.cache_data, f, indent=2)
                     
         except Exception as e:
             print(f"❌ Error saving cache: {e}")
-            # If secure cache fails, try fallback to file
             if self.use_secure_cache:
                 print("⚙️ Falling back to individual cache file")
                 self.use_secure_cache = False
@@ -209,16 +148,7 @@ class BlockRewardCache:
     
     def get_current_block_height(self) -> Optional[int]:
         """Get current blockchain height from mempool API."""
-        try:
-            base_url = self._get_mempool_base_url()
-            verify_ssl = self._get_mempool_verify_ssl()
-            response = http_session().get(f"{base_url}/blocks/tip/height", timeout=self._mempool_timeout(10), verify=verify_ssl,
-                                    proxies=self._get_mempool_proxies())
-            response.raise_for_status()
-            return int(response.text.strip())
-        except Exception as e:
-            print(f"⚠️ Error getting current block height: {e}")
-            return None
+        return self._mempool().get_tip_height() or None
     
     def get_coinbase_count(self, address: str) -> int:
         """
@@ -253,7 +183,6 @@ class BlockRewardCache:
                 print(f"📍 Address {self._crop_address_for_log(address)} already in cache")
                 return True
             
-            # Initialize address entry
             current_height = self.get_current_block_height()
             if current_height is None:
                 print("❌ Cannot get current block height, cannot add address")
@@ -264,13 +193,11 @@ class BlockRewardCache:
             
             print(f"⏳ Performing transaction history scan for {self._crop_address_for_log(address)} (filtering blocks >= {min_height})")
             
-            # Perform historical scan using transaction history API
             heights = self._scan_address_history(address, min_height, current_height)
             if heights is None:
                 return False
             coinbase_count = len(heights)
             
-            # Add to cache
             self.cache_data["addresses"][address] = {
                 "total_coinbase_count": coinbase_count,
                 "synced_height": current_height,
@@ -280,7 +207,6 @@ class BlockRewardCache:
                 "scan_method": "transaction_history"  # Track which method was used
             }
             
-            # Update global sync height
             self.cache_data["global_sync_height"] = max(
                 self.cache_data["global_sync_height"], 
                 current_height
@@ -291,14 +217,6 @@ class BlockRewardCache:
             print(f"✅ Address {self._crop_address_for_log(address)} added with {coinbase_count} coinbase transactions found")
             return True
     
-    def _get_json(self, url: str):
-        """GET from the configured instance. Raises on an HTTP error."""
-        response = http_session().get(url, timeout=self._mempool_timeout(30),
-                                      verify=self._get_mempool_verify_ssl(),
-                                      proxies=self._get_mempool_proxies())
-        response.raise_for_status()
-        return response.json()
-
     def _iter_confirmed_transactions(self, address: str):
         """
         Yield an address's confirmed transactions, newest first.
@@ -309,17 +227,18 @@ class BlockRewardCache:
         electrum one. A server that understands neither repeats the first page,
         so a page without a new transaction ends the history as well.
         """
-        base = f"{self._get_mempool_base_url()}/address/{address}/txs"
+        mempool = self._mempool()
+        base = f"/address/{address}/txs"
         seen = set()
         url = base
         last_txid = None
         for _ in range(self._MAX_HISTORY_PAGES):
             try:
-                transactions = self._get_json(url)
+                transactions = mempool.get_json(url, 30)
             except Exception:
                 if last_txid is None:
                     raise
-                transactions = self._get_json(f"{base}?after_txid={last_txid}")
+                transactions = mempool.get_json(f"{base}?after_txid={last_txid}", 30)
             confirmed = [tx for tx in transactions
                          if tx.get('status', {}).get('block_height') and tx['txid'] not in seen]
             yield from confirmed
@@ -371,90 +290,40 @@ class BlockRewardCache:
         print(f"✅ Scan complete: {len(heights)} coinbase transactions found for {name}")
         return heights
 
-    def update_for_new_block(self, block_hash: str, block_height: int) -> bool:
+    def record_block(self, block_height: int, rewards: Dict[str, int]):
         """
-        Update cache when a new block is found.
-        
+        Count the rewards of a new block.
+
+        An address whose last checked block is not the one before this was not
+        watched in between, so its history is read instead.
+
         Args:
-            block_hash: Hash of the new block
             block_height: Height of the new block
-            
-        Returns:
-            True if cache was updated
+            rewards: How many coinbase outputs of the block paid each address
         """
-        try:
-            base_url = self._get_mempool_base_url()
-            verify_ssl = self._get_mempool_verify_ssl()
-            
-            # Get block transactions
-            txids_response = http_session().get(f"{base_url}/block/{block_hash}/txids", timeout=self._mempool_timeout(10), verify=verify_ssl,
-                                          proxies=self._get_mempool_proxies())
-            if not txids_response.ok:
-                return False
-            
-            txids = txids_response.json()
-            if not txids:
-                return False
-            
-            # Get coinbase transaction (first in list)
-            coinbase_txid = txids[0]
-            
-            # Get coinbase transaction details
-            tx_response = http_session().get(f"{base_url}/tx/{coinbase_txid}", timeout=self._mempool_timeout(10), verify=verify_ssl,
-                                       proxies=self._get_mempool_proxies())
-            if not tx_response.ok:
-                return False
-            
-            tx_data = tx_response.json()
-            
-            # Check if coinbase pays to any of our monitored addresses
-            updated = False
-            
-            with self.cache_lock:
-                monitored_addresses = set(self.cache_data["addresses"].keys())
-                
-                for vout in tx_data.get('vout', []):
-                    address = vout.get('scriptpubkey_address')
-                    if address in monitored_addresses:
-                        # Update cache for this address
-                        addr_data = self.cache_data["addresses"][address]
-                        addr_data["total_coinbase_count"] += 1
-                        addr_data["synced_height"] = block_height
-                        addr_data["last_updated"] = time.time()
-                        addr_data["latest_block_found"] = block_height
-                        
-                        if addr_data.get("first_block_found") is None:
-                            addr_data["first_block_found"] = block_height
-                        
-                        updated = True
-                        
-                        value_btc = vout.get('value', 0) / 1e8
-                        print(f"🎯 Block reward found! {address}: {value_btc:.8f} BTC at height {block_height}")
-                
-                # Update synced_height for ALL monitored addresses (even those without rewards in this block)
-                # This prevents rescanning blocks that didn't contain rewards on restart
-                for address in monitored_addresses:
-                    addr_data = self.cache_data["addresses"][address]
-                    # Only update if this block is newer than current synced height
-                    if block_height > addr_data.get("synced_height", 0):
-                        addr_data["synced_height"] = block_height
-                        addr_data["last_updated"] = time.time()
-                
-                # Update global sync height
-                self.cache_data["global_sync_height"] = max(
-                    self.cache_data["global_sync_height"], 
-                    block_height
-                )
-            
-            # Always save cache after updating global sync height
-            # This ensures we don't rescan blocks on restart, even if no rewards were found
+        with self.cache_lock:
+            behind = []
+            for address, entry in self.cache_data["addresses"].items():
+                synced_height = entry.get("synced_height", 0)
+                if synced_height < block_height - 1:
+                    behind.append(address)
+                elif synced_height < block_height:
+                    self._count_block(entry, block_height, rewards.get(address, 0))
+            self.cache_data["global_sync_height"] = max(
+                self.cache_data["global_sync_height"], block_height)
             self._save_cache()
-            
-            return updated
-            
-        except Exception as e:
-            print(f"❌ Error updating cache for new block {block_hash}: {e}")
-            return False
+        for address in behind:
+            self.sync_address_to_current(address)
+
+    @staticmethod
+    def _count_block(entry: Dict, block_height: int, rewards: int):
+        entry["synced_height"] = block_height
+        entry["last_updated"] = time.time()
+        if rewards:
+            entry["total_coinbase_count"] += rewards
+            entry["latest_block_found"] = block_height
+            if entry.get("first_block_found") is None:
+                entry["first_block_found"] = block_height
     
     def sync_address_to_current(self, address: str) -> bool:
         """
@@ -490,7 +359,6 @@ class BlockRewardCache:
             if heights is None:
                 return False
 
-            # Update cache
             new_coinbase_count = len(heights)
             addr_data["total_coinbase_count"] += new_coinbase_count
             if heights:
@@ -570,12 +438,10 @@ class BlockRewardCache:
             current_addresses = set(self.cache_data["addresses"].keys())
             new_addresses = set(addresses)
             
-            # Remove addresses no longer in config
             to_remove = current_addresses - new_addresses
             for address in to_remove:
                 self.remove_address(address)
             
-            # Add new addresses
             to_add = new_addresses - current_addresses
             for address in to_add:
                 self.add_new_address(address)

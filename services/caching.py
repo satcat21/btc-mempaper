@@ -83,14 +83,7 @@ class CachingMixin:
         return set(selected) | set(self._prerendered.get('displayed_blocks') or ())
 
     def _precache_fresh(self, name, max_age, now=None):
-        """True when <name>_data is cached and <name>_last_update is younger than max_age.
-
-        Both the background updater and the render path ask this question, and
-        they used to answer it inline with different hardcoded numbers - the
-        updater at the update interval, the render path at 120 s or 90 s - so a
-        render landing between the two thresholds refetched data the updater
-        still considered fresh.
-        """
+        """True when <name>_data is cached and <name>_last_update is younger than max_age."""
         if not self._precache.get(f'{name}_data'):
             return False
         age = (now or time.time()) - self._precache.get(f'{name}_last_update', 0)
@@ -108,50 +101,35 @@ class CachingMixin:
         return True
     
     def _load_cache_metadata(self):
-        """Load persistent cache metadata from file to survive app restarts."""
+        """Restore what the cached images show, so that a restart can go on with them.
+
+        The image does not count as current yet: the chain tip decides that.
+        """
+        self.image_is_current = False
+        if not os.path.exists(self.cache_metadata_path):
+            print("📁 No cache metadata found (first run)")
+            return
+        if not (os.path.exists(self.current_image_path)
+                and os.path.exists(self.current_eink_image_path)):
+            print("📁 Cache metadata exists but image files missing")
+            return
         try:
-            if os.path.exists(self.cache_metadata_path):
-                with open(self.cache_metadata_path, 'r') as f:
-                    metadata = json.load(f)
-                    
-                # Validate that cached images still exist
-                if (os.path.exists(self.current_image_path) and 
-                    os.path.exists(self.current_eink_image_path)):
-                    
-                    self.current_block_height = metadata.get('block_height')
-                    self.current_block_hash = metadata.get('block_hash')
-                    self.current_meme_path = metadata.get('current_meme_path')  # Restore meme cache
-                    self.last_eink_block_height = metadata.get('last_eink_block_height')  # Restore e-ink display state
-                    self.last_eink_block_hash = metadata.get('last_eink_block_hash')  # Restore e-ink display hash
-                    
-                    # For smooth transition, if e-ink tracking fields are missing, initialize them from cache
-                    if self.last_eink_block_height is None and self.current_block_height:
-                        self.last_eink_block_height = self.current_block_height
-                        self.last_eink_block_hash = self.current_block_hash
-                        print(f"📋 Initialized e-ink tracking from cache: Block {self.last_eink_block_height}")
-                    
-                    # Check if cached images are recent (within 2 hours)
-                    cache_time = metadata.get('timestamp', 0)
-                    age_hours = (time.time() - cache_time) / 3600
-                    
-                    # Only mark as current if age is reasonable - we'll validate block height later
-                    if age_hours < 2 and self.current_block_height:
-                        # Don't mark as current yet - it is validated against the chain tip first
-                        self.image_is_current = False  # Will be validated against current block
-                        print(f"💾 Cache metadata loaded: Block {self.current_block_height} (age: {age_hours:.1f}h) - will validate")
-                    else:
-                        print(f"⏰ Cache metadata too old ({age_hours:.1f}h), will refresh")
-                        self.image_is_current = False
-                else:
-                    print("📁 Cache metadata exists but image files missing")
-            else:
-                print("📁 No cache metadata found (first run)")
+            with open(self.cache_metadata_path, 'r') as f:
+                metadata = json.load(f)
+            self.current_block_height = metadata.get('block_height')
+            self.current_block_hash = metadata.get('block_hash')
+            self.current_meme_path = metadata.get('current_meme_path')
+            self.last_eink_block_height = metadata.get('last_eink_block_height')
+            self.last_eink_block_hash = metadata.get('last_eink_block_hash')
+            if self.last_eink_block_height is None and self.current_block_height:
+                self.last_eink_block_height = self.current_block_height
+                self.last_eink_block_hash = self.current_block_hash
+            age_hours = (time.time() - metadata.get('timestamp', 0)) / 3600
+            print(f"💾 Cache metadata loaded: Block {self.current_block_height} (age: {age_hours:.1f}h)")
         except Exception as e:
             print(f"⚠️ Error loading cache metadata: {e}")
-            # Safe fallback
             self.current_block_height = None
             self.current_block_hash = None
-            self.image_is_current = False
     
     def _deferred_save_cache_metadata(self):
         """Deferred disk save — writes at most once per 5 minutes to reduce SD card wear."""
@@ -203,7 +181,6 @@ class CachingMixin:
             try:
                 time.sleep(_seconds_to_next_update(update_interval))
                 self._update_precache_data()
-                # Flush any pending cache metadata to disk
                 if self._disk_save_pending:
                     self._write_cache_metadata_to_disk()
 
@@ -215,7 +192,6 @@ class CachingMixin:
 
                 self._check_tang_reachable()
 
-                # Refresh pre-rendered next-block image with latest data
                 self._prerender_next_block()
             except Exception as e:
                 print(f"⚠️ Pre-cache update error: {e}")
@@ -635,80 +611,46 @@ class CachingMixin:
         """
         with self._precache['lock']:
             now = time.time()
-            _render_age = self._interval('precache_render_max_age_seconds')
-            _fee_age = self._interval('precache_fee_max_age_seconds')
+            max_age = self._interval('precache_render_max_age_seconds')
+            refreshed = []
 
-            # One summary line at the end rather than four scattered prints;
-            # this runs every five minutes and usually refreshes all of them.
-            _refreshed = []
+            def reading(name, label, fetch, max_age=max_age):
+                if not self._precache_fresh(name, max_age, now):
+                    refreshed.append(label)
+                    return fetch(now)
+                return self._precache[f'{name}_data']
 
-            # Price — needed by price block and wallet fiat conversion
-            if self._need_block_type('price', 'wallet'):
-                if self._precache_fresh('price', _render_age, now):
-                    price_data = self._precache['price_data']
-                else:
-                    _refreshed.append("price")
-                    fresh_price_data = self.image_renderer.fetch_btc_price()
-                    self._store_fresh_price_data(fresh_price_data, now)
-                    # Fall back to the last known-good cached price on error rather
-                    # than clobbering it with the error dict.
-                    price_data = self._precache['price_data'] or fresh_price_data
-            else:
-                price_data = None
-
-            # Bitaxe — skip when block is disabled or not in pre-selected types
+            price = bitaxe = network = None
+            if self._need_block_type('price', 'wallet'):  # wallet: for the fiat value
+                price = reading('price', 'price', self._fetch_price_reading)
             if self._need_block_type('bitaxe') and self._bitaxe_wanted():
-                if self._precache_fresh('bitaxe', _render_age, now):
-                    bitaxe_data = self._precache['bitaxe_data']
-                else:
-                    _refreshed.append("Bitaxe")
-                    bitaxe_data = self.image_renderer.bitaxe_api.fetch_bitaxe_stats()
-                    self._precache['bitaxe_data'] = bitaxe_data
-                    self._precache['bitaxe_last_update'] = now
-            else:
-                bitaxe_data = None
+                bitaxe = reading('bitaxe', 'Bitaxe', self._fetch_bitaxe_reading)
+            # The fee label under the block height is on every image.
+            fees = reading('fee', 'fees', lambda now: self._precache_fees(now)[0],
+                           self._interval('precache_fee_max_age_seconds'))
+            if needs_network_stats(self.config, self._drawn_block_types()):
+                network = reading('network', 'network', self._fetch_network_reading)
 
-            # Fees — always needed (hash frame at bottom uses current fee rate)
-            if self._precache_fresh('fee', _fee_age, now):
-                fee_data = self._precache['fee_data']
-            else:
-                _refreshed.append("fees")
-                try:
-                    fee_data = self.mempool_api.get_fee_recommendations()
-                    block_height = self.mempool_api.get_tip_height()
-                    self._precache['fee_data'] = fee_data
-                    self._precache['block_height'] = block_height
-                    self._precache['fee_last_update'] = now
-                except Exception as e:
-                    print(f"⚠️ Failed to fetch fresh fees: {e}")
-                    fee_data = None
-
-            # Network stats — only when at least one network-dependent block is selected
-            _need_network = needs_network_stats(self.config, self._drawn_block_types())
-            if _need_network:
-                if self._precache_fresh('network', _render_age, now):
-                    network_data = self._precache['network_data']
-                else:
-                    _refreshed.append("network")
-                    try:
-                        network_data = self.mempool_api.get_network_stats()
-                        if network_data:
-                            self._precache['network_data'] = network_data
-                            self._precache['network_last_update'] = now
-                        else:
-                            network_data = self._precache.get('network_data')
-                    except Exception as e:
-                        print(f"⚠️ Failed to fetch fresh network stats: {e}")
-                        network_data = self._precache.get('network_data')
-            else:
-                network_data = None
-
-            if _refreshed:
-                print("🔄 Pre-cache refreshed: " + ", ".join(_refreshed))
-
+            if refreshed:
+                print("🔄 Pre-cache refreshed: " + ", ".join(refreshed))
             return {
-                'precached_price': price_data,
-                'precached_bitaxe': bitaxe_data,
-                'precached_fee': fee_data,
-                'precached_network': network_data,
+                'precached_price': price,
+                'precached_bitaxe': bitaxe,
+                'precached_fee': fees,
+                'precached_network': network,
             }
+
+    def _fetch_price_reading(self, now):
+        fresh = self.image_renderer.fetch_btc_price()
+        self._store_fresh_price_data(fresh, now)
+        # After an error the last known price, if there is one.
+        return self._precache['price_data'] or fresh
+
+    def _fetch_bitaxe_reading(self, now):
+        self._precache['bitaxe_data'] = self.image_renderer.bitaxe_api.fetch_bitaxe_stats()
+        self._precache['bitaxe_last_update'] = now
+        return self._precache['bitaxe_data']
+
+    def _fetch_network_reading(self, now):
+        self._precache_network(now)
+        return self._precache['network_data']

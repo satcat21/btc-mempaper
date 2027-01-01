@@ -209,7 +209,6 @@ def _mul_g(k: int):
 class AddressDerivation:
     """Bitcoin address derivation from extended public keys."""
 
-    # Base58 alphabet
     BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
     # Derived addresses never change for a given key and index, and callers
@@ -243,7 +242,6 @@ class AddressDerivation:
             h = '0' + h
         res = bytes.fromhex(h)
         
-        # Add leading zeros
         pad = 0
         for c in s[::-1]:
             if c == '1':
@@ -255,16 +253,13 @@ class AddressDerivation:
     
     def _base58_encode(self, b: bytes) -> str:
         """Encode bytes to base58 string."""
-        # Convert bytes to integer
         decoded = int.from_bytes(b, 'big')
         
-        # Convert to base58
         encoded = ''
         while decoded > 0:
             decoded, remainder = divmod(decoded, 58)
             encoded = self.BASE58_ALPHABET[remainder] + encoded
         
-        # Add leading '1's for leading zeros
         for byte in b:
             if byte == 0:
                 encoded = '1' + encoded
@@ -371,10 +366,8 @@ class AddressDerivation:
         # Create data for HMAC
         data = parent_key + struct.pack('>I', index)
         
-        # Calculate HMAC-SHA512
         hmac_result = hmac.new(parent_chain_code, data, hashlib.sha512).digest()
         
-        # Split result
         child_key_int = int.from_bytes(hmac_result[:32], 'big')
         child_chain_code = hmac_result[32:]
         if child_key_int >= _N:
@@ -423,21 +416,17 @@ class AddressDerivation:
             format is 'p2pkh' for xpub, 'p2sh_p2wpkh' for ypub, 'p2wpkh' for zpub
         """
         try:
-            # Decode base58check
             decoded = self._base58_decode(extended_key)
             
-            # Verify checksum
             payload = decoded[:-4]
             checksum = decoded[-4:]
             if self._checksum(payload) != checksum:
                 raise ValueError("Invalid checksum")
             
-            # Parse components
             version = struct.unpack('>I', payload[:4])[0]
             chain_code = payload[13:45]
             public_key = payload[45:78]
             
-            # Determine address format based on version
             if version == 0x0488B21E:  # xpub (mainnet P2PKH)
                 address_format = 'p2pkh'
             elif version == 0x049D7CB2:  # ypub (mainnet P2SH-P2WPKH)
@@ -562,7 +551,6 @@ class AddressDerivation:
         # Check P2WPKH (Bech32)
         if address.startswith('bc1'):
             try:
-                # Find separator '1'
                 pos = address.rfind('1')
                 if pos == -1:
                     return False
@@ -573,7 +561,6 @@ class AddressDerivation:
                 if hrp != 'bc':
                     return False
                 
-                # Decode data part
                 decoded_data = []
                 BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
                 
@@ -590,10 +577,8 @@ class AddressDerivation:
         # Check P2PKH (Base58)
         else:
             try:
-                # Decode base58check
                 decoded = self._base58_decode(address)
                 
-                # Verify checksum
                 payload = decoded[:-4]
                 checksum = decoded[-4:]
                 if self._checksum(payload) != checksum:

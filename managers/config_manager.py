@@ -54,7 +54,6 @@ class ConfigFileHandler(FileSystemEventHandler if WATCHDOG_AVAILABLE else object
         if event.is_directory:
             return
 
-        # Check if it's our config file
         if os.path.abspath(event.src_path) == os.path.abspath(self.config_manager.config_path):
             # Cancel any pending reload and restart the timer — only the last
             # event in a burst triggers a reload (cancel-and-restart debounce).
@@ -97,7 +96,6 @@ class ConfigManager:
             except Exception as e:
                 print(f"⚠️ Legacy filename migration skipped: {e}")
 
-        # Initialize secure config manager if available and enabled
         self.secure_manager = None
         if enable_secure_config and SECURE_CONFIG_AVAILABLE:
             try:
@@ -157,7 +155,6 @@ class ConfigManager:
             self.file_observer = Observer()
             event_handler = ConfigFileHandler(self)
             
-            # Watch the directory containing the config file
             watch_dir = os.path.dirname(os.path.abspath(self.config_path)) or "."
             self.file_observer.schedule(event_handler, watch_dir, recursive=False)
             self.file_observer.start()
@@ -181,12 +178,10 @@ class ConfigManager:
                 old_config = self.config.copy()
                 new_config = self.load_config()
                 
-                # Check if config actually changed
                 if new_config != old_config:
                     self.config = new_config
                     print("⚙️ Configuration reloaded from file")
                     
-                    # Notify all registered callbacks
                     self._notify_change_callbacks(new_config)
                 else:
                     pass  # file touched but content unchanged — no action needed
@@ -205,7 +200,6 @@ class ConfigManager:
     def get_current_config(self) -> Dict[str, Any]:
         """Get current configuration (thread-safe), including secure fields for web interface."""
         with self.config_lock:
-            # Start with a copy of the regular config
             merged_config = self.config.copy()
             
             # Merge secure config if available. The cached accessor skips the
@@ -234,7 +228,6 @@ class ConfigManager:
             Configuration value or default (with fallback to default config)
         """
         with self.config_lock:
-            # First check current config
             if key in self.config:
                 return self.config[key]
             
@@ -289,7 +282,6 @@ class ConfigManager:
         except json.JSONDecodeError as e:
             print(f"❌ Invalid JSON in config file: {e}")
         
-        # Update with plain config values
         if plain_config:
             merged_config.update(plain_config)
         
@@ -590,10 +582,8 @@ class ConfigManager:
             file_watching_was_enabled = self.watching_enabled
             self.watching_enabled = False
             
-            # Validate configuration
             validated_config = self.validate_config(config_to_save)
             
-            # Save using secure config manager if available
             if self.secure_manager:
                 success = self.secure_manager.save_secure_config(validated_config)
                 if success:
@@ -620,11 +610,9 @@ class ConfigManager:
                 with open(backup_path, 'w', encoding='utf-8') as f:
                     f.write(backup_content)
             
-            # Save new configuration
             with self.config_lock:
                 atomic_write_json(self.config_path, validated_config, indent=2, ensure_ascii=False)
 
-                # Update in-memory config with the newly saved config
                 self.config = validated_config
             
             print(f"✅ Configuration saved to {self.config_path}")
@@ -654,7 +642,6 @@ class ConfigManager:
         Returns:
             List of category definitions
         """
-        # Use English as fallback if no translations provided
         t = translations or {}
         return [
             {"id": "general",          "_lk": "general_settings",  "label": t.get("general_settings",  "General Settings"),    "icon": "/static/icons/settings.svg"},
@@ -706,7 +693,6 @@ class ConfigManager:
         ]
         
         try:
-            # Try to use ColorLUT if available
             from utils.color_lut import ColorLUT
             
             options = []
@@ -714,7 +700,6 @@ class ConfigManager:
             
             for category_name, colors in categories.items():
                 for color_value, color_name in colors.items():
-                    # Get web RGB for color preview
                     web_rgb = ColorLUT.get_color(color_value, display_type="web")
                     rgb_hex = "#{:02x}{:02x}{:02x}".format(*web_rgb)
                     
@@ -728,6 +713,5 @@ class ConfigManager:
             return options
             
         except Exception as e:
-            # Use fallback if ColorLUT fails
             print(f"⚠️ Using fallback color options due to error: {e}")
             return fallback_options

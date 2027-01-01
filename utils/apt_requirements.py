@@ -1,12 +1,8 @@
 """What apt-requirements.txt declares, parsed in one place.
 
-The file used to be a bare list of package names, read by five slightly
-different snippets - install.sh, the sudo wrapper, the startup dependency check
-and both update routes - each re-implementing "strip comments and blanks". That
-was survivable while a line was only ever a name. It stops being survivable now
-that a line may also carry a version, because a parser that does not know about
-the '=' hands 'tor=0.4.8.12-1' to dpkg-query as a package name and reports the
-package missing forever.
+Used by the sudo wrapper, the startup dependency check and both update routes.
+A reader that does not know about the '=' would hand 'tor=0.4.8.12-1' to
+dpkg-query as a package name and report the package missing forever.
 
 Grammar, deliberately the same one apt-get install already accepts:
 
@@ -166,8 +162,3 @@ def package_names(entries):
 def pinned_versions(entries):
     """{name: version} for the entries that carry one."""
     return {name: version for name, version in entries if version}
-
-
-def install_specs(entries):
-    """The argument list for apt-get install: 'name' or 'name=version'."""
-    return [f'{name}={version}' if version else name for name, version in entries]

@@ -11,11 +11,8 @@ def _may_view_dashboard(self):
     """Whether this socket may see rendered dashboard content.
 
     Mirrors the rule the HTTP dashboard applies: a login is required
-    unless public_dashboard is on. The socket used to answer differently
-    from the page it belongs to, so anything able to reach /socket.io/
-    could pull the rendered image even with public_dashboard off — and
-    that image carries whatever the panel draws, wallet balances
-    included when that block is enabled.
+    unless public_dashboard is on. The image carries whatever the panel
+    draws, wallet balances included when that block is enabled.
     """
     return (self.config.get('public_dashboard', False)
             or self.auth_manager.is_authenticated())
@@ -34,12 +31,10 @@ def handle_connect(self):
 
 def handle_disconnect(self, *args):
     """Handle client disconnection."""
-    # Remove client from block notification subscribers
     client_id = request.sid
     self.block_notification_subscribers.discard(client_id)
     # Disconnect logged silently - normal client behavior
 
-    # Clean up console log streaming for disconnected client
     try:
         if self.log_stream_manager:
             client_id = request.sid
@@ -102,7 +97,6 @@ def handle_unsubscribe_block_notifications(self):
     """Handle client request to unsubscribe from live block notifications."""
     print("📶 Client requested to unsubscribe from block notifications")
     try:
-        # Remove client from subscribers
         client_id = request.sid
         self.block_notification_subscribers.discard(client_id)
         print(f"✅ Client {client_id} unsubscribed from block notifications")

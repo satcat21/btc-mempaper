@@ -17,7 +17,6 @@ def get_config_schema(self, translations: Dict[str, str] = None) -> Dict[str, An
     Returns:
         Dict containing field definitions and options
     """
-    # Use English as fallback if no translations provided
     t = translations or {}
 
     # Build donation webhook hint HTML.

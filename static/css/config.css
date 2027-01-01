@@ -1380,52 +1380,6 @@ body.dark-mode .table-delete-icon {
     color: var(--danger);
 }
 
-/* ── Save / Cancel Buttons ──────────────────────────────────── */
-.save-button {
-    background: var(--accent);
-    color: #fff;
-    border: none;
-    border-radius: var(--radius-md);
-    padding: 12px 36px;
-    font-size: 0.9rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all var(--transition);
-    box-shadow: 0 2px 8px rgba(247, 147, 26, 0.25);
-    display: block;
-    margin: 32px auto 16px;
-}
-
-.save-button:hover {
-    background: var(--accent-hover);
-    transform: translateY(-1px);
-    box-shadow: 0 4px 16px rgba(247, 147, 26, 0.35);
-}
-
-.save-button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    transform: none;
-}
-
-.cancel-button {
-    background: var(--bg-elevated);
-    color: var(--text-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    padding: 12px 36px;
-    font-size: 0.9rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all var(--transition);
-    margin-left: 8px;
-}
-
-.cancel-button:hover {
-    background: var(--bg-card-hover);
-    color: var(--text-primary);
-}
-
 /* ── Notification ───────────────────────────────────────────── */
 .notification {
     position: fixed;
@@ -2355,7 +2309,6 @@ body.dark-mode .meme-lazy:not(.loaded) {
 
     .config-section { padding: 14px; }
 
-    .cancel-button { margin-left: 0; }
 
     .wallet-table-container { padding: 8px; }
     .wallet-table { font-size: 0.8em; }

@@ -173,7 +173,7 @@ MEMPOOL_ONION_PRESETS = [
 
 MEMPOOL_DEFAULT_ONION = MEMPOOL_ONION_PRESETS[0]["host"]
 
-# Onion addresses that used to be listed above and have since been replaced.
+# Retired onion addresses of the presets above.
 #
 # The preset list ships in code, so a software update always carries the current
 # address — but a user who already picked the old one has it saved in

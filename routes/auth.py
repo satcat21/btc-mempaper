@@ -109,7 +109,6 @@ def auth_check(self):
     return jsonify({'authenticated': self.auth_manager.is_authenticated()})
 
 
-# User management endpoints
 @routes.route('/api/users', methods=['GET'])
 @signed_in
 def list_users(self):
@@ -205,7 +204,6 @@ def delete_user(self, username):
         return jsonify({'success': False, 'message': safe_error(e)}), 400
 
 
-# Lightning Donation Webhook
 @routes.route('/api/donation-webhook/<webhook_token>', methods=['POST'])
 def donation_webhook(self, webhook_token):
     """Receive LNbits payment webhook and broadcast donation to connected clients.

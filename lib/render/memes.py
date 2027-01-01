@@ -53,6 +53,18 @@ _HOLIDAY_SHOWS_PER_MEME = 24
 # from inside another one.
 _KEYWORD_SUBSTRING_MIN = 6
 
+_HOLIDAY_STOPWORDS = {
+    # English
+    'bitcoin', 'btc', 'day', 'the', 'of', 'a', 'an', 'is', 'this', 'in', 'on',
+    'not', 'for', 'its', 'was', 'has', 'are', 'but', 'all', 'can',
+    'first', 'good',
+    # German
+    'tag', 'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'und',
+    'von', 'auf', 'aus', 'mit', 'zum', 'zur', 'als', 'bei', 'vor', 'nach',
+    'erster', 'erste', 'ersten', 'erstes', 'guten', 'gute', 'guter',
+    'nicht', 'oder', 'auch', 'noch', 'nur', 'wie',
+}
+
 _MEME_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
 # One JSON record per line; the first one of a meme counts.
@@ -209,24 +221,9 @@ class MemeMixin:
         Strips common stopwords, 'bitcoin'/'btc'/'day', '#N' tokens,
         and words shorter than 3 characters.
         """
-        import re
-        STOPWORDS = {
-            # English
-            'bitcoin', 'btc', 'day', 'the', 'of', 'a', 'an', 'is', 'this', 'in', 'on',
-            'not', 'for', 'its', 'was', 'has', 'are', 'but', 'all', 'can',
-            'first', 'good',
-            # German
-            'tag', 'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'und',
-            'von', 'auf', 'aus', 'mit', 'zum', 'zur', 'als', 'bei', 'vor', 'nach',
-            'erster', 'erste', 'ersten', 'erstes', 'guten', 'gute', 'guter',
-            'nicht', 'oder', 'auch', 'noch', 'nur', 'wie',
-        }
-        # Fold the umlauts before the a-z filter below reaches them. That
-        # filter turns anything outside a-z into a space, which would split a
-        # German word at its own letters and leave fragments as keywords -
-        # "Parität" as "parit", "Händen" as "nden". The ASCII digraphs keep the
-        # word in one piece and match how these are typically typed into a
-        # filename or a tag.
+        # The a-z filter below would split a German word at its umlauts. The
+        # ASCII digraphs keep it in one piece, and are how such words are
+        # typically typed into a filename or a tag.
         folded = title.lower()
         for _src, _dst in (('ä', 'ae'), ('ö', 'oe'), ('ü', 'ue'), ('ß', 'ss')):
             folded = folded.replace(_src, _dst)
@@ -234,42 +231,29 @@ class MemeMixin:
         # Also filter out pure-numeric tokens (e.g. "000" from "$1,000")
         cleaned = re.sub(r"[^a-z0-9 ]", " ", folded)
         words = [w for w in cleaned.split()
-                 if w not in STOPWORDS and not w.startswith('#') and len(w) >= 3
+                 if w not in _HOLIDAY_STOPWORDS and not w.startswith('#') and len(w) >= 3
                  and not w.isdigit()]
 
-        # Emit the compound's stem alongside the compound itself: matching is
-        # substring, so "registrierungstag" alone would never find a meme tagged
-        # "registrierung", while both together cost nothing.
-        # Then the same again for ordinary inflection, because a title reading
-        # "Tag des ersten Wechselkurses" carries the genitive and nobody tags a
-        # meme that way. Matching is substring and directional - the keyword has
-        # to appear inside the meme's text - so an inflected keyword is strictly
-        # narrower than its stem, and emitting both can only widen the net. The
-        # -en rule is kept to that ending so English words ending in -on or -an
-        # ("transaction", "hellman") are left alone.
-        def _stem(w):
-            if len(w) <= 6:
-                return None
-            if w.endswith('es'):
-                s = w[:-2]
-            elif w.endswith('s'):
-                s = w[:-1]
-            elif w.endswith('en'):
-                s = w[:-1]
-            else:
-                return None
-            return s if len(s) >= 4 and s not in STOPWORDS else None
-
+        # Matching looks for the keyword inside the meme's text, so a compound or
+        # an inflected word ("registrierungstag", "wechselkurses") finds less than
+        # its stem does. Emitting both only widens the net.
         out = []
         for w in words:
-            for form in (w, MemeMixin._tag_stem(w, STOPWORDS)):
-                if not form:
-                    continue
-                out.append(form)
-                s = _stem(form)
-                if s:
-                    out.append(s)
-        return list(dict.fromkeys(out))
+            for form in (w, MemeMixin._tag_stem(w, _HOLIDAY_STOPWORDS)):
+                if form:
+                    out += [form, MemeMixin._inflection_stem(form)]
+        return [word for word in dict.fromkeys(out) if word]
+
+    @staticmethod
+    def _inflection_stem(word):
+        """The word without a German genitive or plural ending, None if it has none.
+
+        Endings in -on or -an stay, which English words share ("transaction").
+        """
+        if len(word) <= 6 or not word.endswith(('s', 'en')):
+            return None
+        stem = word[:-2] if word.endswith('es') else word[:-1]
+        return stem if len(stem) >= 4 and stem not in _HOLIDAY_STOPWORDS else None
 
     # ------------------------------------------------------------------
     # Meme cache helpers
@@ -486,7 +470,6 @@ class MemeMixin:
                 cycle_seen.clear()
                 unused = matches
 
-            # Prefer memes not recently shown
             recent_set = set(self._recent_memes)
             s2f = self._meme_cache_stem_to_file
             unseen = [m for m in unused
@@ -608,7 +591,7 @@ class MemeMixin:
                 opsec_img = self._cover_crop(opsec_img, self.width, self.height)
                 print(f"🔒 OPSec: rendering {os.path.basename(opsec_path)} "
                       f"({opsec_img.width}×{opsec_img.height}) on e-ink display")
-                return self.convert_to_7color(opsec_img, use_meme_optimization=True)
+                return self.convert_to_7color(opsec_img)
             except Exception as e:
                 print(f"⚠️ OPSec: failed to load image {opsec_path}: {e}")
 

@@ -15,6 +15,7 @@ from PIL import Image
 from PIL import ImageOps
 from concurrent.futures import ThreadPoolExecutor
 from utils.atomic_io import atomic_write_json
+import contextlib
 import hashlib
 import io
 import ipaddress
@@ -688,6 +689,15 @@ def _write_relays(event):
     return out[:5]
 
 
+def _profile_content(event):
+    """The profile in a kind-0 event, or None if it is not readable."""
+    try:
+        meta = json.loads(event.get('content') or '{}')
+    except ValueError:
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
 def _name_of(meta):
     """Display name from a kind-0 profile. Clients disagree on the field."""
     for key in ('display_name', 'displayName', 'name', 'username'):
@@ -708,42 +718,45 @@ def query_relays(relays, filters, config, extra=None):
     Returns (events, errors). Relays are asked in parallel; a slow one costs
     its own deadline, not everyone's.
     """
-    tor = config.get('nostr_use_tor', True)
-    deadline = 90 if tor else 30
-
-    def ask(task):
-        relay, relay_filters = task
-        events, err, exit_matters = _query_relay(relay, relay_filters, config, deadline)
-        # Again on circuits of their own, up to _EXIT_RETRIES times: a relay
-        # that refuses or drops one exit usually accepts another.
-        for _ in range(_EXIT_RETRIES):
-            if not (err and tor and exit_matters and not events):
-                break
-            print(f'🧅 Nostr relay: {relay}: {err["text"]} - retrying through another Tor exit')
-            events, err, exit_matters = _query_relay(relay, relay_filters, config, deadline,
-                                                     circuit=f'nostr-{uuid.uuid4().hex[:8]}')
-        return events, err
-
     tasks = [(r, filters) for r in relays]
     tasks += [(r, f) for r, f in (extra or {}).items() if r not in relays and f]
     by_id = {}
     errors = []
     with ThreadPoolExecutor(max_workers=max(1, min(len(tasks), 8))) as pool:
-        for i, (events, err) in enumerate(pool.map(ask, tasks)):
-            outbox = i >= len(relays)
+        results = pool.map(lambda task: _query_with_retries(*task, config), tasks)
+        for i, (events, err) in enumerate(results):
             if err:
                 print(f'⚠️ Nostr relay: {err["source"]}: {err["text"]}')
-                if not outbox:
-                    errors.append(err)
-            if outbox:
-                pause = note_outbox_result(tasks[i][0], None if events or not err else err)
-                if pause:
-                    print(f'🟣 Nostr relay: {tasks[i][0]}: leaving it out for '
-                          f'{pause // 3600} h, the next relay takes its place')
+            if i >= len(relays):
+                _note_outbox_outcome(tasks[i][0], events, err)
+            elif err:
+                errors.append(err)
             for ev in events:
                 if isinstance(ev.get('id'), str):
                     by_id.setdefault(ev['id'], ev)
     return list(by_id.values()), errors
+
+
+def _query_with_retries(relay, filters, config):
+    """(events, error) of one relay. Over Tor a refused or dropped connection is
+    tried again on circuits of its own: the relay usually accepts another exit."""
+    tor = config.get('nostr_use_tor', True)
+    deadline = 90 if tor else 30
+    events, err, exit_matters = _query_relay(relay, filters, config, deadline)
+    for _ in range(_EXIT_RETRIES):
+        if not (err and tor and exit_matters and not events):
+            break
+        print(f'🧅 Nostr relay: {relay}: {err["text"]} - retrying through another Tor exit')
+        events, err, exit_matters = _query_relay(relay, filters, config, deadline,
+                                                 circuit=f'nostr-{uuid.uuid4().hex[:8]}')
+    return events, err
+
+
+def _note_outbox_outcome(relay, events, err):
+    pause = note_outbox_result(relay, None if events or not err else err)
+    if pause:
+        print(f'🟣 Nostr relay: {relay}: leaving it out for '
+              f'{pause // 3600} h, the next relay takes its place')
 
 
 # ----------------------------------------------------------------------
@@ -752,26 +765,25 @@ def query_relays(relays, filters, config, extra=None):
 
 def image_urls(event):
     """Image URLs in an event, in the order they appear."""
-    urls = []
-    # imeta (NIP-92) and NIP-68 picture events: the media type is stated, so a
-    # URL without a file extension still counts.
-    for tag in event.get('tags', []):
-        if isinstance(tag, list) and tag and tag[0] == 'imeta':
-            fields = {}
-            for item in tag[1:]:
-                if isinstance(item, str) and ' ' in item:
-                    k, v = item.split(' ', 1)
-                    fields.setdefault(k, v)
-            u, mime = fields.get('url', ''), fields.get('m', '')
-            if u and (mime.startswith('image/') or _looks_like_image(u)):
-                urls.append(u)
+    urls = [_imeta_image_url(tag) for tag in event.get('tags', [])
+            if isinstance(tag, list) and tag and tag[0] == 'imeta']
     content = event.get('content', '')
     if isinstance(content, str):
-        for u in _URL_RE.findall(content):
-            u = u.rstrip('.,;:!?')
-            if _looks_like_image(u):
-                urls.append(u)
+        links = (u.rstrip('.,;:!?') for u in _URL_RE.findall(content))
+        urls += [u for u in links if _looks_like_image(u)]
     return list(dict.fromkeys(u for u in urls if u.lower().startswith(('http://', 'https://'))))
+
+
+def _imeta_image_url(tag):
+    """The URL of an imeta tag (NIP-92, NIP-68), '' if it is no image. The tag
+    states the media type, so a URL without a file extension still counts."""
+    fields = {}
+    for item in tag[1:]:
+        if isinstance(item, str) and ' ' in item:
+            key, value = item.split(' ', 1)
+            fields.setdefault(key, value)
+    url = fields.get('url', '')
+    return url if fields.get('m', '').startswith('image/') or _looks_like_image(url) else ''
 
 
 def _looks_like_image(url):
@@ -1146,36 +1158,39 @@ class NostrPostStore:
                     log(f'⚠️ Nostr: could not download {url}: {reason}')
                     failed = True
                     continue
-                if min(img.size) < _MIN_SIDE:
-                    continue
-                sha = hashlib.sha256(data).hexdigest()
-                aspect = img.width / img.height
-                dh = dhash(img)
-                with self.lock:
-                    match = next((h[4] for h in self._recent_hashes if h[1] == sha), None)
-                    if match is None:
-                        near = _near_duplicate(dh, aspect, [(h[2], h[3], h[4]) for h in self._recent_hashes])
-                        match = near[0] if near else None
-                if match:
-                    self.status['duplicates'] += 1
-                    log(f'↺ Nostr: skipped {url}, same image as {match}')
-                    self._drop(post)
-                    return False
-                img.thumbnail((_MAX_HELD_SIDE, _MAX_HELD_SIDE), Image.LANCZOS)
-                buf = io.BytesIO()
-                if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
-                    img.convert('RGBA').save(buf, 'PNG')
-                else:
-                    img.convert('RGB').save(buf, 'JPEG', quality=88)
-                with self.lock:
-                    self._recent_hashes.append((time.time(), sha, dh, aspect, f'post {post["event_id"][:12]}'))
-                    post['image'] = buf.getvalue()
-                return True
+                if min(img.size) >= _MIN_SIDE:
+                    return self._keep_image(post, url, data, img, log)
             post['attempts'] = post.get('attempts', 0) + 1
             if not failed or post['attempts'] >= _IMAGE_ATTEMPTS:
                 # Nothing usable, or tried often enough.
                 self._drop(post)
             return False
+
+    def _keep_image(self, post, url, data, img, log):
+        """Hold the image in memory for the post. False if it was seen before."""
+        sha = hashlib.sha256(data).hexdigest()
+        aspect = img.width / img.height
+        dh = dhash(img)
+        with self.lock:
+            match = next((h[4] for h in self._recent_hashes if h[1] == sha), None)
+            if match is None:
+                near = _near_duplicate(dh, aspect, [(h[2], h[3], h[4]) for h in self._recent_hashes])
+                match = near[0] if near else None
+        if match:
+            self.status['duplicates'] += 1
+            log(f'↺ Nostr: skipped {url}, same image as {match}')
+            self._drop(post)
+            return False
+        img.thumbnail((_MAX_HELD_SIDE, _MAX_HELD_SIDE), Image.LANCZOS)
+        buf = io.BytesIO()
+        if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
+            img.convert('RGBA').save(buf, 'PNG')
+        else:
+            img.convert('RGB').save(buf, 'JPEG', quality=88)
+        with self.lock:
+            self._recent_hashes.append((time.time(), sha, dh, aspect, f'post {post["event_id"][:12]}'))
+            post['image'] = buf.getvalue()
+        return True
 
     def _drop(self, post):
         with self.lock:
@@ -1206,11 +1221,6 @@ class NostrPostStore:
         finally:
             with self.lock:
                 self._prefetching = False
-
-    def has_posts(self):
-        with self.lock:
-            self._expire(time.time())
-            return bool(self._pool)
 
     # -- cards ----------------------------------------------------------
 
@@ -1372,88 +1382,112 @@ class NostrPostStore:
             self._fetch_lock.release()
 
     def _migrate(self):
-        """Earlier versions kept every image under static/. Free that space."""
+        """Free the space of the image store an earlier version kept under static/."""
         if self._migrated:
             return
         self._migrated = True
-        for path in (_LEGACY_DIR,):
-            if os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
-                print('🧹 Nostr: removed the image store of the previous version')
-        try:
+        if os.path.isdir(_LEGACY_DIR):
+            shutil.rmtree(_LEGACY_DIR, ignore_errors=True)
+            print('🧹 Nostr: removed the image store of the previous version')
+        with contextlib.suppress(OSError):
             os.remove(_LEGACY_SHOWN)
-        except OSError:
-            pass
 
     def _fetch(self, config, log):
         self._migrate()
         accounts = configured_accounts(config)
-        relays = configured_relays(config)
-        followed = {pk for pk, _ in accounts}
         now = int(time.time())
-
         with self.lock:
-            self._prune_unfollowed(followed)
+            self._prune_unfollowed({pk for pk, _ in accounts})
             self._expire(now)
         if not accounts:
             self.status['message'] = 'No accounts configured'
             return
 
         pubkeys = [pk for pk, _ in accounts]
-        labels = dict(accounts)
+        profiles = self._current_profiles(pubkeys, config, now)
+        if profiles is None:
+            self._report_no_relay(log)
+            return
 
-        # Profiles, for the name and avatar on each card. Not every run: they
-        # rarely change, and a new account is looked up straight away anyway.
-        profiles = self._profiles()
-        if (now - self._profiles_fetched > _PROFILE_REFRESH_SECONDS
-                or any(pk not in profiles for pk in pubkeys)):
-            # Avatars newest-added first: the account list grows at its end.
-            profiles, errors = self._lookup_profiles(pubkeys, config, _AVATARS_PER_RUN,
-                                                     avatar_order=list(reversed(pubkeys)))
-            self._add_errors(e for e in errors if e['source'] not in INDEXER_RELAYS)
-            if len(errors) == len(_profile_relays(config)):
-                self.status['message'] = 'No relay could be reached'
-                log('⚠️ Nostr: no relay could be reached')
-                return
-            self._profiles_fetched = now
-
-        # Posts since the last run, never older than the window. While the
-        # archive is short, a day back, to give a memes-off panel something to
-        # rotate through and the settings page a preview.
+        # While the archive is short, go back further, to give a memes-off panel
+        # something to rotate through and the settings page a preview.
         self.configure(config)
         with self.lock:
             self._expire(now)
-            older_wanted = max(0, _ARCHIVE_FILL if len(self._archive) < _ARCHIVE_MIN else 0)
+            older_wanted = _ARCHIVE_FILL if len(self._archive) < _ARCHIVE_MIN else 0
         floor = now - max(self._window, _ARCHIVE_WINDOW if older_wanted else 0)
-        # One filter per group of authors, from the oldest cursor in the group;
-        # anything already handled is skipped by its event id.
-        filters = _author_filters(
-            pubkeys, kinds=_IMAGE_KINDS, limit=_EVENT_LIMIT,
-            since=lambda group: max(min(self._cursors.get(pk, 0) for pk in group) + 1, floor))
+        events = self._query_posts(pubkeys, profiles, config, floor)
+        if events is None:
+            self._report_no_relay(log)
+            return
+
+        added = self._take_in(events, now, older_wanted, log)
+        pool_size = self._tidy_after_fetch(events, now)
+        self.status['added'] = added
+        self.status['message'] = 'ok'
+        # The posts next in line get their images now; the rest when their
+        # turn comes, or never if they age out first.
+        self._prefetch_now(config)
+        # Every five minutes; a line for each quiet run would only fill the journal.
+        if added or self.status['duplicates']:
+            log(f'🟣 Nostr: {added} new post(s), {self.status["duplicates"]} duplicate(s) skipped, '
+                f'{pool_size} in the pool')
+
+    def _report_no_relay(self, log):
+        self.status['message'] = 'No relay could be reached'
+        log('⚠️ Nostr: no relay could be reached')
+
+    def _current_profiles(self, pubkeys, config, now):
+        """The stored profiles, for the name and avatar on each card, or None
+        when they were due and no relay answered. Not looked up every run: they
+        rarely change, and a new account is looked up straight away anyway."""
+        profiles = self._profiles()
+        if (now - self._profiles_fetched <= _PROFILE_REFRESH_SECONDS
+                and all(pk in profiles for pk in pubkeys)):
+            return profiles
+        # Avatars newest-added first: the account list grows at its end.
+        profiles, errors = self._lookup_profiles(pubkeys, config, _AVATARS_PER_RUN,
+                                                 avatar_order=list(reversed(pubkeys)))
+        self._add_errors(e for e in errors if e['source'] not in INDEXER_RELAYS)
+        if len(errors) == len(_profile_relays(config)):
+            return None
+        self._profiles_fetched = now
+        return profiles
+
+    def _query_posts(self, pubkeys, profiles, config, floor):
+        """The accounts' posts since the last run but not before floor, newest
+        first, or None when no relay could be reached."""
+        def filters_for(authors):
+            # One filter per group of authors, from the oldest cursor in the
+            # group; anything already handled is skipped by its event id.
+            return _author_filters(
+                authors, kinds=_IMAGE_KINDS, limit=_EVENT_LIMIT,
+                since=lambda group: max(min(self._cursors.get(pk, 0) for pk in group) + 1, floor))
+
         # Plus the relays the followed accounts say they write to, each asked
         # only about the accounts that use it.
+        relays = configured_relays(config)
         by_relay = {}
         for pk in pubkeys:
             for relay in profiles.get(pk, {}).get('relays', []):
                 if relay not in relays:
                     by_relay.setdefault(relay, []).append(pk)
-        busiest = pick_outbox_relays(by_relay, _MAX_OUTBOX_RELAYS)
-        extra = {r: _author_filters(
-                    by_relay[r], kinds=_IMAGE_KINDS, limit=_EVENT_LIMIT,
-                    since=lambda group: max(min(self._cursors.get(pk, 0) for pk in group) + 1, floor))
-                 for r in busiest}
-        events, errors = query_relays(relays, filters, config, extra=extra)
+        extra = {relay: filters_for(by_relay[relay])
+                 for relay in pick_outbox_relays(by_relay, _MAX_OUTBOX_RELAYS)}
+        events, errors = query_relays(relays, filters_for(pubkeys), config, extra=extra)
         self._add_errors(errors)
         if len(errors) == len(relays) and not events:
-            self.status['message'] = 'No relay could be reached'
-            log('⚠️ Nostr: no relay could be reached')
-            return
+            return None
+        followed = set(pubkeys)
+        return sorted((e for e in events if e.get('pubkey') in followed
+                       and isinstance(e.get('created_at'), int)),
+                      key=lambda e: -e['created_at'])
 
-        events = sorted((e for e in events if e.get('pubkey') in labels
-                         and isinstance(e.get('created_at'), int)),
-                        key=lambda e: -e['created_at'])
+    def _take_in(self, events, now, older_wanted, log):
+        """Put new posts into the pool, and up to older_wanted that are too old
+        for it into the archive. Returns how many joined the pool."""
         added = 0
-        for ev in events:                       # newest first
+        for ev in events:
             in_window = now - ev['created_at'] <= self._window
             if not in_window and older_wanted <= 0:
                 continue
@@ -1466,7 +1500,10 @@ class NostrPostStore:
                 else:
                     self._archive[post['key']] = post
                     older_wanted -= 1
+        return added
 
+    def _tidy_after_fetch(self, events, now):
+        """Move the cursors on and forget what has aged out. Returns the pool's size."""
         with self.lock:
             for ev in events:
                 pk = ev['pubkey']
@@ -1474,21 +1511,11 @@ class NostrPostStore:
             cutoff = now - 2 * DAY
             self._seen_events = {k: t for k, t in self._seen_events.items() if t > cutoff}
             self._recent_hashes = [h for h in self._recent_hashes if now - h[0] <= _DUPLICATE_MEMORY]
-            # Previews only of posts that are gone - clearing all of them each
-            # run had the settings page render every card again.
+            # Only previews of posts that are gone: the settings page would
+            # have to render every other card again.
             live = set(self._pool) | set(self._archive)
             self._preview_cache = {k: v for k, v in self._preview_cache.items() if k[0] in live}
-            pool_size = len(self._pool)
-
-        self.status['added'] = added
-        self.status['message'] = 'ok'
-        # The posts next in line get their images now; the rest when their
-        # turn comes, or never if they age out first.
-        self._prefetch_now(config)
-        # Every five minutes; a line for each quiet run would only fill the journal.
-        if added or self.status['duplicates']:
-            log(f'🟣 Nostr: {added} new post(s), {self.status["duplicates"]} duplicate(s) skipped, '
-                f'{pool_size} in the pool')
+            return len(self._pool)
 
     def _ingest(self, ev, now, log=print):
         """The post for an event - text and image links only, no download -
@@ -1556,32 +1583,26 @@ class NostrPostStore:
         self._prefetch(config)
 
     def _prune_unfollowed(self, followed):
-        for key in [k for k, p in self._pool.items() if p['pubkey'] not in followed]:
-            del self._pool[key]
-        for key in [k for k, p in self._archive.items() if p['pubkey'] not in followed]:
-            del self._archive[key]
-        for pk in list(self._cursors):
-            if pk not in followed:
-                del self._cursors[pk]
+        for posts in (self._pool, self._archive):
+            for key in [k for k, p in posts.items() if p['pubkey'] not in followed]:
+                del posts[key]
+        for pk in self._cursors.keys() - followed:
+            del self._cursors[pk]
         now = time.time()
         keep = set(followed)
 
         def prune(profiles):
-            for pk in list(profiles):
-                if pk in followed:
-                    continue
+            for pk in profiles.keys() - followed:
                 if now - profiles[pk].get('checked', 0) < _KEEP_UNSAVED_PROFILE:
                     keep.add(pk)        # being added in the settings, probably
                 else:
                     del profiles[pk]
         self._merge_profiles(prune)
-        if os.path.isdir(AVATAR_DIR):
-            for name in os.listdir(AVATAR_DIR):
-                if os.path.splitext(name)[0] not in keep:
-                    try:
-                        os.remove(os.path.join(AVATAR_DIR, name))
-                    except OSError:
-                        pass
+        names = os.listdir(AVATAR_DIR) if os.path.isdir(AVATAR_DIR) else []
+        for name in names:
+            if os.path.splitext(name)[0] not in keep:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(AVATAR_DIR, name))
 
     def clear(self):
         """Everything: pool, profiles, avatars, cards. For the factory reset."""
@@ -1607,10 +1628,10 @@ class NostrPostStore:
         """
         newest = {}
         for ev in events:
-            pk, kind = ev.get('pubkey'), ev.get('kind')
-            if (pk in wanted and kind in (0, 10002)
-                    and ev.get('created_at', 0) > newest.get((pk, kind), {}).get('created_at', -1)):
-                newest[(pk, kind)] = ev
+            key = ev.get('pubkey'), ev.get('kind')
+            if (key[0] in wanted and key[1] in (0, 10002)
+                    and ev.get('created_at', 0) > newest.get(key, {}).get('created_at', -1)):
+                newest[key] = ev
         for (pk, kind), ev in newest.items():
             known = profiles.get(pk, {})
             if kind == 10002:
@@ -1618,29 +1639,23 @@ class NostrPostStore:
                 if known.get('relays_updated', -1) < ev['created_at'] and verify_event(ev):
                     profiles[pk] = {**known, 'relays': _write_relays(ev),
                                     'relays_updated': ev['created_at']}
-                continue
-            if known.get('updated', -1) >= ev['created_at'] and (self._avatar_path(pk) or not avatars):
-                continue
-            if not verify_event(ev):
-                continue
-            try:
-                meta = json.loads(ev.get('content') or '{}')
-            except ValueError:
-                continue
-            if not isinstance(meta, dict):
-                continue
-            name = _name_of(meta)
-            picture = str(meta.get('picture') or '').strip()
-            entry = {**known, 'name': name, 'picture': picture, 'updated': ev['created_at']}
-            changed = picture != known.get('picture')
-            if avatars and ((picture and changed) or not self._avatar_path(pk)):
-                self._save_avatar(pk, picture, config)
-            elif changed and self._avatar_path(pk):
-                try:
-                    os.remove(self._avatar_path(pk))
-                except OSError:
-                    pass
-            profiles[pk] = entry
+            elif known.get('updated', -1) < ev['created_at'] or (avatars and not self._avatar_path(pk)):
+                self._apply_profile(ev, known, profiles, config, avatars)
+
+    def _apply_profile(self, ev, known, profiles, config, avatars):
+        """Take the name and picture of one kind-0 event over, if it is genuine."""
+        meta = _profile_content(ev) if verify_event(ev) else None
+        if meta is None:
+            return
+        pk = ev['pubkey']
+        picture = str(meta.get('picture') or '').strip()
+        changed = picture != known.get('picture')
+        if avatars and ((picture and changed) or not self._avatar_path(pk)):
+            self._save_avatar(pk, picture, config)
+        elif changed and self._avatar_path(pk):
+            with contextlib.suppress(OSError):
+                os.remove(self._avatar_path(pk))
+        profiles[pk] = {**known, 'name': _name_of(meta), 'picture': picture, 'updated': ev['created_at']}
 
     def _names_from_own_relays(self, pubkeys, profiles, config):
         """Second pass for accounts still without a name: ask the relays their

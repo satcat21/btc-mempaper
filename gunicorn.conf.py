@@ -9,7 +9,6 @@ with Gunicorn WSGI server on Raspberry Pi Zero WH.
 import os
 import time
 
-# Import privacy utilities for masking Bitcoin addresses in logs
 try:
     from utils.privacy_utils import BitcoinPrivacyMasker
     PRIVACY_UTILS_AVAILABLE = True
@@ -17,7 +16,6 @@ except ImportError:
     PRIVACY_UTILS_AVAILABLE = False
     print("⚠️ Privacy utils not available - Bitcoin addresses will not be masked in logs")
 
-# Server socket
 bind = "0.0.0.0:5000"
 backlog = 2048
 
@@ -61,7 +59,6 @@ graceful_timeout = 5  # Quick shutdown — WebSocket clients reconnect automatic
 # Enable auto-restart on code changes (development only)
 reload = False
 
-# Privacy masking hook
 def pre_request(worker, req):
     """Mask Bitcoin addresses in request URLs for logging."""
     if PRIVACY_UTILS_AVAILABLE and hasattr(req, 'uri') and req.uri:

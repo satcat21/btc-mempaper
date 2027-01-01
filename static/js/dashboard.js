@@ -29,7 +29,6 @@ function setupSocketHandlers() {
         // stale browser-cached version. The server sends it from memory (~1–2 ms on LAN).
         socket.emit('request_latest_image');
         pendingImageRefresh = false;
-        // Subscribe to block notifications (always enabled)
         subscribeToBlockNotifications();
         // Detect any restart (auto-update, manual systemctl restart, etc.) by comparing
         // the server's process start time against what we saw at page load.
@@ -80,7 +79,6 @@ function setupSocketHandlers() {
         console.warn("⚠️ Engine upgrade error:", error);
     });
 
-    // Reconnection attempt
     socket.on('reconnect_attempt', (attemptNumber) => {
         reconnectAttempts = attemptNumber;
 
@@ -92,7 +90,6 @@ function setupSocketHandlers() {
         }
     });
 
-    // Reconnection successful
     socket.on('reconnect', (attemptNumber) => {
         reconnectAttempts = 0;
         if (reconnectBtn) {
@@ -100,16 +97,13 @@ function setupSocketHandlers() {
         }
     });
 
-    // Reconnection failed
     socket.on('reconnect_failed', () => {
         if (reconnectBtn) {
             reconnectBtn.style.display = "inline-block";
         }
     });
 
-    // New image received
     socket.on('new_image', (data) => {
-        // Validate image data
         if (!data.image || !data.image.startsWith('data:image/png;base64,') || data.image.length < 100) {
             console.error("❌ Invalid image data received", data);
             return;
@@ -166,7 +160,6 @@ function setupSocketHandlers() {
             }
         });
 
-        // Request fresh image
         socket.emit('request_latest_image');
     });
 
@@ -269,7 +262,6 @@ fetch('/api/health', { cache: 'no-store' })
     }, 800);
 }());
 
-// Initial connection
 connectSocket();
 
 // Reload immediately when the tab becomes visible again if a service restart was pending.
@@ -310,20 +302,16 @@ window.addEventListener('pageshow', (event) => {
 socket.on('background_ready', (data) => {
     socket.emit('request_latest_image');
     
-    // Show a brief notification
     showNotification("Background processing complete!", "success");
 });
 
 socket.on('background_error', (data) => {
     console.warn("⚠️ Background processing error", data);
     
-    // Show error notification
     showNotification("Background processing failed: " + data.message, "error");
 });
 
-// Function to show brief notifications
 function showNotification(message, type = "info") {
-    // Create notification element if it doesn't exist
     let notification = document.getElementById('notification');
     if (!notification) {
         notification = document.createElement('div');
@@ -368,9 +356,7 @@ function showNotification(message, type = "info") {
     }, 4000);
 }
 
-// Show block notification toast
 function showBlockToast(blockData) {
-    // Create toast container if it doesn't exist
     let toastContainer = document.getElementById('block-toast-container');
     if (!toastContainer) {
         toastContainer = document.createElement('div');
@@ -396,7 +382,6 @@ function showBlockToast(blockData) {
     const isUpdate = toast !== null;
     
     if (!toast) {
-        // Create new toast element
         toast = document.createElement('div');
         toast.id = toastId;
         const isDark = document.body.classList.contains('dark-mode');
@@ -462,7 +447,6 @@ function showBlockToast(blockData) {
             closeBtn.style.backgroundColor = closeBtnBg;
         });
         
-        // Close toast function
         const closeToast = () => {
             toast.style.opacity = '0';
             toast.style.transform = 'translateX(100%)';
@@ -473,7 +457,6 @@ function showBlockToast(blockData) {
             }, 400);
         };
         
-        // Close button click handler
         closeBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             closeToast();
@@ -483,7 +466,6 @@ function showBlockToast(blockData) {
         toast.addEventListener('click', closeToast);
         toast.style.cursor = 'pointer';
         
-        // Append close button to toast
         toast.appendChild(closeBtn);
         
         // Store close function for later updates
@@ -498,7 +480,6 @@ function showBlockToast(blockData) {
     const feesFormatted = _fmtFixed(blockData.total_fees_btc, 4);
     const medianFeeFormatted = _fmtFixed(blockData.median_fee_sat_vb, 1);
     
-    // Find the content div or create toast content
     let contentDiv = toast.querySelector('.toast-content');
     if (!contentDiv) {
         contentDiv = document.createElement('div');
@@ -531,7 +512,6 @@ function showBlockToast(blockData) {
     `;
     
     if (!isUpdate) {
-        // New toast - add to container and animate in
         toastContainer.appendChild(toast);
         
         // Animate in
@@ -552,10 +532,8 @@ function showBlockToast(blockData) {
     }
 }
 
-// New block notification with toast
 socket.on('new_block_notification', (data) => {
     if (data.page && data.page !== 'dashboard') {
-        // console.log('[DEBUG] Block notification for other page, ignoring.');
         return;
     }
     
@@ -591,7 +569,6 @@ socket.on('new_block_notification', (data) => {
     }
 });
 
-// Configuration reloaded notification
 socket.on('config_reloaded', (data) => {
     // Request fresh image after config change
     setTimeout(() => {
@@ -616,7 +593,6 @@ setInterval(() => {
     }
 }, 10000); // Check every 10 seconds
 
-// Force refresh current dashboard image
 function refreshCurrentImage() {
     const dashboardImg = document.getElementById("dashboard");
 
@@ -644,7 +620,6 @@ function refreshCurrentImage() {
     }
 }
 
-// Request initial image when page loads
 document.addEventListener('DOMContentLoaded', async function() {
     // The server-rendered <img src="/image?v=..."> is already current (rendered
     // fresh per-request, and /image now revalidates via ETag instead of trusting
@@ -668,7 +643,6 @@ document.addEventListener('DOMContentLoaded', async function() {
     }, 1000);
 });
 
-// Block notification subscription functionality
 let blockNotificationsEnabled = false;
 let notificationTimeoutId = null;
 
@@ -706,10 +680,8 @@ function unregisterPageForNotifications(pageType) {
 
 // Check if live block notifications are enabled from server config
 document.addEventListener('DOMContentLoaded', function() {
-    // Always register and subscribe for notifications if authenticated
     registerPageForNotifications('dashboard');
     subscribeToBlockNotifications();
-    // Listen for notifications from other pages
     window.addEventListener('storage', function(e) {
         if (e.key === 'mempaper_block_notification') {
             try {
@@ -729,12 +701,10 @@ window.addEventListener('beforeunload', function() {
     unregisterPageForNotifications('dashboard');
 });
 
-// Subscribe to block notifications
 function subscribeToBlockNotifications() {
     socket.emit('subscribe_block_notifications', { page: 'dashboard' });
 }
 
-// Unsubscribe from block notifications
 function unsubscribeFromBlockNotifications() {
     socket.emit('unsubscribe_block_notifications');
 }
@@ -752,7 +722,6 @@ socket.on('block_notification_error', () => {
     // subscription errors are non-fatal; silently ignore
 });
 
-// Global functions for enabling/disabling block notifications
 window.enableBlockNotifications = function() {
     subscribeToBlockNotifications();
 };
@@ -761,7 +730,6 @@ window.disableBlockNotifications = function() {
     unsubscribeFromBlockNotifications();
 };
 
-// Format difficulty value for display
 function _formatDiff(value) {
     if (!value || value === 0) return '-';
     if (value >= 1e12) return `${_fmtFixed(value / 1e12, 2)}T`;

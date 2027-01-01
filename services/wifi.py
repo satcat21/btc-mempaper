@@ -3,6 +3,7 @@ and captive-portal DNS, the onboarding e-ink screens, and the recovery
 monitor that brings the radio back after a dropout.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -13,8 +14,73 @@ import threading
 import time
 from typing import NamedTuple
 
+from utils.ssh_keys import (PI_KEYS_PATH, clear_managed_keys, clear_managed_keys_as_root,
+                            own_keys_path)
+
 
 WIFI_TYPES = ('wifi', '802-11-wireless')
+
+
+# What a factory reset takes out of the configuration: settings that are
+# removed, tables that are emptied and switches that are turned off.
+_RESET_KEYS = ('admin_users', 'admin_password_hash', 'admin_username',
+               'webhook_relay_ws_url', 'mempool_username', 'mempool_password')
+_RESET_TABLES = ('wallet_balance_addresses_with_comments', 'block_reward_addresses_table',
+                 'bitaxe_miner_table')
+_RESET_SWITCHES = ('show_wallet_balances_block', 'show_bitaxe_block', 'show_donation_block')
+
+_USER_DATA_FILES = ('cache/donations.json',
+                    'cache/wallet_balances.json',
+                    'cache/observer_cache.json',
+                    'cache/bitaxe_cache.json',
+                    'cache/async_wallet_address_cache.sensitive.json',
+                    'cache/cache.sensitive.json',
+                    'cache/mobile_tokens.sensitive.json',
+                    'cache/mobile_tokens.secure.json',
+                    'cache/mobile_tokens.json',
+                    'valid_blocks_count.json')
+
+
+def _remove_user_data(config):
+    for key in _RESET_KEYS:
+        config.pop(key, None)
+    for key in _RESET_TABLES:
+        config[key] = []
+    for key in _RESET_SWITCHES:
+        config[key] = False
+
+
+def parse_iw_scan(output):
+    """The networks in the output of 'iw scan', strongest first, one entry per SSID."""
+    cells = []
+    for line in output.splitlines():
+        if line.startswith('BSS '):
+            cells.append({'ssid': '', 'signal': 0, 'security': ''})
+        if not cells:
+            continue
+        name, _, value = line.strip().partition(':')
+        value = value.strip()
+        if name == 'signal':
+            cells[-1]['signal'] = _signal_percent(value)
+        elif name == 'SSID':
+            cells[-1]['ssid'] = value or cells[-1]['ssid']
+        elif name == 'RSN':
+            cells[-1]['security'] = 'WPA2'
+        elif name == 'WPA':
+            cells[-1]['security'] = cells[-1]['security'] or 'WPA'
+    networks = {}
+    for cell in cells:
+        if cell['ssid']:
+            networks.setdefault(cell['ssid'], {**cell, 'open': not cell['security'], 'in_use': False})
+    return sorted(networks.values(), key=lambda network: network['signal'], reverse=True)
+
+
+def _signal_percent(text):
+    """'-60.00 dBm' as a percentage: -100 dBm is 0 %, -50 dBm and better 100 %."""
+    try:
+        return max(0, min(100, int(2 * (float(text.split()[0]) + 100))))
+    except (ValueError, IndexError):
+        return 0
 
 
 def nmcli_rows(result, columns):
@@ -178,10 +244,9 @@ class WifiHotspotMixin:
 
         Everything below is subprocess calls against a system that is still
         booting, and any one of them can raise - a timeout, a missing tool, a
-        file that cannot be written. Raised, that used to end this thread with
-        no setup flag written, so the recovery monitor saw an ordinary device
-        that had lost its Wi-Fi and waited out its outage threshold before
-        offering the hotspot. A device with no saved network has nothing else
+        file that cannot be written. Without a setup flag the recovery monitor
+        sees an ordinary device that has lost its Wi-Fi, and waits out its
+        outage threshold before offering the hotspot. A device with no saved network has nothing else
         to offer, so on any failure the flag is written and the monitor brings
         the hotspot up on its next tick.
         """
@@ -229,80 +294,72 @@ class WifiHotspotMixin:
             except subprocess.TimeoutExpired:
                 print('⚠️ rfkill unblock timed out — continuing anyway')
 
-        # With nothing saved to reconnect to, we only need to tell NM to
-        # release the interface — no need to wait for it to be ready first.
+        # With nothing saved, NM only has to release the interface - no need to
+        # wait for it to be ready first.
         fs_interface = self._detect_wifi_interface_fs_only()
-        if fs_interface and self._has_saved_wifi_connections_on_disk() is False:
-            # The saved-network profile file is written by netplan/NetworkManager's
-            # own startup (netplan generate -> /run/NetworkManager/system-connections/),
-            # which can still be mid-reload right when this runs.
-            no_saved_confirmed = True
-            for _ in range(8):
-                time.sleep(3)
-                if self._has_saved_wifi_connections_on_disk() is not False:
-                    no_saved_confirmed = False
-                    break
-            if no_saved_confirmed:
-                print('📶 No saved Wi-Fi networks on disk — starting setup hotspot without waiting for NetworkManager')
-                if not self._bring_up_setup_hotspot_with_retry(fs_interface):
-                    self._write_setup_mode_flag(True, interface=fs_interface)
-                    print('⚠️ Hotspot failed at startup — recovery monitor will retry')
-                return
+        if fs_interface and self._confirmed_no_saved_wifi():
+            print('📶 No saved Wi-Fi networks on disk — starting setup hotspot without waiting for NetworkManager')
+            self._start_hotspot_at_startup(fs_interface)
+            return
 
-        # Wait for NetworkManager to become operational.  On the Pi Zero W it
-        # can take 10-30s after systemd starts the service before nmcli
-        # commands actually succeed.
+        # On the Pi Zero W it can take 10-30s after systemd starts the service
+        # before nmcli commands actually succeed.
         interface = self._wait_for_nm_ready()
         if interface is None:
             print('⚠️ NetworkManager not ready after retries — will rely on recovery monitor')
             return
 
-        # Remove any stale setup-hotspot profiles before checking connectivity —
-        # an old autoconnect profile could mask a real outage or broadcast the
+        # An old autoconnect profile could mask a real outage, or broadcast the
         # wrong SSID before the app had a chance to recreate it.
         self._cleanup_legacy_setup_hotspots()
 
-        status = self._current_wifi_status(interface)
-        if status.get('connected'):
+        if self._current_wifi_status(interface).get('connected'):
             print('📡 Wi-Fi connected at startup — skipping setup hotspot')
             return
-
-        has_saved = self._has_saved_wifi_connections()
-        if not has_saved:
-            # No saved Wi-Fi at all: factory / freshly-flashed device.
+        if not self._has_saved_wifi_connections():
             print('📶 No saved Wi-Fi networks — starting setup hotspot for first-time provisioning')
-            if not self._bring_up_setup_hotspot_with_retry(interface):
-                self._write_setup_mode_flag(True, interface=interface)
-                print('⚠️ Hotspot failed at startup — recovery monitor will retry')
+        elif self._wait_for_saved_wifi(interface):
+            print('✅ Wi-Fi connected during startup grace window')
             return
+        else:
+            print('📶 Startup grace expired without Wi-Fi — enabling setup hotspot')
+        self._start_hotspot_at_startup(interface)
 
-        # Saved Wi-Fi exists but we are currently offline.
-        startup_wait = int(self.config.get('wifi_startup_connect_wait_seconds', 45))
-        startup_wait = max(0, startup_wait)
-        poll_seconds = 5
-        print(
-            '📡 Saved Wi-Fi networks exist but not connected at startup — '
-            f'waiting up to {startup_wait}s before enabling setup hotspot'
-        )
+    def _start_hotspot_at_startup(self, interface):
+        if not self._bring_up_setup_hotspot_with_retry(interface):
+            self._write_setup_mode_flag(True, interface=interface)
+            print('⚠️ Hotspot failed at startup — recovery monitor will retry')
 
-        deadline = time.time() + startup_wait
+    def _confirmed_no_saved_wifi(self):
+        """Whether no network is saved, checked for a while before it is believed.
+
+        netplan generates the profiles into /run during NetworkManager's own
+        startup, which can still be under way.
+        """
+        if self._has_saved_wifi_connections_on_disk() is not False:
+            return False
+        for _ in range(8):
+            time.sleep(3)
+            if self._has_saved_wifi_connections_on_disk() is not False:
+                return False
+        return True
+
+    def _wait_for_saved_wifi(self, interface):
+        """Give NetworkManager time to join a saved network. True once connected."""
+        wait = max(0, int(self.config.get('wifi_startup_connect_wait_seconds', 45)))
+        print('📡 Saved Wi-Fi networks exist but not connected at startup — '
+              f'waiting up to {wait}s before enabling setup hotspot')
+        deadline = time.time() + wait
         last_connect_try = 0.0
         while time.time() < deadline:
             now = time.time()
             if now - last_connect_try >= 10:
                 last_connect_try = now
                 self._nmcli(['device', 'connect', interface], timeout=20)
-
-            probe = self._current_wifi_status(interface)
-            if probe.get('connected'):
-                print('✅ Wi-Fi connected during startup grace window')
-                return
-            time.sleep(poll_seconds)
-
-        print('📶 Startup grace expired without Wi-Fi — enabling setup hotspot')
-        if not self._bring_up_setup_hotspot_with_retry(interface):
-            self._write_setup_mode_flag(True, interface=interface)
-            print('⚠️ Hotspot failed at startup — recovery monitor will retry')
+            if self._current_wifi_status(interface).get('connected'):
+                return True
+            time.sleep(5)
+        return False
 
     def _bring_up_setup_hotspot_with_retry(self, interface, max_attempts=6):
         """Try to bring up the setup hotspot with retries and back-off.
@@ -362,183 +419,56 @@ class WifiHotspotMixin:
         """Clear admin credentials and all sensitive user data.
 
         Called from the setup-page reset button and from the multi-power-cycle
-        factory reset path.  Reuses the same logic as delivery_state.py but
-        runs inside the live app process.
+        factory reset path.
         """
-        # 1. Clear admin users (same keys as delivery_state.clear_admin_users)
-        keys_to_remove = [
-            'admin_users', 'admin_password_hash', 'admin_username',
-            # Wallet / monitoring
-            'wallet_balance_addresses_with_comments',
-            'block_reward_addresses_table',
-            # Bitaxe
-            'bitaxe_miner_table',
-            # Donation webhook
-            'webhook_relay_ws_url',
-            # Mempool auth
-            'mempool_username',
-            'mempool_password',
-        ]
-
         full_cfg = self.config_manager.get_current_config()
-        removed = [k for k in keys_to_remove if k in full_cfg]
-
-        # Reset list/table fields to empty instead of deleting (keeps schema intact)
-        list_fields = {
-            'wallet_balance_addresses_with_comments': [],
-            'block_reward_addresses_table': [],
-            'bitaxe_miner_table': [],
-        }
-        for k in keys_to_remove:
-            if k in list_fields:
-                full_cfg[k] = list_fields[k]
-            else:
-                full_cfg.pop(k, None)
-
-        # Also reset the show-* toggles so cleared blocks don't show empty
-        full_cfg['show_wallet_balances_block'] = False
-        full_cfg['show_bitaxe_block'] = False
-        full_cfg['show_donation_block'] = False
-
-        # Persist via secure config manager (handles encrypted fields)
+        removed = [k for k in _RESET_KEYS + _RESET_TABLES if k in full_cfg]
+        _remove_user_data(full_cfg)
         if self.config_manager.secure_manager:
             if not self.config_manager.secure_manager.save_secure_config(full_cfg):
                 print('❌ Failed to persist cleared admin credentials to disk — '
                       'device will still show as configured after reboot!')
         else:
-            cfg_path = os.path.join('config', 'config.json')
-            with open(cfg_path, 'w', encoding='utf-8') as f:
+            with open(os.path.join('config', 'config.json'), 'w', encoding='utf-8') as f:
                 json.dump(full_cfg, f, indent=2)
+        _remove_user_data(self.config)
+        _remove_user_data(self.config_manager.config)
 
-        # Update in-memory config
-        for k in keys_to_remove:
-            if k in list_fields:
-                self.config[k] = list_fields[k]
-                self.config_manager.config[k] = list_fields[k]
-            else:
-                self.config.pop(k, None)
-                self.config_manager.config.pop(k, None)
-        self.config['show_wallet_balances_block'] = False
-        self.config['show_bitaxe_block'] = False
-        self.config['show_donation_block'] = False
-
-        # 2. Clear donation cache files
-        for path in [self._donations_file,
-                     os.path.join('cache', 'donations.json')]:
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError:
-                pass
         self._latest_donation = None
         self._highest_donation = None
         self._donation_history = []
 
-        # 3. Clear wallet / observer / secure caches
-        for cache_file in ['cache/wallet_balances.json',
-                           'cache/observer_cache.json',
-                           'cache/bitaxe_cache.json',
-                           'cache/async_wallet_address_cache.sensitive.json',
-                           'cache/cache.sensitive.json',
-                           'cache/mobile_tokens.sensitive.json',
-                           'cache/mobile_tokens.secure.json',
-                           'cache/mobile_tokens.json']:
-            try:
-                if os.path.exists(cache_file):
-                    os.remove(cache_file)
-            except OSError:
-                pass
-
-        # Deleting the file above doesn't touch UnifiedSecureCache's in-memory
-        # copy — this reset runs inside the already-running process (not a
-        # fresh restart), and get_cached_wallet_balances() etc. read straight
-        # from that in-memory dict, not from disk. Without this, the old
-        # balance/hashrate keeps being served from memory even though the
-        # config now has no addresses/miners and the file is gone.
+        # The process goes on running, so its copies in memory have to go too:
+        # balances would be shown from them, and written back to the files.
         try:
             from managers.unified_secure_cache import get_unified_cache
-            _uc = get_unified_cache()
-            for _cache_type in ('wallet_balance_cache', 'block_reward_cache', 'optimized_balance_cache'):
-                _uc.clear_cache(_cache_type)
-        except Exception as e:
-            print(f'⚠️ Could not clear in-memory unified cache: {e}')
-
-        # Also drop the wallet API's own last-fetched-result attribute, if any.
-        try:
+            unified = get_unified_cache()
+            for section in ('wallet_balance_cache', 'block_reward_cache', 'optimized_balance_cache'):
+                unified.clear_cache(section)
             wallet_api = getattr(self.image_renderer, 'wallet_api', None)
-            if wallet_api is not None and hasattr(wallet_api, '_wallet_cache'):
-                wallet_api._wallet_cache = None
-        except Exception:
-            pass
+            if wallet_api is not None:
+                wallet_api.clear_caches()
+            if getattr(self, 'block_monitor', None):
+                self.block_monitor._update_monitored_addresses()
+        except Exception as e:
+            print(f'⚠️ Could not clear the caches in memory: {e}')
+        for path in (self._donations_file, *_USER_DATA_FILES):
+            with contextlib.suppress(OSError):
+                os.remove(path)
 
-        # 4. Strip mempaper-managed SSH keys — a reset that leaves old SSH
-        # access in place while wiping the admin password would be a real
-        # security gap for the "locked out, need a clean device" use case.
-        self._clear_managed_ssh_keys()
+        # Without this, whoever had SSH access would keep it after a reset.
+        for path, clear in ((own_keys_path(), clear_managed_keys),
+                            (PI_KEYS_PATH, clear_managed_keys_as_root)):
+            try:
+                if clear(path):
+                    print(f'🧹 Cleared mempaper-managed SSH keys from {path}')
+            except Exception as e:
+                print(f'⚠️ Could not clear SSH keys from {path}: {e}')
 
         if removed:
             print(f"🧹 Cleared sensitive data: {', '.join(removed)}")
         else:
             print("ℹ️ No sensitive data found to clear")
-
-    def _clear_managed_ssh_keys(self):
-        """Strip the mempaper-managed SSH key block from both authorized_keys
-        files (the service user's own, and the pi user's — see the
-        /api/system/ssh-keys routes for the canonical splice format this
-        mirrors). Lines outside the BEGIN/END markers are left untouched, same
-        as the routes: this only removes keys mempaper itself provisioned.
-        """
-        ssh_start = '# BEGIN mempaper-managed'
-        ssh_end = '# END mempaper-managed'
-
-        def _without_block(content):
-            if ssh_start not in content:
-                return None  # nothing to do
-            kept = []
-            in_block = False
-            for line in content.splitlines(keepends=True):
-                s = line.strip()
-                if s == ssh_start:
-                    in_block = True
-                    continue
-                if s == ssh_end:
-                    in_block = False
-                    continue
-                if not in_block:
-                    kept.append(line)
-            result = ''.join(kept).rstrip('\n')
-            return result + '\n' if result else ''
-
-        own_path = os.path.join(os.path.expanduser('~'), '.ssh', 'authorized_keys')
-        try:
-            if os.path.exists(own_path):
-                with open(own_path, encoding='utf-8') as f:
-                    new_content = _without_block(f.read())
-                if new_content is not None:
-                    with open(own_path, 'w', encoding='utf-8') as f:
-                        f.write(new_content)
-                    print(f'🧹 Cleared mempaper-managed SSH keys from {own_path}')
-        except OSError as e:
-            print(f'⚠️ Could not clear SSH keys from {own_path}: {e}')
-
-        pi_path = '/home/pi/.ssh/authorized_keys'
-        if own_path == pi_path:
-            return  # service user IS pi — already handled above
-        try:
-            cat_result = subprocess.run(
-                ['sudo', 'cat', pi_path], capture_output=True, text=True, timeout=10
-            )
-            if cat_result.returncode != 0:
-                return  # file doesn't exist / not readable — nothing to clear
-            new_content = _without_block(cat_result.stdout)
-            if new_content is not None:
-                subprocess.run(
-                    ['sudo', 'tee', pi_path], input=new_content,
-                    capture_output=True, text=True, timeout=10
-                )
-                print(f'🧹 Cleared mempaper-managed SSH keys from {pi_path}')
-        except Exception as e:
-            print(f'⚠️ Could not clear SSH keys from {pi_path}: {e}')
 
     def _write_setup_mode_flag(self, enabled, ssid=None, interface=None, password=None):
         # Setup mode means the only interface is the hotspot: nothing beyond
@@ -653,47 +583,8 @@ class WifiHotspotMixin:
         if result.returncode != 0 or not result.stdout:
             return []
 
-        networks = []
-        seen = set()
-        current = None
-        for line in result.stdout.splitlines():
-            stripped = line.strip()
-            if line.startswith('BSS '):
-                if current and current.get('ssid') and current['ssid'] not in seen:
-                    seen.add(current['ssid'])
-                    networks.append(current)
-                current = {'ssid': '', 'signal': 0, 'security': ''}
-                continue
-            if current is None:
-                continue
-            if stripped.startswith('signal:'):
-                try:
-                    dbm = float(stripped.split(':', 1)[1].strip().split()[0])
-                    # Rough dBm→percent mapping matching typical WiFi-manager
-                    # conventions (-100 dBm = 0%, -50 dBm and better = 100%).
-                    current['signal'] = max(0, min(100, int(2 * (dbm + 100))))
-                except (ValueError, IndexError):
-                    pass
-            elif stripped.startswith('SSID:'):
-                ssid = stripped.split(':', 1)[1].strip()
-                if ssid:
-                    current['ssid'] = ssid
-            elif stripped.startswith('RSN:'):
-                current['security'] = 'WPA2'
-            elif stripped.startswith('WPA:') and not current['security']:
-                current['security'] = 'WPA'
-        if current and current.get('ssid') and current['ssid'] not in seen:
-            seen.add(current['ssid'])
-            networks.append(current)
-
-        if own_ssid:
-            networks = [n for n in networks if n['ssid'] != own_ssid]
-
-        for n in networks:
-            n['open'] = not n['security']
-            n['in_use'] = False
-        networks.sort(key=lambda n: n.get('signal', 0), reverse=True)
-        return networks
+        return [network for network in parse_iw_scan(result.stdout)
+                if not own_ssid or network['ssid'] != own_ssid]
 
     def _nmcli(self, args, timeout=25):
         """Run nmcli with sudo for write operations (connection add/delete/up/down, radio)."""
@@ -1342,8 +1233,8 @@ class WifiHotspotMixin:
         time.sleep(2)
         port       = self._get_web_port()
         hotspot_ip = self._get_hotspot_ip(interface)
-        # No key in the URL any more: joining the WPA2 network is what grants
-        # access to the portal, so the second QR is just the address.
+        # Joining the WPA2 network is what grants access to the portal, so the
+        # second QR needs no key.
         portal_url = f'http://{hotspot_ip}:{port}/setup'
         path = None
         try:
@@ -1443,7 +1334,6 @@ class WifiHotspotMixin:
 
         try:
             from lib.onboarding_renderer import render_connected_screen
-            # Render e-ink version for the display
             eink_img, path = render_connected_screen(access_url, self.config, timeout_seconds=60,
                                                      translations=self.translations)
             if path:

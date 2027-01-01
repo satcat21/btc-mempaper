@@ -5,6 +5,7 @@ from flask import jsonify
 from flask import request
 from utils.errors import safe_error
 from utils.route_group import RouteGroup, signed_in
+import contextlib
 import os
 import traceback
 
@@ -34,11 +35,9 @@ def refresh_wallet_balances(self):
         if not address_list:
             return jsonify({'success': True, 'balances': []})
 
-        # Use the wallet API to fetch balances
         try:
             balances = []
             for address in address_list:
-                # Determine address type and use appropriate method
                 address = address.strip()
                 if not address:
                     balances.append(0.0)
@@ -46,10 +45,8 @@ def refresh_wallet_balances(self):
 
                 try:
                     if address.startswith(('xpub', 'zpub', 'ypub')):
-                        # Use xpub balance method for extended public keys
                         balance = self.image_renderer.wallet_api.get_xpub_balance(address)
                     else:
-                        # Use regular address balance method
                         balance = self.image_renderer.wallet_api.get_address_balance(address)
 
                     balances.append(balance)
@@ -71,7 +68,6 @@ def refresh_wallet_balances(self):
 
         except Exception as wallet_error:
             print(f"Wallet balance API error: {wallet_error}")
-            # Return zeros if wallet API fails
             return jsonify({
                 'success': True,
                 'balances': [0.0] * len(address_list),
@@ -95,36 +91,11 @@ def get_cached_wallet_balances(self):
         if not address_list:
             return jsonify({'success': True, 'balances': []})
 
-        # Get cached wallet data
-        cached_wallet_data = self.image_renderer.wallet_api.get_cached_wallet_balances()
-
-        balances = []
-        for address in address_list:
-            address = address.strip()
-            if not address:
-                balances.append(0.0)
-                continue
-
-            balance = 0.0  # Default balance
-
-            if cached_wallet_data:
-                # Check if address is an xpub/ypub/zpub
-                if address.startswith(('xpub', 'zpub', 'ypub')):
-                    # Look for xpub data in cache (array format)
-                    xpub_entries = cached_wallet_data.get('xpubs', [])
-                    for xpub_entry in xpub_entries:
-                        if xpub_entry.get('xpub') == address:
-                            balance = xpub_entry.get('balance_btc', 0.0)
-                            break
-                else:
-                    # Look for regular address in cache (array format)
-                    address_entries = cached_wallet_data.get('addresses', [])
-                    for addr_entry in address_entries:
-                        if addr_entry.get('address') == address:
-                            balance = addr_entry.get('balance_btc', 0.0)
-                            break
-
-            balances.append(balance)
+        cached = self.image_renderer.wallet_api.get_cached_wallet_balances() or {}
+        known = {}
+        for entry in [*cached.get('xpubs', []), *cached.get('addresses', [])]:
+            known.setdefault(entry.get('xpub') or entry.get('address'), entry.get('balance_btc', 0.0))
+        balances = [known.get(address.strip(), 0.0) for address in address_list]
 
         return jsonify({
             'success': True,
@@ -170,43 +141,15 @@ def rescan_wallet_balances(self):
 def clear_wallet_cache(self):
     """Clear all cached wallet data (balances, derivation, addresses)."""
     try:
-        removed = []
-        for cache_file in [
-            'cache/wallet_balances.json',
-            'cache/async_wallet_address_cache.sensitive.json',
-        ]:
-            try:
-                if os.path.exists(cache_file):
+        # What is in memory goes first: it would be written back to the files.
+        api = getattr(self.image_renderer, 'wallet_api', None)
+        removed = api.clear_caches() if api is not None else []
+        for cache_file in ('cache/wallet_balances.json',
+                           'cache/async_wallet_address_cache.sensitive.json'):
+            if os.path.exists(cache_file):
+                with contextlib.suppress(OSError):
                     os.remove(cache_file)
                     removed.append(cache_file)
-            except OSError:
-                pass
-        # Clear address derivation cache if it exists
-        if hasattr(self.image_renderer, 'wallet_api'):
-            api = self.image_renderer.wallet_api
-            if hasattr(api, 'address_derivation') and hasattr(api.address_derivation, 'unified_cache'):
-                try:
-                    api.address_derivation.unified_cache.clear_cache('address_derivation_cache')
-                    removed.append('address_derivation_cache')
-                except Exception:
-                    pass
-            if hasattr(api, 'unified_cache'):
-                # These are the section names the unified cache actually
-                # registers. wallet_balance_cache is the one the config
-                # preview reads, and it was missing here — so the old total
-                # came back on the next page load even though every address
-                # had been removed.
-                for cache_name in ['wallet_balance_cache', 'optimized_balance_cache']:
-                    try:
-                        api.unified_cache.clear_cache(cache_name)
-                        removed.append(cache_name)
-                    except Exception:
-                        pass
-            # The API also holds decoded copies in memory; the process is
-            # not restarting, so clearing only the store leaves these live.
-            api._wallet_cache = None
-            if hasattr(api, '_balance_cache'):
-                api._balance_cache = {}
         print(f"🧹 Wallet cache cleared: {', '.join(removed) if removed else 'no files found'}")
         return jsonify({'success': True, 'cleared': removed})
     except Exception as e:
@@ -219,37 +162,14 @@ def clear_wallet_cache(self):
 def get_found_blocks_count(self, address):
     """Get the number of found blocks for a specific Bitcoin address."""
     try:
-        if not address:
-            return jsonify({'success': False, 'message': 'No address provided'}), 400
-
-        # Get found blocks count from block monitor
-        found_blocks = 0
-
-        if hasattr(self, 'block_monitor') and self.block_monitor:
-            # Check if this address is in the monitored addresses
-            current_config = self.config_manager.get_current_config()
-
-            # Support both table format and legacy format
-            monitored_addresses = set()
-
-            # New table format
-            block_reward_table = current_config.get("block_reward_addresses_table", [])
-            for entry in block_reward_table:
-                if isinstance(entry, dict) and entry.get("address"):
-                    monitored_addresses.add(entry["address"])
-
-            if address in monitored_addresses:
-                # Use new cache system for fast retrieval
-                found_blocks = self.block_monitor.get_coinbase_count(address)
-            else:
-                found_blocks = 0
-
+        table = self.config_manager.get_current_config().get("block_reward_addresses_table", [])
+        monitored = any(isinstance(entry, dict) and entry.get("address") == address for entry in table)
+        monitor = getattr(self, 'block_monitor', None)
         return jsonify({
             'success': True,
             'address': address,
-            'found_blocks': found_blocks
+            'found_blocks': monitor.get_coinbase_count(address) if monitor and monitored else 0
         })
-
     except Exception as e:
         print(f"Error in get_found_blocks_count: {e}")
         traceback.print_exc()

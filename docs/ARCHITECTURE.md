@@ -262,7 +262,7 @@ points at.
 |---|---|---|---|
 | `WSS /api/v1/ws` | `{mempool}` | `{"action":"want","data":["blocks"]}` | persistent |
 | `GET /blocks/tip/height`, `/blocks/tip/hash` | `{mempool}` | nothing | on block |
-| `GET /block/{hash}/txids` | `{mempool}` | block hash | on block |
+| `GET /block/{hash}/txid/0`, `/tx/{txid}` | `{mempool}` | block hash | on block |
 | `GET /v1/fees/precise`, `/v1/fees/recommended` | `{mempool}` | nothing | 5 min |
 | `GET /v1/prices` | `{mempool}` | nothing | 5 min |
 | `GET /v1/mining/hashrate/1m`, `/v1/difficulty-adjustment` | `{mempool}` | nothing | 5 min |
@@ -370,7 +370,6 @@ btc-mempaper/
 |   |-- block_reward_cache.py    Persistent block reward storage
 |   |-- image_renderer.py        Layout orchestration and the info blocks
 |   |-- display_subprocess.py    Display refresh handler
-|   |-- websocket_client.py      Standalone client, used by tools/backup_manager
 |   |-- address_derivation.py    HD wallet address derivation
 |   +-- btc_holidays.py          Bitcoin historical events
 |
@@ -386,7 +385,7 @@ btc-mempaper/
 |   |-- config_manager.py        Load, save and watch config
 |   |-- config_schema.py         Web UI form schema (fields, labels, options)
 |   |-- config_validation.py     Validation, incl. the mempool transport slots
-|   |-- config_observer.py       Config change monitoring
+|   |-- config_observer.py       Cache of the addresses derived from xpubs
 |   |-- auth_manager.py          Authentication & rate limiting
 |   |-- secure_config_manager.py Encrypted configuration storage
 |   |-- secure_password_manager.py   Argon2id password hashing
@@ -405,6 +404,7 @@ btc-mempaper/
 |   |-- retired_cron.py          Removing crontab entries of dropped features
 |   |-- errors.py                Error messages that are safe to show in a browser
 |   |-- reboot_window.py         The nightly OS reboot, and the time to avoid
+|   |-- ssh_keys.py              The app's block of keys in authorized_keys
 |   |-- service_control.py       Restarting the service from inside it
 |   +-- session_emit.py          Socket events for signed-in pages
 |
@@ -416,7 +416,6 @@ btc-mempaper/
 |   |-- meme_index_audit.py      Which memes the renderer cannot match, and why
 |   |-- diagnose_mempool_api.py  Mempool API diagnostics
 |   |-- generate_service_file.py Generate systemd service config
-|   |-- backup_manager.py        Backup & maintenance utility
 |   |-- reset_cache_rpi.sh       Cache reset for Raspberry Pi
 |   |-- check_wheels.py          Reads each published wheel's ELF for CPU fit
 |   |-- build_worker.py          Runs queued rebuilds outside the app's cgroup

@@ -17,18 +17,15 @@ def main():
     image_path = sys.argv[1]
     
     try:
-        # Import display and config manager
         from display.waveshare_display import WaveshareDisplay
         from managers.config_manager import ConfigManager
         
-        # Load configuration
         config_manager = ConfigManager()
         config = config_manager.config
         
         # Create display with config (includes display dimensions and device name)
         display = WaveshareDisplay(config=config)
         
-        # Display the image
         success = display.display_image(image_path)
         
         if success:

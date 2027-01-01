@@ -36,7 +36,6 @@ def add_response_headers(self, response):
     except Exception:
         pass
 
-    # Security headers
     response.headers.setdefault('X-Frame-Options', 'DENY')
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('X-XSS-Protection', '1; mode=block')
@@ -99,7 +98,6 @@ def serve_css_with_dist_fallback(self, filename):
     return send_file(serve_path, mimetype='text/css')
 
 
-# Add optimized static file serving with cache headers for memes
 @routes.route('/static/memes/<filename>')
 def serve_meme_with_cache(self, filename):
     """Serve meme files with proper cache headers to reduce browser overhead."""
@@ -112,7 +110,6 @@ def serve_meme_with_cache(self, filename):
     if not file_path or not os.path.exists(file_path):
         return "File not found", 404
 
-    # Get file stats for ETag and Last-Modified
     file_stat = os.stat(file_path)
     file_mtime = datetime.fromtimestamp(file_stat.st_mtime)
     etag = f'"{file_stat.st_mtime}-{file_stat.st_size}"'
@@ -131,7 +128,6 @@ def serve_meme_with_cache(self, filename):
         except ValueError:
             pass  # Invalid date format, serve the file
 
-    # Serve file with cache headers
     response = send_file(file_path)
 
     # Set cache headers for 1 hour (3600 seconds)

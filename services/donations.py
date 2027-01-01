@@ -3,40 +3,51 @@ display, and the webhook-relay listener that receives new events.
 """
 
 from utils.atomic_io import atomic_write_json
+from datetime import datetime, timezone
 import json
 import os
 import threading
+from urllib.parse import urlsplit
 
 
 class DonationsMixin:
-    """Lightning donation state: loading and saving history, selecting the one to"""
+    """Lightning donation state, mixed into the application."""
 
     def _load_donations(self):
         """Load persisted donation history from disk on startup."""
+        if not os.path.exists(self._donations_file):
+            return
         try:
-            if os.path.exists(self._donations_file):
-                # read_file opens a sealed file and passes a clear-text one
-                # straight through, so a history written before Tang was
-                # enabled still loads.
-                store = getattr(self, 'tang_store', None)
-                if store is not None and store.is_enabled():
-                    raw = store.read_file(self._donations_file)
-                    data = json.loads(raw.decode('utf-8')) if raw else {}
-                else:
-                    with open(self._donations_file, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                self._donation_history = data.get("history", [])
-                self._latest_donation = self._donation_history[0] if self._donation_history else None
-                if self._donation_history:
-                    self._highest_donation = None
-                    for d in reversed(self._donation_history):
-                        if (self._highest_donation is None or
-                                d.get("amount_sats", 0) > self._highest_donation.get("amount_sats", 0)):
-                            self._highest_donation = d
-                self._latest_donation_block_height = data.get("latest_donation_block_height", None)
-                print(f"⚡ Loaded {len(self._donation_history)} donation(s) from {self._donations_file}")
+            data = self._read_donations_file()
+            self._donation_history = data.get("history", [])
+            self._latest_donation = self._donation_history[0] if self._donation_history else None
+            # Oldest first, so that of two equal amounts the earlier one counts.
+            self._highest_donation = max(reversed(self._donation_history),
+                                         key=lambda d: d.get("amount_sats", 0), default=None)
+            self._latest_donation_block_height = data.get("latest_donation_block_height")
+            print(f"⚡ Loaded {len(self._donation_history)} donation(s) from {self._donations_file}")
         except Exception as e:
             print(f"⚠️ Could not load donations file: {e}")
+
+    def _read_donations_file(self):
+        # read_file passes a clear-text file straight through, so a history
+        # written before Tang was enabled still loads.
+        store = getattr(self, 'tang_store', None)
+        if store is not None and store.is_enabled():
+            raw = store.read_file(self._donations_file)
+            return json.loads(raw.decode('utf-8')) if raw else {}
+        with open(self._donations_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def _blocks_since_donation(self):
+        """Blocks found since the latest donation, or None if that is not known."""
+        then, now = self._latest_donation_block_height, self.current_block_height
+        if self._latest_donation is None or then is None or now is None:
+            return None
+        try:
+            return int(now) - int(then)
+        except (TypeError, ValueError):
+            return 0  # unreadable height: show the donation rather than hide it
 
     def _get_active_donation(self):
         """Return the donation to display based on donation_display_mode config.
@@ -44,66 +55,28 @@ class DonationsMixin:
         Modes:
           latest  — always show the most-recent donation.
           highest — always show the all-time largest donation.
-          auto    — show latest for 432 blocks after the last donation; fall back
-                    to highest when 432 blocks have passed without a new donation.
+          auto    — show latest for 432 blocks after the last donation, then
+                    highest. The dict names the choice in _effective_mode.
 
         The returned dict always includes:
-          _guaranteed — True for the first 144 blocks after the latest donation
-                        (renderer pre-reserves space and shows unconditionally).
-                        False afterwards (block competes with others for space).
+          _guaranteed — True for the first 144 blocks (about a day) after the
+                        latest donation: the renderer reserves space for it.
+                        Afterwards it competes with other blocks for space.
         """
         mode = self.config.get("donation_display_mode", "latest")
-
-        # Within 144 blocks (~24h) of the last received donation: guarantee display
-        guaranteed = False
-        if (self._latest_donation is not None
-                and self._latest_donation_block_height is not None
-                and self.current_block_height is not None):
-            try:
-                blocks_since = int(self.current_block_height) - int(self._latest_donation_block_height)
-                guaranteed = blocks_since <= 144
-            except (TypeError, ValueError):
-                guaranteed = True  # safe default when comparison fails
-
-        def _tag(d):
-            if d is None:
-                return None
-            d = dict(d)
-            d["_guaranteed"] = guaranteed
-            return d
-
-        if mode == "highest":
-            return _tag(self._highest_donation)
+        blocks_since = self._blocks_since_donation()
+        effective = mode
         if mode == "auto":
-            if self._latest_donation is None:
-                d = self._highest_donation
-                effective = "highest"
-            else:
-                donation_bh = self._latest_donation_block_height
-                current_bh = self.current_block_height
-                if donation_bh is None or current_bh is None:
-                    d = self._latest_donation
-                    effective = "latest"
-                else:
-                    try:
-                        blocks_since = int(current_bh) - int(donation_bh)
-                    except (TypeError, ValueError):
-                        d = self._latest_donation
-                        effective = "latest"
-                    else:
-                        if blocks_since <= 432:
-                            d = self._latest_donation
-                            effective = "latest"
-                        else:
-                            d = self._highest_donation
-                            effective = "highest"
-            if d is not None:
-                d = dict(d)
-                d["_effective_mode"] = effective
-                d["_guaranteed"] = guaranteed
-            return d
-        # default: "latest"
-        return _tag(self._latest_donation)
+            expired = self._latest_donation is None or (blocks_since or 0) > 432
+            effective = "highest" if expired else "latest"
+
+        donation = self._highest_donation if effective == "highest" else self._latest_donation
+        if donation is None:
+            return None
+        active = {**donation, "_guaranteed": blocks_since is not None and blocks_since <= 144}
+        if mode == "auto":
+            active["_effective_mode"] = effective
+        return active
 
     def _save_donations(self):
         """Persist donation history to disk, sealed when Tang is enabled.
@@ -136,8 +109,6 @@ class DonationsMixin:
 
     def _process_donation_payload(self, data: dict):
         """Parse a raw LNbits payment payload and trigger display + socket updates."""
-        from datetime import datetime as _dt
-
         # LNbits sends amount in millisatoshis.
         # For LNURL-pay the user's comment is in extra.comment (not memo).
         amount_msats = data.get("amount", 0)
@@ -154,7 +125,7 @@ class DonationsMixin:
         donation = {
             "amount_sats": amount_sats,
             "message": message,
-            "timestamp": _dt.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             "block_height": self.current_block_height,
         }
         self._latest_donation = donation
@@ -162,7 +133,6 @@ class DonationsMixin:
         if (self._highest_donation is None or
                 amount_sats > self._highest_donation.get("amount_sats", 0)):
             self._highest_donation = donation
-        # Record block height for the "auto" display-mode countdown.
         self._latest_donation_block_height = self.current_block_height
         self._save_donations()
 
@@ -190,78 +160,67 @@ class DonationsMixin:
         the connection drops.  Call _restart_webhook_site_listener() to force an
         immediate reconnect with a new URL (e.g. after config change).
         """
-        import websocket as _ws
-
-        self._webhook_site_wake = threading.Event()  # set to interrupt sleep
-        self._webhook_site_ws = None                 # current WebSocketApp (for close on restart)
-
-        def _run():
-            # Wait for the startup Wi-Fi check to finish (connected or fell back to
-            # setup hotspot) before the very first connect attempt — avoids a
-            # guaranteed-to-fail DNS lookup (which itself blocks for several seconds
-            # before failing) competing for CPU with other boot-time work while Wi-Fi
-            # is still down. Only gates the first attempt; reconnects after a real
-            # drop later use the existing backoff below, unaffected by this.
-            self._startup_wifi_check_done.wait(timeout=90)
-
-            backoff = 5
-            while True:
-                self._webhook_site_wake.clear()
-                url = self.config.get("webhook_relay_ws_url", "").strip()
-                if not url:
-                    # No URL — wait up to 30 s or until woken by a config change
-                    self._webhook_site_wake.wait(timeout=30)
-                    continue
-
-                print(f"⚡ webhook relay listener: connecting to {url}")
-
-                def _on_message(ws, raw):
-                    try:
-                        outer = json.loads(raw)
-                        # Check for payload field first (webhook relay format), then content/body
-                        data = outer.get("payload")
-                        if not data:
-                            content = outer.get("content") or outer.get("body") or ""
-                            data = json.loads(content) if content and isinstance(content, str) else content
-                        print(f"⚡ webhook relay event — data: {str(data)[:300]!r}")
-                        self._process_donation_payload(data)
-                    except Exception as e:
-                        print(f"⚠️ webhook relay parse error: {e} — raw: {raw[:200]!r}")
-
-                def _on_open(ws):
-                    backoff_ref[0] = 5  # reset back-off on successful connect
-                    print("✅ webhook relay WebSocket connected")
-
-                def _on_error(ws, err):
-                    print(f"⚠️ webhook relay WebSocket error: {err}")
-
-                def _on_close(ws, code, msg):
-                    print(f"⚡ webhook relay WebSocket closed (code={code})")
-
-                backoff_ref = [backoff]
-                try:
-                    ws = _ws.WebSocketApp(
-                        url,
-                        on_open=_on_open,
-                        on_message=_on_message,
-                        on_error=_on_error,
-                        on_close=_on_close,
-                    )
-                    self._webhook_site_ws = ws
-                    ws.run_forever(ping_interval=30, ping_timeout=10)
-                except Exception as e:
-                    print(f"⚠️ webhook relay listener exception: {e}")
-                finally:
-                    self._webhook_site_ws = None
-
-                backoff = backoff_ref[0]
-                # Wait before reconnecting, but allow early wake on URL change
-                print(f"⚡ webhook relay listener: reconnecting in {backoff} s…")
-                self._webhook_site_wake.wait(timeout=backoff)
-                backoff = min(backoff * 2, 60)
-
-        threading.Thread(target=_run, name="webhook-relay-listener", daemon=True).start()
+        self._webhook_site_wake = threading.Event()  # set to interrupt a wait
+        self._webhook_site_ws = None                 # the open connection, to close it on restart
+        threading.Thread(target=self._webhook_listener_loop, name="webhook-relay-listener",
+                         daemon=True).start()
         print("⚡ webhook relay listener thread started")
+
+    def _webhook_listener_loop(self):
+        # A first attempt before Wi-Fi is up can only fail, after a DNS lookup
+        # that competes with the rest of the boot for the CPU.
+        self._startup_wifi_check_done.wait(timeout=90)
+
+        backoff = 5
+        while True:
+            self._webhook_site_wake.clear()
+            url = self.config.get("webhook_relay_ws_url", "").strip()
+            if not url:
+                self._webhook_site_wake.wait(timeout=30)
+                continue
+            if self._listen_to_webhook_relay(url):
+                backoff = 5
+            print(f"⚡ webhook relay listener: reconnecting in {backoff} s…")
+            self._webhook_site_wake.wait(timeout=backoff)
+            backoff = min(backoff * 2, 60)
+
+    def _listen_to_webhook_relay(self, url):
+        """Read donations until the connection ends. True if it was established."""
+        import websocket
+        # The path of an LNbits address holds the wallet's key.
+        print(f"⚡ webhook relay listener: connecting to {urlsplit(url).hostname}")
+        opened = []
+
+        def on_open(ws):
+            opened.append(True)
+            print("✅ webhook relay WebSocket connected")
+
+        try:
+            self._webhook_site_ws = websocket.WebSocketApp(
+                url,
+                on_open=on_open,
+                on_message=lambda ws, raw: self._on_webhook_message(raw),
+                on_error=lambda ws, err: print(f"⚠️ webhook relay WebSocket error: {err}"),
+                on_close=lambda ws, code, msg: print(f"⚡ webhook relay WebSocket closed (code={code})"),
+            )
+            self._webhook_site_ws.run_forever(ping_interval=30, ping_timeout=10)
+        except Exception as e:
+            print(f"⚠️ webhook relay listener exception: {e}")
+        finally:
+            self._webhook_site_ws = None
+        return bool(opened)
+
+    def _on_webhook_message(self, raw):
+        """A message of the relay: the payment itself, or wrapped as text."""
+        try:
+            outer = json.loads(raw)
+            data = outer.get("payload") or outer.get("content") or outer.get("body") or ""
+            if data and isinstance(data, str):
+                data = json.loads(data)
+            print(f"⚡ webhook relay event — data: {str(data)[:300]!r}")
+            self._process_donation_payload(data)
+        except Exception as e:
+            print(f"⚠️ webhook relay parse error: {e} — raw: {raw[:200]!r}")
 
     def _restart_webhook_site_listener(self):
         """Force an immediate reconnect (e.g. after the WebSocket URL changes in config)."""

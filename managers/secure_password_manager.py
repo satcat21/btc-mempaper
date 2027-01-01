@@ -199,7 +199,6 @@ class SecurePasswordManager:
                 # Get password without echo
                 password = getpass.getpass("Enter new admin password: ")
                 
-                # Basic validation
                 if len(password) < 8:
                     print("❌ Password must be at least 8 characters long.")
                     continue
@@ -208,7 +207,6 @@ class SecurePasswordManager:
                     print("❌ Password cannot be empty.")
                     continue
                 
-                # Confirm password
                 confirm_password = getpass.getpass("Confirm admin password: ")
                 
                 if password != confirm_password:
@@ -252,14 +250,12 @@ class SecurePasswordManager:
             self.config_manager.stop_file_watching()
 
         try:
-            # Prompt for username
             try:
                 new_username = input("Enter admin username [admin]: ").strip() or "admin"
             except (EOFError, KeyboardInterrupt):
                 print("\n❌ Setup cancelled.")
                 return False
 
-            # Prompt for password
             new_password = self.prompt_for_new_password()
             if not new_password:
                 logger.error("Password setup cancelled or failed")
@@ -269,7 +265,6 @@ class SecurePasswordManager:
                 print("❌ Failed to save user.")
                 return False
 
-            # Remove legacy cleartext password if present
             if self.config_manager.get('admin_password'):
                 self.config_manager.remove('admin_password')
 
@@ -303,49 +298,37 @@ class SecurePasswordManager:
 
         users = self._get_users()
         if users:
-            # Multi-user format
-            stored_hash = users.get(username)
-            if not stored_hash:
-                logger.warning(f"Authentication failed - unknown user: {username}")
-                return False
-            if not self.verify_password(password, stored_hash):
-                return False
-            # Rehash if stored hash used different parameters
-            try:
-                if self.ph.check_needs_rehash(stored_hash):
-                    new_hash = self.hash_password(password)
-                    if new_hash:
-                        with self.config_manager.config_lock:
-                            u = dict(self.config_manager.config.get('admin_users') or {})
-                            u[username] = new_hash
-                            self.config_manager.config['admin_users'] = u
-                        self.config_manager.save_config()
-                        logger.info(f"Password rehashed for user '{username}'")
-            except Exception as e:
-                logger.warning(f"Password rehash skipped: {e}")
-            return True
-
-        # Legacy single-user fallback
-        stored_username = self.config_manager.get('admin_username')
-        if not stored_username or username != stored_username:
-            logger.warning(f"Authentication failed - invalid username: {username}")
-            return False
-        stored_hash = self.config_manager.get('admin_password_hash')
+            stored_hash, store = users.get(username), self._store_user_hash
+        elif username and username == self.config_manager.get('admin_username'):
+            # A config from before there were several users.
+            stored_hash, store = self.config_manager.get('admin_password_hash'), self._store_single_hash
+        else:
+            stored_hash = store = None
         if not stored_hash:
-            logger.error("No password configured - authentication impossible")
+            logger.warning(f"Authentication failed - unknown user or no password: {username}")
             return False
         if not self.verify_password(password, stored_hash):
             return False
+
         try:
             if self.ph.check_needs_rehash(stored_hash):
                 new_hash = self.hash_password(password)
                 if new_hash:
-                    self.config_manager.set('admin_password_hash', new_hash)
+                    store(username, new_hash)
                     self.config_manager.save_config()
-                    logger.info("Password rehashed with updated parameters")
+                    logger.info(f"Password rehashed for user '{username}'")
         except Exception as e:
             logger.warning(f"Password rehash skipped: {e}")
         return True
+
+    def _store_user_hash(self, username, new_hash):
+        with self.config_manager.config_lock:
+            users = dict(self.config_manager.config.get('admin_users') or {})
+            users[username] = new_hash
+            self.config_manager.config['admin_users'] = users
+
+    def _store_single_hash(self, username, new_hash):
+        self.config_manager.set('admin_password_hash', new_hash)
     
     def migrate_cleartext_password(self):
         """
@@ -378,14 +361,12 @@ class SecurePasswordManager:
         logger.info("Migrating existing cleartext password to secure hash")
         print("\n⚙️ Migrating existing password to secure encryption...")
         
-        # Hash the existing password
         password_hash = self.hash_password(cleartext_password)
         if not password_hash:
             logger.error("Failed to hash existing password during migration")
             return False
         
         try:
-            # Store hash and remove cleartext
             self.config_manager.set('admin_password_hash', password_hash)
             self.config_manager.remove('admin_password')
             self.config_manager.save_config()
@@ -416,14 +397,12 @@ class SecurePasswordManager:
             logger.error("Password must not exceed 128 characters")
             return False
         
-        # Hash the new password
         password_hash = self.hash_password(new_password)
         if not password_hash:
             logger.error("Failed to hash new password")
             return False
         
         try:
-            # Update password hash
             self.config_manager.set('admin_password_hash', password_hash)
             
             # Remove old cleartext password if it exists

@@ -30,8 +30,6 @@ class BitcoinPriceAPI:
         self.mempool_proxies = build_mempool_proxies(self.config)
         
         # Price caching to prevent duplicate API calls
-        self._price_cache = None
-        self._price_cache_timestamp = 0
         self._price_cache_ttl = 300  # 5-minute cache TTL
         # Raw multi-currency cache — stores the full /v1/prices response
         self._raw_prices: dict = {}
@@ -89,13 +87,7 @@ class BitcoinPriceAPI:
             self._raw_prices = raw_prices
             self._raw_prices_timestamp = current_time
 
-            result = self._build_result(raw_prices, selected_currency)
-
-            # Keep single-currency cache in sync for callers that relied on it
-            self._price_cache = result
-            self._price_cache_timestamp = current_time
-
-            return result
+            return self._build_result(raw_prices, selected_currency)
 
         except requests.RequestException as e:
             return {"error": f"Network error: {e}"}

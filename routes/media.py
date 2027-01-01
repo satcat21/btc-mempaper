@@ -148,7 +148,6 @@ def _thumbnail_response(directory, filename):
             response.headers['Cache-Control'] = 'private, max-age=3600'
             return response
 
-    # Build an ETag from the thumb file's mtime
     thumb_mtime = int(os.stat(thumb_path).st_mtime)
     etag = f'"{thumb_mtime}"'
 
@@ -261,7 +260,6 @@ def upload_meme(self):
 def list_memes(self):
     """List all uploaded memes with pagination and lazy loading support."""
     try:
-        # Get pagination parameters
         page = request.args.get('page', 1, type=int)
         per_page = request.args.get('per_page', 50, type=int)  # Limit to 50 memes per request
         search = request.args.get('search', '', type=str).strip().lower()
@@ -271,10 +269,8 @@ def list_memes(self):
         if not os.path.exists(memes_dir):
             return jsonify({'memes': [], 'total': 0, 'page': page, 'per_page': per_page})
 
-        # Use cached file list + metadata from image_renderer
         all_files = list(self.image_renderer.get_cached_meme_files())
 
-        # If search term provided, filter by cached metadata and filename
         if search:
             meta_map = self.image_renderer.get_cached_meme_meta()
             filtered = []
@@ -301,7 +297,6 @@ def list_memes(self):
 
         # Already sorted by the cache
 
-        # Calculate pagination
         total_files = len(all_files)
         start_idx = (page - 1) * per_page
         end_idx = start_idx + per_page
@@ -359,7 +354,6 @@ def serve_meme_thumb(self, filename):
 def download_meme(self, filename):
     """Download a specific meme file."""
     try:
-        # Secure the filename
         filename = secure_filename(filename)
         file_path = os.path.join('static', 'memes', filename)
 
@@ -377,14 +371,12 @@ def download_meme(self, filename):
 def delete_meme(self, filename):
     """Delete a specific meme file."""
     try:
-        # Secure the filename
         filename = secure_filename(filename)
         file_path = os.path.join('static', 'memes', filename)
 
         if not os.path.exists(file_path):
             return jsonify({'success': False, 'message': 'File not found'}), 404
 
-        # Delete the file and its thumbnail
         os.remove(file_path)
         stem = os.path.splitext(filename)[0]
         thumb_path = os.path.join('static', 'memes', 'thumbs', f'{stem}.webp')
@@ -444,7 +436,6 @@ def rename_meme(self):
         if os.path.exists(new_path):
             return jsonify({'success': False, 'message': f'A file with the name {new_filename} already exists'}), 400
 
-        # Rename the file
         os.rename(old_path, new_path)
 
         old_stem = os.path.splitext(old_filename)[0]

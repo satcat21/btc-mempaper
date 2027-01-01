@@ -29,10 +29,8 @@ import platform
 from utils.atomic_io import atomic_write_json
 
 
-# Files renamed when the device-key encryption was removed. "secure" claimed a
-# protection the scheme never provided; these hold sensitive data, which is what
-# the name now says. Renaming rather than leaving the old name avoids a file
-# whose name misleads whoever finds it on a card.
+# File names of earlier versions, and what they are renamed to. The content is
+# sensitive but not encrypted, so a name with "secure" would mislead.
 LEGACY_FILE_RENAMES = [
     ('config/config.secure.json', 'config/config.sensitive.json'),
     ('cache/cache.secure.json', 'cache/cache.sensitive.json'),
@@ -98,7 +96,6 @@ class SecureConfigManager:
         self.encrypted_config_file = "config/config.sensitive.json"
         self.key_file = "config/.config_key"
         
-        # Define sensitive fields that should be encrypted
         self.sensitive_fields = {
             'wallet_balance_addresses_with_comments',
             'block_reward_addresses_table',
@@ -119,10 +116,9 @@ class SecureConfigManager:
         # The device key is derived lazily, only if a file written by an older
         # version is encountered. New writes are not encrypted at all.
         #
-        # Deriving it eagerly used to cost an Argon2id pass at every process
-        # start - one to three seconds on a Pi Zero - to protect data against a
-        # key an attacker holding the device can simply recompute. That was
-        # never worth it; see docs/SECURITY_GUIDE.md. Real protection against a
+        # It costs an Argon2id pass, one to three seconds on a Pi Zero, and
+        # protects nothing from an attacker who holds the device and can
+        # recompute it; see docs/SECURITY_GUIDE.md. Real protection against a
         # stolen device is Tang, whose key is not on the card at all.
         #
         # Once every file has been read once and rewritten in the clear, this
@@ -196,11 +192,9 @@ class SecureConfigManager:
         Imported lazily: tang_store imports this module, so a module-level
         import would be circular.
 
-        Only a disabled configuration returns None. An error here used to
-        return None too, which the writer read as "Tang is off" and answered by
-        writing clear text - so a fault anywhere in this path silently undid the
-        sealing of every file it touched. A failure now propagates, because
-        refusing to write is recoverable and quietly unsealing is not.
+        Only a disabled configuration returns None. An error propagates: the
+        writer would take None for "Tang is off" and write clear text, and
+        refusing to write is recoverable while quietly unsealing is not.
         """
         from managers.tang_store import get_shared_store
         store = get_shared_store()
@@ -412,11 +406,9 @@ class SecureConfigManager:
                         fingerprint_data.append(line.strip())
                         break
         except (FileNotFoundError, PermissionError, OSError):
-            # Fallback for non-RPi systems or permission issues
             fingerprint_data.append(platform.node())
         
         try:
-            # MAC address of first network interface
             import psutil
             interfaces = psutil.net_if_addrs()
             for interface_name, addresses in interfaces.items():
@@ -436,20 +428,17 @@ class SecureConfigManager:
             except Exception:
                 fingerprint_data.append(platform.machine())
         
-        # Add system info as additional entropy with error handling
         try:
             fingerprint_data.extend([
                 platform.system(),
                 platform.machine(),
             ])
         except (AttributeError, OSError):
-            # Fallback if platform calls fail
             fingerprint_data.extend([
                 'unknown_system',
                 'unknown_machine',
             ])
         
-        # Ensure we have at least some fingerprint data
         if not fingerprint_data or not any(fingerprint_data):
             fingerprint_data = [
                 'fallback_device',
@@ -457,7 +446,6 @@ class SecureConfigManager:
                 str(int(time.time()) // 86400)  # Day-based fallback
             ]
         
-        # Create hash of all fingerprint data
         fingerprint_str = '|'.join(str(d) for d in fingerprint_data if d)
         return hashlib.sha256(fingerprint_str.encode()).hexdigest()
     
@@ -514,11 +502,9 @@ class SecureConfigManager:
     
     def _ensure_encryption_key(self) -> None:
         """Ensure encryption key exists or create new one."""
-        # Check if we can use cached key
         if os.path.exists(self.key_file):
             current_mtime = os.path.getmtime(self.key_file)
             
-            # Use class-level cached key if available and key file hasn't changed
             if (SecureConfigManager._cached_encryption_key is not None and
                 SecureConfigManager._key_file_mtime == current_mtime):
                 self._encryption_key = SecureConfigManager._cached_encryption_key
@@ -528,7 +514,6 @@ class SecureConfigManager:
                 self._salt = SecureConfigManager._cached_salt
                 return
             
-            # Load existing key
             try:
                 with open(self.key_file, 'rb') as f:
                     salt = f.read(32)  # First 32 bytes are salt
@@ -541,7 +526,6 @@ class SecureConfigManager:
                 # Test key validity
                 Fernet(self._encryption_key)
                 
-                # Cache the key for future instances
                 SecureConfigManager._cached_encryption_key = self._encryption_key
                 SecureConfigManager._key_file_mtime = current_mtime
                 
@@ -549,15 +533,12 @@ class SecureConfigManager:
                 print(f"⚠️ Error loading encryption key: {e}")
                 self._create_new_key()
         else:
-            # Create new key
             self._create_new_key()
     
     def _create_new_key(self) -> None:
         """Create new encryption key and save salt."""
-        # Generate random salt
         salt = os.urandom(32)
 
-        # Derive key from device fingerprint
         self._salt = salt
         SecureConfigManager._cached_salt = salt
         key = self._derive_key_from_device(salt)
@@ -567,10 +548,8 @@ class SecureConfigManager:
         with open(self.key_file, 'wb') as f:
             f.write(salt)
         
-        # Set restrictive permissions on key file
         os.chmod(self.key_file, 0o600)
         
-        # Cache the key for future instances
         SecureConfigManager._cached_encryption_key = self._encryption_key
         SecureConfigManager._key_file_mtime = os.path.getmtime(self.key_file)
         
@@ -673,7 +652,6 @@ class SecureConfigManager:
         if was_readonly:
             subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
         try:
-            # Separate sensitive and non-sensitive data
             secure_config = {}
             public_config = {}
 
@@ -683,19 +661,16 @@ class SecureConfigManager:
                 else:
                     public_config[key] = value
 
-            # Save public config as regular JSON
             atomic_write_json(self.config_file, public_config, indent=2)
 
-            # Always (re)write the encrypted file, even when secure_config is
+            # Always (re)write the sensitive file, even when secure_config is
             # empty. Skipping the write when there's nothing sensitive left
             # (e.g. a factory/delivery-state reset that clears admin_users
             # with no other sensitive field to keep the dict non-empty) would
-            # leave stale credentials sitting in the old encrypted file.
-            # Written in the clear. The device-derived key that used to wrap
-            # this was recomputable by anyone holding the Pi, so it never
-            # defended the case it appeared to. Keeping it would have implied a
-            # protection the scheme could not deliver. Physical protection of
-            # the device, or Tang, is what actually defends this file.
+            # leave stale credentials on disk.
+            # Written in the clear: a device-derived key could be recomputed by
+            # anyone holding the Pi. Physical protection of the device, or
+            # Tang, is what actually defends this file.
             #
             # The separate file still earns its place: it stays 0600 while
             # config.json is group-readable, it is the unit Tang seals, and it
@@ -764,7 +739,6 @@ class SecureConfigManager:
                 elif isinstance(payload, dict):
                     secure_config = payload
             
-            # Merge configurations - sensitive fields from encrypted, non-sensitive from plain
             complete_config = {**public_config, **secure_config}
             
             # print(f"🔓 Loaded secure configuration:")
@@ -810,16 +784,13 @@ class SecureConfigManager:
             return False
         
         try:
-            # Backup original config
             backup_file = self.config_file + '.backup'
             import shutil
             shutil.copy2(self.config_file, backup_file)
             
-            # Load existing config
             with open(self.config_file, 'r') as f:
                 config = json.load(f)
             
-            # Save in secure format
             success = self.save_secure_config(config)
             
             if success:
@@ -859,7 +830,6 @@ class SecureConfigManager:
             except Exception:
                 pass
         
-        # Check file permissions
         for file_path in [self.key_file, self.encrypted_config_file]:
             if os.path.exists(file_path):
                 file_stat = os.stat(file_path)
@@ -875,7 +845,6 @@ def main():
     
     secure_manager = SecureConfigManager()
     
-    # Show security status
     status = secure_manager.get_security_status()
     print("\n💾 Security Status:")
     for key, value in status.items():
@@ -887,7 +856,6 @@ def main():
         for rec in status['recommendations']:
             print(f"   • {rec}")
     
-    # Test migration if plain config exists
     if os.path.exists('config/config.json') and not status['encryption_enabled']:
         print("\n⚙️ Testing migration from plain config...")
         success = secure_manager.migrate_from_plain_config()

@@ -587,13 +587,11 @@ function createHolidayColorGroup() {
         row.className = 'date-color-row';
         row.style.background = bgColor;
 
-        // Theme label spanning full width
         const label = document.createElement('div');
         label.style.cssText = 'width:100%; font-weight:600; font-size:0.95em; margin-bottom:4px; color:var(--text-primary)';
         label.textContent = themeLabel;
         row.appendChild(label);
 
-        // Start color picker
         const startGroup = document.createElement('div');
         startGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
         const startLabel = document.createElement('span');
@@ -605,7 +603,6 @@ function createHolidayColorGroup() {
         startGroup.appendChild(startInput);
         row.appendChild(startGroup);
 
-        // End color picker
         const endGroup = document.createElement('div');
         endGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
         const endLabel = document.createElement('span');
@@ -648,7 +645,6 @@ function createHolidayColorGroup() {
         return { row, previewSpan, hashSpan };
     }
 
-    // Light theme row (first)
     const { row: lightRow, previewSpan: lightSpan, hashSpan: lightHashSpan } = buildRow(
         t.holiday_color_light_theme || 'Light Theme',
         'color_holiday_start_light', 'color_holiday_end_light',
@@ -657,7 +653,6 @@ function createHolidayColorGroup() {
     );
     wrapper.appendChild(lightRow);
 
-    // Dark theme row (second)
     const { row: darkRow, previewSpan: darkSpan, hashSpan: darkHashSpan } = buildRow(
         t.holiday_color_dark_theme || 'Dark Theme',
         'color_holiday_start_dark', 'color_holiday_end_dark',
@@ -1308,9 +1303,8 @@ function createBlockHeightColorGroup() {
         'Drag to try a fee. The top of the digits holds the fee you started from, so the gradient shows the move — the same way the panel shows one block against the last.';
     sliderWrap.appendChild(sliderHint);
 
-    // Where the median actually is, and how much history it rests on. The one
-    // number the color is judged against was previously readable only by
-    // reverse-engineering an example fee.
+    // Where the median actually is, and how much history it rests on: the
+    // color is judged against this number.
     const medianLine = document.createElement('span');
     medianLine.style.cssText = 'font-size:0.76em; color:var(--text-secondary); opacity:.8;';
     sliderWrap.appendChild(medianLine);
@@ -1436,8 +1430,7 @@ function createBlockHeightColorGroup() {
     // `{reseat: true}`: the scale itself has changed under the panel - a
     // different fee tier was picked, or a block landed and brought new fees and
     // possibly a new median with it. The tier is re-read and both ends of the
-    // gradient are put back on the fees that tier is now between, because the
-    // pair shown before belonged to a scale that no longer exists.
+    // gradient are put back on the fees that tier is now between.
     window._refreshBlockHeightPreview = (opts) => {
         if (opts && opts.reseat) {
             readTier();
@@ -1457,7 +1450,6 @@ function createColorSelect(value) {
     const container = document.createElement('div');
     container.className = 'color-select-container';
     
-    // Create the select button
     const selectButton = document.createElement('div');
     selectButton.className = 'form-select color-select-trigger';
     selectButton.style.cursor = 'pointer';
@@ -1466,7 +1458,6 @@ function createColorSelect(value) {
     selectButton.style.alignItems = 'center';
     selectButton.style.gap = '8px';
     
-    // Create dropdown list
     const dropdownList = document.createElement('div');
     dropdownList.className = 'color-select-options';
     dropdownList.style.display = 'none';
@@ -1484,7 +1475,6 @@ function createColorSelect(value) {
     
     container.style.position = 'relative';
     
-    // Find the currently selected option
     let currentOption = colorOptions.find(opt => opt.value === value) || colorOptions[0];
     
     // Set initial button content
@@ -1509,7 +1499,6 @@ function createColorSelect(value) {
     
     updateButtonDisplay(currentOption);
     
-    // Group colors by category
     const colorsByCategory = {};
     colorOptions.forEach(option => {
         if (!colorsByCategory[option.category]) {
@@ -1518,9 +1507,7 @@ function createColorSelect(value) {
         colorsByCategory[option.category].push(option);
     });
     
-    // Create options grouped by category
     Object.keys(colorsByCategory).forEach(category => {
-        // Add category header
         const categoryHeader = document.createElement('div');
         categoryHeader.className = 'color-category-header';
         categoryHeader.textContent = category;
@@ -1532,7 +1519,6 @@ function createColorSelect(value) {
         categoryHeader.style.borderBottom = '1px solid #eee';
         dropdownList.appendChild(categoryHeader);
         
-        // Add colors in this category
         colorsByCategory[category].forEach(option => {
             const optionDiv = document.createElement('div');
             optionDiv.className = 'color-select-option';
@@ -1544,7 +1530,6 @@ function createColorSelect(value) {
             optionDiv.style.borderBottom = '1px solid var(--border-color)';
             optionDiv.setAttribute('data-value', option.value);
             
-            // Create color preview dot
             const colorDot = document.createElement('div');
             colorDot.style.width = '16px';
             colorDot.style.height = '16px';
@@ -1559,7 +1544,6 @@ function createColorSelect(value) {
             optionDiv.appendChild(colorDot);
             optionDiv.appendChild(label);
             
-            // Mark current selection
             if (option.value === value) {
                 optionDiv.classList.add('selected');
                 optionDiv.style.backgroundColor = '#e3f2fd';
@@ -1578,28 +1562,22 @@ function createColorSelect(value) {
                 }
             });
             
-            // Add click handler
             optionDiv.addEventListener('click', function(e) {
                 e.stopPropagation();
                 
-                // Remove selected class from all options
                 dropdownList.querySelectorAll('.color-select-option').forEach(opt => {
                     opt.classList.remove('selected');
                     opt.style.backgroundColor = '';
                 });
                 
-                // Add selected class to clicked option
                 optionDiv.classList.add('selected');
                 optionDiv.style.backgroundColor = '#e3f2fd';
                 
-                // Update button display
                 updateButtonDisplay(option);
                 
-                // Update hidden input
                 hiddenInput.value = option.value;
                 currentOption = option;
                 
-                // Hide dropdown
                 dropdownList.style.display = 'none';
                 container.classList.remove('open');
                 
@@ -1612,12 +1590,10 @@ function createColorSelect(value) {
         });
     });
     
-    // Create hidden input for form compatibility
     const hiddenInput = document.createElement('input');
     hiddenInput.type = 'hidden';
     hiddenInput.value = value || (colorOptions[0] ? colorOptions[0].value : '');
     
-    // Toggle dropdown on button click
     selectButton.addEventListener('click', function(e) {
         e.stopPropagation();
         
@@ -1640,7 +1616,6 @@ function createColorSelect(value) {
         }
     });
     
-    // Close dropdown when clicking outside
     document.addEventListener('click', function() {
         dropdownList.style.display = 'none';
         container.classList.remove('open');
@@ -1726,7 +1701,6 @@ function createBooleanSwitch(value) {
     container.appendChild(switchEl);
     container.appendChild(label);
     
-    // Add getter for value
     container.getValue = () => {
         return switchEl.classList.contains('active');
     };
@@ -1758,7 +1732,6 @@ function createToggleGroup(options, value) {
         const tooltipText = option._tk ? (window.translations?.[option._tk] || '') : '';
         if (tooltipText) button.title = tooltipText;
 
-        // Create proper icon HTML if icon is provided
         if (option.icon) {
             const iconImg = document.createElement('img');
             iconImg.src = option.icon;
@@ -1804,7 +1777,6 @@ function createTagsInput(values, placeholder) {
     const container = document.createElement('div');
     container.className = 'tags-input';
     
-    // Add existing tags
     values.forEach(value => addTag(container, value));
     
     const input = document.createElement('input');
@@ -1855,7 +1827,6 @@ function createTagsInput(values, placeholder) {
             const parts = value.split(/[,;]+/);
             const lastPart = parts.pop(); // Keep the last part in input
             
-            // Add all complete parts as tags
             parts.forEach(part => {
                 const trimmed = part.trim();
                 if (trimmed) {
@@ -1899,7 +1870,6 @@ function createTagsInput(values, placeholder) {
     
     container.appendChild(input);
     
-    // Create add button for mobile devices
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.className = 'tag-add-button';
@@ -1910,12 +1880,10 @@ function createTagsInput(values, placeholder) {
     addIcon.setAttribute('aria-hidden', 'true');
     addButton.appendChild(addIcon);
 
-    // Enable/disable add button based on input content
     input.addEventListener('input', () => {
         addButton.disabled = !input.value.trim();
     });
 
-    // Add button click handler
     addButton.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1938,20 +1906,17 @@ function createTagsInput(values, placeholder) {
             .filter(tag => tag); // Remove empty strings
     };
     
-    // Add value property for compatibility
     Object.defineProperty(container, 'value', {
         get: () => container.getValue(),
         set: (newValues) => {
             // Clear existing tags
             container.querySelectorAll('.tag').forEach(tag => tag.remove());
-            // Add new tags
             if (Array.isArray(newValues)) {
                 newValues.forEach(value => addTag(container, value));
             }
         }
     });
     
-    // Add addEventListener method for compatibility
     container.addEventListener = function(event, handler) {
         container.addEventListener(event, handler);
     };
@@ -1981,8 +1946,8 @@ function addTag(container, value) {
     
     const tag = document.createElement('div');
     tag.className = 'tag';
-    // `value` is user-entered and was previously parsed as HTML here.
-    // append() with a string creates a text node, so it stays inert.
+    // `value` is user-entered. append() with a string creates a text node, so
+    // it is never parsed as HTML.
     tag.append(value + ' ');
     const tagRemoveBtn = document.createElement('button');
     tagRemoveBtn.type = 'button';
@@ -1990,7 +1955,6 @@ function addTag(container, value) {
     tagRemoveBtn.textContent = '×';
     tag.appendChild(tagRemoveBtn);
     
-    // Handle tag removal
     tag.querySelector('.tag-remove').addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -2029,14 +1993,12 @@ function createWalletTableInput(values, field) {
         container.dataset = {};
     }
     
-    // Create table
     const table = document.createElement('table');
     table.className = 'wallet-table';
     table.style.width = '100%';
     table.style.borderCollapse = 'collapse';
     table.style.marginBottom = '15px';
     
-    // Create table header
     const thead = document.createElement('thead');
     const headerRow = document.createElement('tr');
     
@@ -2102,14 +2064,11 @@ function createWalletTableInput(values, field) {
     thead.appendChild(headerRow);
     table.appendChild(thead);
     
-    // Create table body
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
     
-    // Add existing wallet entries
     values.forEach(entry => addWalletTableRow(tbody, entry));
     
-    // Function to update table visibility
     function updateTableVisibility() {
         const hasRows = tbody.querySelectorAll('tr').length > 0;
         table.style.display = hasRows ? 'table' : 'none';
@@ -2118,12 +2077,10 @@ function createWalletTableInput(values, field) {
     // Store reference for row removal callback
     container._updateTableVisibility = updateTableVisibility;
     
-    // Initial visibility update
     updateTableVisibility();
     
     container.appendChild(table);
     
-    // Create add button
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.className = 'btn btn-outline-primary wallet-add-btn';
@@ -2207,7 +2164,6 @@ function createWalletTableInput(values, field) {
         }
     });
 
-    // Cache wipe button
     const clearCacheButton = document.createElement('button');
     clearCacheButton.type = 'button';
     clearCacheButton.className = 'btn btn-outline-primary wallet-clear-cache-btn';
@@ -2230,13 +2186,10 @@ function createWalletTableInput(values, field) {
                 // Suppress incoming wallet socket updates while clearing
                 window._suppressWalletUpdates = true;
                 try {
-                    // Clear wallet table rows and hide table
                     tbody.innerHTML = '';
                     updateTableVisibility();
-                    // Update config
                     if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
-                    // Save the cleared wallet list
-                    await saveConfigurationSilent({ ...currentConfig, wallet_balance_addresses_with_comments: [] });
+                    if (!await postConfig({ wallet_balance_addresses_with_comments: [] })) return;
                     // Clear again in case a socket event repopulated rows during save
                     tbody.innerHTML = '';
                     updateTableVisibility();
@@ -2292,13 +2245,11 @@ function createWalletTableInput(values, field) {
         }).filter(entry => entry !== null);
     };
     
-    // Add value property for compatibility
     Object.defineProperty(container, 'value', {
         get: () => container.getValue(),
         set: (newValues) => {
             // Clear existing rows
             tbody.innerHTML = '';
-            // Add new rows
             if (Array.isArray(newValues)) {
                 newValues.forEach(entry => addWalletTableRow(tbody, entry));
 
@@ -2316,7 +2267,6 @@ function createWalletTableInput(values, field) {
 function addWalletTableRow(tbody, entry) {
     const row = document.createElement('tr');
     
-    // Address cell
     const addressCell = document.createElement('td');
     addressCell.style.padding = '8px';
     addressCell.style.border = '1px solid var(--border-subtle)';
@@ -2340,7 +2290,6 @@ function addWalletTableRow(tbody, entry) {
     addressCell.appendChild(addressInput);
     _addAddressMaskOverlay(addressInput);
 
-    // Comment cell
     const commentCell = document.createElement('td');
     commentCell.style.padding = '8px';
     commentCell.style.border = '1px solid var(--border-subtle)';
@@ -2360,7 +2309,6 @@ function addWalletTableRow(tbody, entry) {
     
     commentCell.appendChild(commentInput);
     
-    // Balance cell
     const balanceCell = document.createElement('td');
     balanceCell.style.padding = '8px';
     balanceCell.style.border = '1px solid var(--border-subtle)';
@@ -2376,7 +2324,6 @@ function addWalletTableRow(tbody, entry) {
     
     balanceCell.appendChild(balanceDisplay);
     
-    // Actions cell
     const actionsCell = document.createElement('td');
     actionsCell.style.padding = '8px';
     actionsCell.style.border = '1px solid var(--border-subtle)';
@@ -2410,7 +2357,6 @@ function addWalletTableRow(tbody, entry) {
         e.preventDefault();
         row.remove();
         _updateFormValidity();
-        // Update table visibility after removing row
         const container = tbody.closest('.wallet-table-container');
         if (container && container._updateTableVisibility) {
             container._updateTableVisibility();
@@ -2452,14 +2398,12 @@ function createBitaxeTableInput(values, field) {
         container.dataset = {};
     }
     
-    // Create table
     const table = document.createElement('table');
     table.className = 'wallet-table'; // Reuse wallet table styling
     table.style.width = '100%';
     table.style.borderCollapse = 'collapse';
     table.style.marginBottom = '15px';
     
-    // Create table header
     const thead = document.createElement('thead');
     const headerRow = document.createElement('tr');
     
@@ -2522,14 +2466,11 @@ function createBitaxeTableInput(values, field) {
     thead.appendChild(headerRow);
     table.appendChild(thead);
     
-    // Create table body
     const tbody = document.createElement('tbody');
     table.appendChild(tbody);
     
-    // Add existing bitaxe entries
     values.forEach(entry => addBitaxeTableRow(tbody, entry));
     
-    // Function to update table visibility
     function updateTableVisibility() {
         const hasRows = tbody.querySelectorAll('tr').length > 0;
         table.style.display = hasRows ? 'table' : 'none';
@@ -2538,12 +2479,10 @@ function createBitaxeTableInput(values, field) {
     // Store reference for row removal callback
     container._updateTableVisibility = updateTableVisibility;
     
-    // Initial visibility update
     updateTableVisibility();
     
     container.appendChild(table);
     
-    // Create add button
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.className = 'btn btn-outline-primary bitaxe-add-btn';
@@ -2578,14 +2517,12 @@ function createBitaxeTableInput(values, field) {
         }).filter(entry => entry !== null);
     };
     
-    // Add value property for compatibility
     Object.defineProperty(container, 'value', {
         get: () => container.getValue(),
         set: (newValues) => {
 
             // Clear existing rows
             tbody.innerHTML = '';
-            // Add new rows
             if (Array.isArray(newValues)) {
                 newValues.forEach(entry => addBitaxeTableRow(tbody, entry));
             } else {
@@ -2599,7 +2536,6 @@ function createBitaxeTableInput(values, field) {
 function addBitaxeTableRow(tbody, entry) {
     const row = document.createElement('tr');
     
-    // Address cell
     const addressCell = document.createElement('td');
     addressCell.style.padding = '8px';
     addressCell.style.border = '1px solid var(--border-subtle)';
@@ -2654,7 +2590,6 @@ function addBitaxeTableRow(tbody, entry) {
         }
     });
 
-    // Comment cell
     const commentCell = document.createElement('td');
     commentCell.style.padding = '8px';
     commentCell.style.border = '1px solid var(--border-subtle)';
@@ -2674,7 +2609,6 @@ function addBitaxeTableRow(tbody, entry) {
     
     commentCell.appendChild(commentInput);
 
-    // Hashrate cell
     const hashrateCell = document.createElement('td');
     hashrateCell.style.padding = '8px';
     hashrateCell.style.border = '1px solid var(--border-subtle)';
@@ -2689,7 +2623,6 @@ function addBitaxeTableRow(tbody, entry) {
     hashrateDisplay.style.color = 'var(--text-muted)';
     hashrateCell.appendChild(hashrateDisplay);
 
-    // Best Difficulty cell
     const bestDiffCell = document.createElement('td');
     bestDiffCell.style.padding = '8px';
     bestDiffCell.style.border = '1px solid var(--border-subtle)';
@@ -2741,7 +2674,6 @@ function addBitaxeTableRow(tbody, entry) {
         fetchBitaxeMinerInfo(entry.address, bestDiffDisplay, hashrateDisplay);
     }
 
-    // Actions cell
     const actionsCell = document.createElement('td');
     actionsCell.style.padding = '8px';
     actionsCell.style.border = '1px solid var(--border-subtle)';
@@ -2775,7 +2707,6 @@ function addBitaxeTableRow(tbody, entry) {
         e.preventDefault();
         row.remove();
         _updateFormValidity();
-        // Update table visibility after removing row
         const container = tbody.closest('.bitaxe-table-container');
         if (container && container._updateTableVisibility) {
             container._updateTableVisibility();
@@ -2789,7 +2720,6 @@ function addBitaxeTableRow(tbody, entry) {
 
     actionsCell.appendChild(removeButton);
 
-    // Assemble row
     row.appendChild(addressCell);
     row.appendChild(linkCell);
     row.appendChild(commentCell);
@@ -2808,14 +2738,12 @@ function createBlockRewardTableInput(values, field) {
         container.dataset = {};
     }
     
-    // Create table
     const table = document.createElement('table');
     table.className = 'wallet-table'; // Reuse wallet table styling
     table.style.width = '100%';
     table.style.borderCollapse = 'collapse';
     table.style.marginBottom = '15px';
     
-    // Create table header
     const thead = document.createElement('thead');
     const headerRow = document.createElement('tr');
     
@@ -2858,15 +2786,12 @@ function createBlockRewardTableInput(values, field) {
     headerRow.appendChild(actionsHeader);
     thead.appendChild(headerRow);
     
-    // Create table body
     const tbody = document.createElement('tbody');
     
-    // Add existing entries
     values.forEach(entry => {
         addBlockRewardTableRow(tbody, entry);
     });
     
-    // Function to update table visibility
     function updateTableVisibility() {
         const hasRows = tbody.querySelectorAll('tr').length > 0;
         table.style.display = hasRows ? 'table' : 'none';
@@ -2875,13 +2800,11 @@ function createBlockRewardTableInput(values, field) {
     // Store reference for row removal callback
     container._updateTableVisibility = updateTableVisibility;
     
-    // Initial visibility update
     updateTableVisibility();
     
     table.appendChild(thead);
     table.appendChild(tbody);
     
-    // Create add button
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.className = 'btn btn-outline-success block-reward-add-btn';
@@ -2898,7 +2821,6 @@ function createBlockRewardTableInput(values, field) {
         updateTableVisibility();
     });
     
-    // Clear block reward data button
     const clearRewardButton = document.createElement('button');
     clearRewardButton.type = 'button';
     clearRewardButton.className = 'btn btn-outline-primary wallet-clear-cache-btn';
@@ -2917,7 +2839,7 @@ function createBlockRewardTableInput(values, field) {
         tbody.innerHTML = '';
         updateTableVisibility();
         if (currentConfig) currentConfig.block_reward_addresses_table = [];
-        await saveConfigurationSilent({ ...currentConfig, block_reward_addresses_table: [] });
+        if (!await postConfig({ block_reward_addresses_table: [] })) return;
         showNotification(t.clear_block_reward_data_success || 'Block reward data cleared successfully', 'success');
         _markClean();
     });
@@ -2958,7 +2880,6 @@ function createBlockRewardTableInput(values, field) {
                 // Clear existing rows
                 tbody.innerHTML = '';
                 
-                // Add new rows
                 newValues.forEach(entry => {
                     if (entry && typeof entry === 'object') {
                         addBlockRewardTableRow(tbody, entry);
@@ -2999,7 +2920,6 @@ function createBlockRewardTableInput(values, field) {
 function addBlockRewardTableRow(tbody, entry) {
     const row = document.createElement('tr');
     
-    // Address cell
     const addressCell = document.createElement('td');
     addressCell.style.padding = '8px';
     addressCell.style.border = '1px solid var(--border-subtle)';
@@ -3022,7 +2942,6 @@ function addBlockRewardTableRow(tbody, entry) {
     addressCell.appendChild(addressInput);
     _addAddressMaskOverlay(addressInput);
     
-    // Comment cell
     const commentCell = document.createElement('td');
     commentCell.style.padding = '8px';
     commentCell.style.border = '1px solid var(--border-subtle)';
@@ -3041,7 +2960,6 @@ function addBlockRewardTableRow(tbody, entry) {
     
     commentCell.appendChild(commentInput);
     
-    // Found blocks cell
     const foundBlocksCell = document.createElement('td');
     foundBlocksCell.style.padding = '8px';
     foundBlocksCell.style.border = '1px solid var(--border-subtle)';
@@ -3052,7 +2970,6 @@ function addBlockRewardTableRow(tbody, entry) {
     foundBlocksCell.textContent = '-';
     foundBlocksCell.setAttribute('data-address', entry.address || '');
     
-    // Actions cell
     const actionsCell = document.createElement('td');
     actionsCell.style.padding = '8px';
     actionsCell.style.border = '1px solid var(--border-subtle)';
@@ -3085,7 +3002,6 @@ function addBlockRewardTableRow(tbody, entry) {
     removeButton.addEventListener('click', () => {
         row.remove();
         _updateFormValidity();
-        // Update table visibility after removing row
         const container = tbody.closest('.block-reward-table-container');
         if (container && container._updateTableVisibility) {
             container._updateTableVisibility();
@@ -3094,7 +3010,6 @@ function addBlockRewardTableRow(tbody, entry) {
     
     actionsCell.appendChild(removeButton);
     
-    // Update found blocks cell when address changes
     addressInput.addEventListener('input', () => {
         const newAddress = addressInput.value.trim();
         foundBlocksCell.setAttribute('data-address', newAddress);
@@ -3107,7 +3022,6 @@ function addBlockRewardTableRow(tbody, entry) {
         }
     });
     
-    // Load initial found blocks count if address exists
     if (entry.address) {
         foundBlocksCell.textContent = '...';
         fetchFoundBlocksCount(entry.address, foundBlocksCell);
@@ -3188,7 +3102,6 @@ function createMemeManagementInterface(field) {
     const container = document.createElement('div');
     container.className = 'meme-management-container';
     
-    // Upload section
     const uploadSection = document.createElement('div');
     uploadSection.className = 'form-group';
     uploadSection.style.marginBottom = '30px';
@@ -3224,7 +3137,6 @@ function createMemeManagementInterface(field) {
     uploadSection.appendChild(uploadArea);
     uploadSection.appendChild(uploadProgress);
     
-    // Current memes section
     const memesSection = document.createElement('div');
     memesSection.className = 'form-group';
     
@@ -3233,7 +3145,6 @@ function createMemeManagementInterface(field) {
     memesLabel.innerHTML = `${window.translations?.current_memes || 'Current Memes'} <span id="meme-image-count" style="color: var(--text-secondary); font-weight: 400;"></span>`;
     memesSection.appendChild(memesLabel);
 
-    // Search input for filtering by tag/filename
     const searchInput = document.createElement('input');
     searchInput.type = 'text';
     searchInput.className = 'form-input';

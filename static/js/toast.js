@@ -264,7 +264,6 @@
         warning: { name: 'error', variant: 'accent' }
     };
 
-    // Drop-in replacement for the old showNotification(message, type, duration)
     window.showNotification = function (message, type, duration) {
         if (!type) type = 'info';
         if (!duration) duration = 5000;

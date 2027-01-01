@@ -45,26 +45,22 @@ def _count(n, singular, plural=None):
     return f"{n} {singular if n == 1 else (plural or singular + 's')}"
 
 
-# Optional import for secure config - graceful fallback if not available
 try:
     from managers.secure_config_manager import SecureConfigManager
     SECURE_CONFIG_AVAILABLE = True
 except ImportError:
     SECURE_CONFIG_AVAILABLE = False
 
-# Optional import for privacy utilities - graceful fallback if not available
 try:
     from privacy_utils import BitcoinPrivacyMasker, print_privacy_safe
     PRIVACY_UTILS_AVAILABLE = True
 except ImportError:
     PRIVACY_UTILS_AVAILABLE = False
-    # Fallback to regular print if privacy utils not available
     def print_privacy_safe(message, **kwargs):
         print(message)
 
 from lib.address_derivation import AddressDerivation
 
-# Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # XPUB Derivation Constants - Technical parameters that rarely need changing
@@ -132,28 +128,24 @@ PUBLIC_LOOKUP_COST_SECS = max(
 # one or it is still running when the next arrives.
 PUBLIC_POLL_BUDGET_SECS = 240
 
-# Optional import for async cache - graceful fallback if not available
 try:
     from managers.config_observer import get_async_cache_manager
     ASYNC_CACHE_AVAILABLE = True
 except ImportError:
     ASYNC_CACHE_AVAILABLE = False
 
-# Optional import for secure cache - graceful fallback if not available
 try:
     from managers.secure_cache_manager import SecureCacheManager
     SECURE_CACHE_AVAILABLE = True
 except ImportError:
     SECURE_CACHE_AVAILABLE = False
 
-# Optional import for unified secure cache - graceful fallback if not available
 try:
     from managers.unified_secure_cache import get_unified_cache
     UNIFIED_CACHE_AVAILABLE = True
 except ImportError:
     UNIFIED_CACHE_AVAILABLE = False
 
-# Import mempool API for address stats
 from lib.btc_price_api import BitcoinPriceAPI
 
 
@@ -336,14 +328,12 @@ class WalletBalanceAPI:
         # -1 = nothing logged yet, so the first result always reports.
         self._last_logged_entry_count = -1
 
-        # Initialize secure configuration manager
         if SECURE_CONFIG_AVAILABLE:
             self.secure_config_manager = SecureConfigManager()
         else:
             self.secure_config_manager = None
             print("⚠️ Secure configuration unavailable - using fallback mode")
         
-        # Get mempool configuration with HTTPS support
         mempool_host = self.config.get("mempool_host", "127.0.0.1")
         mempool_port = self.config.get("mempool_rest_port", 443)
         mempool_use_https = self.config.get("mempool_use_https", False)
@@ -355,7 +345,6 @@ class WalletBalanceAPI:
         # queries derived addresses, so it is the one that matters most for privacy.
         self.mempool_proxies = build_mempool_proxies(self.config)
 
-        # Initialize requests session with robust retry logic
         self.session = requests.Session()
         self.session.headers['User-Agent'] = 'python-requests'
         # Set once on the session so every address lookup inherits it.
@@ -371,7 +360,6 @@ class WalletBalanceAPI:
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
         
-        # Initialize address derivation with caching
         self.address_derivation = AddressDerivation()
         
         # Add lock to prevent concurrent balance fetching
@@ -381,7 +369,6 @@ class WalletBalanceAPI:
         self._last_scanned_block = None
         
         
-        # Balance caching with timestamps
         self._balance_cache = {}
         self._balance_cache_timeout = 60  # Cache balance for 60 seconds by default
         
@@ -414,15 +401,9 @@ class WalletBalanceAPI:
         self.bootstrap_max_addresses = int(self.config.get('xpub_bootstrap_max_addresses',
                                                            XPUB_BOOTSTRAP_MAX_ADDRESSES))
         
-        # Debug gap limit settings - only show if this API will actually be used
-        # Note: This message is logged at init time, actual usage determined by config later
-        
-        
-        # Set up caching strategy
         self.use_async_cache = use_async_cache and ASYNC_CACHE_AVAILABLE
         self.use_unified_cache = UNIFIED_CACHE_AVAILABLE
         
-        # Always try to initialize unified cache for wallet balance cache
         if self.use_unified_cache:
             try:
                 self.unified_cache = get_unified_cache()
@@ -438,7 +419,6 @@ class WalletBalanceAPI:
         
         # Always initialize fallback cache (needed for _get_cached_addresses method)
         if not self.use_async_cache:
-            # Fallback to individual secure cache or empty cache for address data
             self.cache_file = "cache/wallet_address_cache.json"
             
             if SECURE_CACHE_AVAILABLE:
@@ -448,7 +428,6 @@ class WalletBalanceAPI:
                 print("❌ Secure cache unavailable - using empty cache")
                 self.address_cache = {}
         else:
-            # Initialize empty fallback cache for compatibility
             self.address_cache = {}
             self.cache_file = "cache/wallet_address_cache.json"
 
@@ -733,6 +712,22 @@ class WalletBalanceAPI:
             # list left behind by an earlier derivation scheme.
             self.async_cache_manager.invalidate_cache(f"{xpub}:")
 
+    def clear_caches(self) -> List[str]:
+        """Forget every balance and derived address, stored and in memory.
+
+        Returns the names of the stored sections that were cleared.
+        """
+        self._wallet_cache = None
+        self._balance_cache = {}
+        if self.use_async_cache:
+            self.async_cache_manager.invalidate_cache()
+        if not self.use_unified_cache:
+            return []
+        sections = ['wallet_balance_cache', 'optimized_balance_cache']
+        for section in sections:
+            self.unified_cache.clear_cache(section)
+        return sections
+
     def scan_in_progress(self) -> bool:
         """True while a balance fetch is running."""
         return self._fetch_lock.locked()
@@ -805,11 +800,9 @@ class WalletBalanceAPI:
         
         try:
             if self.use_unified_cache:
-                # Load from unified secure cache
                 optimized_cache = self.unified_cache.get_cache("optimized_balance_cache")
                 return optimized_cache.get(cache_key)
             else:
-                # Fallback to individual file
                 cache_file = "cache/optimized_balance_cache.json"
                 if os.path.exists(cache_file):
                     with open(cache_file, 'r') as f:
@@ -826,27 +819,21 @@ class WalletBalanceAPI:
         
         try:
             if self.use_unified_cache:
-                # Save to unified secure cache
                 optimized_cache = self.unified_cache.get_cache("optimized_balance_cache")
                 optimized_cache[cache_key] = cache_data
                 self.unified_cache.set_cache("optimized_balance_cache", optimized_cache)
             else:
-                # Fallback to individual file
                 cache_file = "cache/optimized_balance_cache.json"
                 
-                # Ensure cache directory exists
                 os.makedirs(os.path.dirname(cache_file), exist_ok=True)
                 
-                # Load existing cache
                 existing_cache = {}
                 if os.path.exists(cache_file):
                     with open(cache_file, 'r') as f:
                         existing_cache = json.load(f)
                 
-                # Update cache
                 existing_cache[cache_key] = cache_data
                 
-                # Save updated cache
                 with open(cache_file, 'w') as f:
                     json.dump(existing_cache, f, indent=2)
                 
@@ -906,7 +893,6 @@ class WalletBalanceAPI:
 
         except Exception as e:
             print(f"⚠️ Error in optimized balance calculation: {e}")
-            # Fallback to regular balance calculation
             return self.get_xpub_balance(xpub, startup_mode)
 
     def _scan_covers_more_addresses(self, xpub: str, cache: Dict) -> bool:
@@ -1057,7 +1043,6 @@ class WalletBalanceAPI:
     def _save_address_cache(self) -> bool:
         """Save address derivation cache to file."""
         if hasattr(self, 'secure_cache_manager') and SECURE_CACHE_AVAILABLE:
-            # Use secure cache manager
             return self.secure_cache_manager.save_cache(self.address_cache)
         else:
             print("❌ Secure cache manager not available - cannot save cache")
@@ -1074,12 +1059,10 @@ class WalletBalanceAPI:
         
         if cache_key in self.address_cache:
             cached_entry = self.address_cache[cache_key]
-            # Verify cache entry is valid
             if (cached_entry.get("count") == count and 
                 cached_entry.get("start_index") == start_index and
                 "addresses" in cached_entry):
                 
-                # Convert back to tuples
                 return [(addr, idx) for addr, idx in cached_entry["addresses"]]
         
         return None
@@ -1111,67 +1094,41 @@ class WalletBalanceAPI:
         Returns:
             Dict with conflict details if conflicts exist, None if no conflicts
         """
-        try:
-            # Separate XPUBs/ZPUBs and regular addresses
-            user_xpubs = [entry for entry in wallet_entries if entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
-            user_addresses = [entry for entry in wallet_entries if not entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
-            
-            if not user_xpubs or not user_addresses:
-                return None  # No potential for conflicts
-            
-            
-            # Map each derived address to its source XPUB/ZPUB
-            address_to_xpub = {}
-            conflicts = []
-            
-            for xpub in user_xpubs:
-                try:
-                    derived_addresses = self.get_xpub_addresses(xpub)
-                    xpub_short = f"{'zpub' if xpub.lower().startswith('zpub') else 'xpub'}...{xpub[-8:]}"
-                    
-                    # Check each user address against derived addresses
-                    for user_addr in user_addresses:
-                        if user_addr in derived_addresses:
-                            conflicts.append({
-                                "address": user_addr,
-                                "xpub": xpub,
-                                "xpub_short": xpub_short,
-                                "derivation_index": None  # Will be filled below
-                            })
-                            address_to_xpub[user_addr] = xpub
-                    
-                    # For conflicts, find the derivation index
-                    if conflicts:
-                        derivation_count = 20
-                        # Both chains: a manually added address can just as
-                        # easily be one of the wallet's change addresses.
-                        addr_to_index = {}
-                        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
-                            for addr, idx in self.address_derivation.derive_addresses(
-                                    xpub, derivation_count, chain=chain):
-                                addr_to_index.setdefault(addr, idx)
-                        
-                        for conflict in conflicts:
-                            if conflict["xpub"] == xpub and conflict["address"] in addr_to_index:
-                                conflict["derivation_index"] = addr_to_index[conflict["address"]]
-                
-                except Exception as e:
-                    print(f"⚠️ Error checking conflicts for {xpub[:20]}...: {e}")
-                    continue
-            
-            if conflicts:
-                return {
-                    "has_conflicts": True,
-                    "conflicts": conflicts,
-                    "total_conflicts": len(conflicts),
-                    "error_message": self._format_conflict_error(conflicts)
-                }
-            
+        xpubs = [entry for entry in wallet_entries if entry.lower().startswith(EXTENDED_KEY_PREFIXES)]
+        addresses = [entry for entry in wallet_entries if entry not in xpubs]
+        if not xpubs or not addresses:
             return None
-            
-        except Exception as e:
-            print(f"⚠️ Error detecting address conflicts: {e}")
+
+        conflicts = []
+        for xpub in xpubs:
+            try:
+                conflicts += self._conflicts_with_xpub(xpub, addresses)
+            except Exception as e:
+                print(f"⚠️ Error checking conflicts for {xpub[:20]}...: {e}")
+        if not conflicts:
             return None
+        return {
+            "has_conflicts": True,
+            "conflicts": conflicts,
+            "total_conflicts": len(conflicts),
+            "error_message": self._format_conflict_error(conflicts)
+        }
+
+    def _conflicts_with_xpub(self, xpub: str, addresses: List[str]) -> List[Dict]:
+        """The addresses that an extended key derives as well."""
+        derived = self.get_xpub_addresses(xpub)
+        duplicates = [address for address in addresses if address in derived]
+        if not duplicates:
+            return []
+        # Both chains: a manually added address can just as easily be one of
+        # the wallet's change addresses.
+        index_of = {}
+        for chain in (AddressDerivation.CHAIN_RECEIVE, AddressDerivation.CHAIN_CHANGE):
+            for address, index in self.address_derivation.derive_addresses(xpub, 20, chain=chain):
+                index_of.setdefault(address, index)
+        kind = 'zpub' if xpub.lower().startswith('zpub') else 'xpub'
+        return [{"address": address, "xpub": xpub, "xpub_short": f"{kind}...{xpub[-8:]}",
+                 "derivation_index": index_of.get(address)} for address in duplicates]
     
     def _format_conflict_error(self, conflicts: List[Dict]) -> str:
         """
@@ -1241,10 +1198,8 @@ class WalletBalanceAPI:
                 
                 return set(address_list)
             
-            # Fallback to regular derivation
             derivation_count = 20
             
-            # Use async cache if available
             if self.use_async_cache:
                 return self._get_addresses_with_async_cache(xpub, derivation_count)
             else:
@@ -1257,13 +1212,11 @@ class WalletBalanceAPI:
     def _get_addresses_with_async_cache(self, xpub: str, derivation_count: int) -> Set[str]:
         """Get addresses using async cache manager."""
         
-        # If gap limit detection is enabled, check for cached gap limit results first
         if self.enable_gap_limit:
             cached_addresses = self._get_cached_address_list(xpub)
             if cached_addresses:
                 return set(cached_addresses)
 
-            # No cached results - run gap limit detection
             start_time = time.time()
             
             try:
@@ -1290,17 +1243,14 @@ class WalletBalanceAPI:
             print(f"🚀 Async cache HIT for {xpub[:20]}... ({_count(derivation_count, 'address', 'addresses')})")
             return set(cached_addresses)
         
-        # Cache miss - derive addresses and cache them
         print(f"💻 Async cache MISS for {xpub[:20]}... - deriving {_count(derivation_count, 'address', 'addresses')}...")
         start_time = time.time()
         
         derived_addresses = self._derive_both_chains(xpub, derivation_count)
         derivation_time = time.time() - start_time
         
-        # Convert to address list for caching
         address_list = [addr for addr, idx in derived_addresses]
         
-        # Store in async cache
         self.async_cache_manager.cache_addresses(cache_key, address_list)
         print(f"💾 Async cached {_count(len(address_list), 'address', 'addresses')} (derived in {derivation_time:.3f}s)")
         
@@ -1308,14 +1258,12 @@ class WalletBalanceAPI:
     
     def _get_addresses_with_simple_cache(self, xpub: str, derivation_count: int) -> Set[str]:
         """Get addresses using simple cache (fallback)."""
-        # Try to get from cache first
         cached_addresses = self._get_cached_addresses(xpub, derivation_count)
         
         if cached_addresses is not None:
             print(f"🚀 Simple cache HIT for {xpub[:20]}... ({_count(derivation_count, 'address', 'addresses')})")
             return {addr for addr, idx in cached_addresses}
         
-        # Cache miss - derive addresses
         print(f"💾 Simple cache MISS for {xpub[:20]}... - deriving {_count(derivation_count, 'address', 'addresses')}...")
         start_time = time.time()
         
@@ -1323,7 +1271,6 @@ class WalletBalanceAPI:
         
         derivation_time = time.time() - start_time
         
-        # Cache the results
         self._cache_addresses(xpub, derivation_count, derived_addresses, derivation_time)
         
         address_set = {addr for addr, idx in derived_addresses}
@@ -1350,7 +1297,6 @@ class WalletBalanceAPI:
             print(f"🚨 ERROR: get_address_balance received a dict instead of string: {address}")
             print("🚨 Call stack:")
             traceback.print_stack()
-            # Try to extract address from the object
             if 'address' in address:
                 print(f"🔧 Attempting to extract address: {address['address']}")
                 address = address['address']
@@ -1465,27 +1411,22 @@ class WalletBalanceAPI:
         # Check if gap limit detection is already running for this XPUB
         if xpub in self._active_gap_limit_detection:
             print(f"⏳ [BLOCKING] Gap limit detection already running for {xpub[:20]}... - waiting for completion")
-            # Wait for the active detection to complete
             while xpub in self._active_gap_limit_detection:
                 time.sleep(0.5)
             print(f"✅ [BLOCKING] Gap limit detection completed for {xpub[:20]}... - proceeding with cached result")
-            # Return cached result
             cached_addresses = self._get_cached_address_list(xpub)
             if cached_addresses:
                 addresses_with_indices = [(addr, i) for i, addr in enumerate(cached_addresses)]
                 return addresses_with_indices, len(cached_addresses)
-            # Fallback if no cached result found
             derivation_count = 20
             return self._derive_both_chains(xpub, derivation_count), derivation_count * 2
         
-        # Acquire lock and mark as active
         with self._gap_limit_lock:
             if xpub in self._active_gap_limit_detection:
                 # Double-check after acquiring lock
                 print(f"⏳ [BLOCKING] Gap limit detection started by another thread for {xpub[:20]}...")
                 return self.derive_addresses_with_gap_limit(xpub)  # Recursive call will wait
             
-            # Mark this XPUB as having active gap limit detection
             self._active_gap_limit_detection.add(xpub)
             if PRIVACY_UTILS_AVAILABLE:
                 masked_xpub = BitcoinPrivacyMasker.mask_xpub(xpub)
@@ -1514,7 +1455,6 @@ class WalletBalanceAPI:
             Tuple of (addresses_with_indices, total_derivation_count)
         """
         if not self.enable_gap_limit:
-            # Fall back to regular derivation
             derivation_count = 20
             return self._derive_both_chains(xpub, derivation_count), derivation_count * 2
 
@@ -1626,7 +1566,6 @@ class WalletBalanceAPI:
         # Warn if no addresses were derived (shouldn't happen)
         if not addresses:
             print("⚠️ WARNING: No addresses were derived from XPUB - this might indicate a problem")
-            # Fallback to basic derivation
             addresses = self.address_derivation.derive_addresses(xpub, 20, chain=chain)
             count = 20
 
@@ -1698,12 +1637,10 @@ class WalletBalanceAPI:
             List of wallet addresses and XPUBs (strings or objects)
         """
         if not self.secure_config_manager:
-            # Fallback to config file if secure config unavailable
             print("⚠️ Secure config unavailable, using fallback from regular config")
             return []
         
         try:
-            # Load secure configuration
             secure_config = self.secure_config_manager.load_secure_config()
             if not secure_config:
                 print("⚠️ Failed to load secure config, using fallback")
@@ -1757,90 +1694,49 @@ class WalletBalanceAPI:
         Returns:
             Balance in BTC
         """
-        # Debug: Check if xpub is actually an object (this should NOT happen)
-        if isinstance(xpub, dict):
-            print(f"🚨 ERROR: get_xpub_balance received a dict instead of string: {xpub}")
-            print("🚨 Call stack:")
-            traceback.print_stack()
-            # Try to extract xpub from the object
-            if 'address' in xpub:
-                print(f"🔧 Attempting to extract xpub: {xpub['address']}")
-                xpub = xpub['address']
-            else:
-                print(f"❌ Cannot extract xpub from object: {xpub}")
-                return 0.0
-        elif not isinstance(xpub, str):
-            print(f"🚨 ERROR: get_xpub_balance received non-string type {type(xpub)}: {xpub}")
-            return 0.0
-            
-        import time
+        name = f"{xpub[:20]}..."
+        cache_key = f"balance:{xpub}"
         try:
-            # Check balance cache first (except in startup mode where we want minimal processing)
-            if not startup_mode:
-                cache_key = f"balance:{xpub}"
-                cached_data = self._balance_cache.get(cache_key)
-                if cached_data:
-                    cached_balance, timestamp = cached_data
-                    if time.time() - timestamp < self._balance_cache_timeout:
-                        print(f"⚙️ [CACHE] Using cached balance for {xpub[:20]}... ({cached_balance:.8f} BTC)")
-                        return cached_balance
-            
             if startup_mode:
-                print(f"🚀 [STARTUP] Using cached balance for {xpub[:20]}... (gap limit detection skipped)")
+                print(f"🚀 [STARTUP] Using cached balance for {name} (gap limit detection skipped)")
             else:
-                print(f"💰 Calculating balance for {xpub[:20]}... by deriving addresses")
-            
-            # Get all derived addresses
+                balance, timestamp = self._balance_cache.get(cache_key, (0.0, 0))
+                if time.time() - timestamp < self._balance_cache_timeout:
+                    print(f"⚙️ [CACHE] Using cached balance for {name} ({balance:.8f} BTC)")
+                    return balance
+                print(f"💰 Calculating balance for {name} by deriving addresses")
+
             addresses = self.get_xpub_addresses(xpub, startup_mode=startup_mode)
-            
             if not addresses:
-                print(f"⚠️ No addresses derived for {xpub[:20]}...")
+                print(f"⚠️ No addresses derived for {name}")
                 return 0.0
-            
-            # Calculate total balance from all addresses (in parallel for better performance)
-            total_balance = 0.0
-            addresses_with_balance = 0
-            
-            if len(addresses) > 1:  # Use parallel processing for 2+ addresses (was 10)
-                print(f"🚀 Fetching balances for {_count(len(addresses), 'address', 'addresses')}...")
-                scanned = 0
-                self._report_scan_progress(xpub, 0.0, 0, 0, False, total=len(addresses))
-                for address, balance in self._iter_address_balances(addresses, strict=False):
-                    scanned += 1
-                    if balance:
-                        total_balance += balance
-                        addresses_with_balance += 1
-                        self._report_scan_progress(xpub, total_balance, scanned,
-                                                   addresses_with_balance, False,
-                                                   total=len(addresses))
-                    elif scanned % 10 == 0:
-                        self._report_scan_progress(xpub, total_balance, scanned,
-                                                   addresses_with_balance, False,
-                                                   total=len(addresses))
-            else:
-                # Sequential processing for smaller address sets
-                for address in addresses:
-                    balance = self.get_address_balance(address)
-                    if balance > 0:
-                        total_balance += balance
-                        addresses_with_balance += 1
-            
-            self._report_scan_progress(xpub, total_balance, len(addresses),
-                                       addresses_with_balance, True,
-                                       total=len(addresses))
-            print(f"✅ XPUB/ZPUB {xpub[:20]}... total: {total_balance:.8f} BTC from {addresses_with_balance}/{_count(len(addresses), 'address', 'addresses')}")
-            
-            # Cache the balance for future requests (but not in startup mode)
+
+            total, funded = self._sum_address_balances(xpub, addresses)
+            print(f"✅ XPUB/ZPUB {name} total: {total:.8f} BTC from {funded}/{_count(len(addresses), 'address', 'addresses')}")
             if not startup_mode:
-                cache_key = f"balance:{xpub}"
-                self._balance_cache[cache_key] = (total_balance, time.time())
-                print(f"💾 [CACHE] Stored balance for {xpub[:20]}... (valid for {self._balance_cache_timeout}s)")
-            
-            return total_balance
-            
+                self._balance_cache[cache_key] = (total, time.time())
+                print(f"💾 [CACHE] Stored balance for {name} (valid for {self._balance_cache_timeout}s)")
+            return total
         except Exception as e:
-            print(f"⚠️ Error calculating balance for XPUB/ZPUB {xpub[:20]}...: {e}")
+            print(f"⚠️ Error calculating balance for XPUB/ZPUB {name}: {e}")
             return 0.0
+
+    def _sum_address_balances(self, xpub: str, addresses) -> Tuple[float, int]:
+        """(total BTC, addresses that hold any), reporting progress on the way."""
+        count = len(addresses)
+        print(f"🚀 Fetching balances for {_count(count, 'address', 'addresses')}...")
+        total = 0.0
+        scanned = funded = 0
+        self._report_scan_progress(xpub, total, scanned, funded, False, total=count)
+        for _, balance in self._iter_address_balances(addresses, strict=False):
+            scanned += 1
+            if balance:
+                total += balance
+                funded += 1
+            if balance or scanned % 10 == 0:
+                self._report_scan_progress(xpub, total, scanned, funded, False, total=count)
+        self._report_scan_progress(xpub, total, count, funded, True, total=count)
+        return total, funded
     
     def fetch_wallet_balances(self, startup_mode: bool = False, current_block: int = None,
                               force: bool = False) -> Optional[Dict[str, Union[str, float, int, List]]]:
@@ -1985,7 +1881,6 @@ class WalletBalanceAPI:
 
     def get_cached_wallet_balances(self):
         if self.use_unified_cache:
-            # Load from unified secure cache
             cache = self.unified_cache.get_cache("wallet_balance_cache")
             if cache:
                 self._wallet_cache = cache

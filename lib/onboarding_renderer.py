@@ -248,7 +248,6 @@ def render_hotspot_screen(ssid, password, portal_url, config):
     section_h   = available_h // 2
 
     for section in sections:
-        # Measure label block height for this section
         label_h = SZ_STEP + 4
         for _, fnt, _ in section['lines']:
             bb = fnt.getbbox('Ag')
@@ -288,8 +287,8 @@ def stamp_qr_codes_on_image(base_img, ssid, password, portal_url, config,
     two side-by-side QR codes (WiFi + setup page).
 
     Args:
-        eink: Kept for the callers that name which panel they are drawing for.
-              It no longer selects a theme - see _ONBOARDING_DARK.
+        eink: Names the panel the caller draws for. It does not select a theme
+              - see _ONBOARDING_DARK.
 
     The base image (e.g. delivery-state) is modified in-place and also saved
     to cache/onboarding_hotspot.png.
@@ -422,8 +421,8 @@ def render_connected_screen(access_url, config, timeout_seconds=180, eink=True,
     Build and save the post-connection dashboard-access image (1 QR code).
 
     Args:
-        eink: Kept for the callers that name which panel they are drawing for.
-              It no longer selects a theme - see _ONBOARDING_DARK.
+        eink: Names the panel the caller draws for. It does not select a theme
+              - see _ONBOARDING_DARK.
         translations: Optional dict of translation strings for the current language.
 
     Returns (PIL Image, path) or (None, None) if PIL is unavailable.
@@ -483,11 +482,9 @@ def render_connected_screen(access_url, config, timeout_seconds=180, eink=True,
     except Exception:
         pass
 
-    # Reserve bottom strip height for mascot + thank-you row
     mascot_h = max(60, base * 100 // 480) if mascot_img else 0
     bottom_strip = mascot_h + SZ_NOTE + PAD  # mascot row + countdown + padding
 
-    # Fixed content heights
     title_h   = SZ_TITLE
     status_h  = SZ_SUB
     label_h   = SZ_STEP       # "Connect to the web portal:"

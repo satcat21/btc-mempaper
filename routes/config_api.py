@@ -404,7 +404,6 @@ def _after_save(self, old_config, new_config, tang_switched_on):
 def save_config(self):
     """Save configuration changes."""
     try:
-        # Refresh session on any authenticated activity
         self.auth_manager.refresh_session()
 
         old_config = dict(self.config)

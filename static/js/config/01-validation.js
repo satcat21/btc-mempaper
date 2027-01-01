@@ -692,7 +692,6 @@ function setLanguage(lang) {
         });
     }
 
-    // 3. Update category labels and section-nav pills.
     if (categories) {
         categories.forEach(cat => {
             if (cat._lk && t[cat._lk] !== undefined) cat.label = t[cat._lk];
@@ -836,7 +835,6 @@ function getConfigSocket() {
                 _refreshWalletPreviewFromRows();
             });
 
-            // Live wallet balance updates from backend
             socket.on('wallet_balance_updated', function(data) {
                 if (window._suppressWalletUpdates) return;
                 const tbody = document.querySelector('.wallet-table tbody');
@@ -874,7 +872,6 @@ function getConfigSocket() {
                     const label = entry.comment || entry.xpub_short || 'Wallet';
                     const bal = entry.balance_btc || 0;
                     const addr = entry.address || entry.xpub || '';
-                    // Find previous balance
                     const prev = allPrev.find(p => (p.address || p.xpub) === addr);
                     const prevBal = prev ? (prev.balance_btc || 0) : -1;
 
@@ -887,7 +884,6 @@ function getConfigSocket() {
                 });
             });
 
-            // Live bitaxe stats updates from backend
             socket.on('bitaxe_stats_updated', function(data) {
                 if (!data || !data.miners) return;
                 const rows = document.querySelectorAll('.bitaxe-table-container tbody tr');
@@ -914,7 +910,6 @@ function getConfigSocket() {
                 });
             });
 
-            // Live found-blocks updates from backend
             socket.on('found_blocks_updated', function(data) {
                 if (!data || !data.blocks) return;
                 const rows = document.querySelectorAll('.block-reward-table-container tbody tr');
@@ -933,7 +928,6 @@ function getConfigSocket() {
                         cell.textContent = blockData.count || '0';
                         cell.style.color = 'var(--accent)';
                     }
-                    // Toast for new blocks found
                     if (blockData.count > blockData.prev_count) {
                         const diff = blockData.count - blockData.prev_count;
                         showLiveToast(window.translations?.toast_block_found_title || 'Block Found', `${blockData.label}: ${diff} new block${diff > 1 ? 's' : ''} found! (total: ${blockData.count})`, 'color_bitaxe_stats');
@@ -962,7 +956,6 @@ function getConfigSocket() {
                         <td style="padding:5px 8px; text-align:right; font-weight:bold; color:var(--accent); font-family:var(--font-mono);">${sats}</td>
                         <td style="padding:5px 8px;">${msg}</td>`;
                     tbody.insertBefore(tr, tbody.firstChild);
-                    // Update total
                     const totalEl = document.getElementById('donation-total-sats');
                     if (totalEl) {
                         const prev = parseInt(totalEl.dataset.total || '0', 10);
@@ -971,7 +964,6 @@ function getConfigSocket() {
                         totalEl.textContent = _fmtNum(next) + ' sats';
                     }
                 }
-                // Toast notification
                 showDonationToast(donation);
             });
 
@@ -988,7 +980,7 @@ function getConfigSocket() {
 
             // Display status - keep the hint below the display selector current
             // and report an error with what actually failed. A successful refresh
-            // clears the hint; it used to stay red until the page was reloaded.
+            // clears the hint.
             socket.on('display_update', function(data) {
                 const hint = document.getElementById('display-driver-hint');
                 if (data.status === 'success') {

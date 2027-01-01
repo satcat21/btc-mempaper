@@ -37,89 +37,65 @@ def _placeholder_response(self):
 @public_or_signed_in
 def image(self):
     """Return current dashboard image (optimized for fast serving)."""
-    # Get client info for debugging repeated requests
-    client_ip = request.remote_addr
+    if not os.path.exists(self.current_image_path):
+        print("⚠️ No cached image - generating placeholder and starting background generation")
+        try:
+            threading.Thread(target=self._background_image_generation, daemon=True).start()
+            return _placeholder_response(self)
+        except Exception as e:
+            print(f"❌ Failed to generate placeholder image: {e}")
+            return "Image generation failed", 503
 
-    # Always serve existing image if available (even if outdated)
-    if os.path.exists(self.current_image_path):
-        # For outdated images, start background refresh but serve current one
-        if not self._has_valid_cached_image():
-            print(f"📷 Serving cached image, starting background refresh (client: {client_ip})")
-            threading.Thread(
-                target=self._background_image_generation,
-                daemon=True
-            ).start()
-        else:
-            # Only log if there are frequent requests (throttle logging)
-            if not hasattr(self, '_last_image_serve_log'):
-                self._last_image_serve_log = {}
+    # An outdated image is better than none while the new one is drawn.
+    if self._has_valid_cached_image():
+        _log_image_served(self, request.remote_addr)
+    else:
+        print(f"📷 Serving cached image, starting background refresh (client: {request.remote_addr})")
+        threading.Thread(target=self._background_image_generation, daemon=True).start()
 
-            now = time.time()
-            last_log_time = self._last_image_serve_log.get(client_ip, 0)
+    accepts_webp = 'image/webp' in request.headers.get('Accept', '')
+    if accepts_webp and os.path.exists(self.current_webp_image_path):
+        return _image_response(self, self.current_webp_image_path, 'image/webp')
+    return _image_response(self, self.current_image_path, 'image/png')
 
-            # Log once per 5 minutes per client to reduce log spam
-            if now - last_log_time > 300:
-                print(f"📷 Serving up-to-date cached image (client: {client_ip})")
-                self._last_image_serve_log[client_ip] = now
 
-        # Serve WebP if the client accepts it and a WebP copy exists
-        accept = request.headers.get('Accept', '')
-        use_webp = 'image/webp' in accept and os.path.exists(self.current_webp_image_path)
-        served_path = self.current_webp_image_path if use_webp else self.current_image_path
-        served_mime = 'image/webp' if use_webp else 'image/png'
+def _log_image_served(self, client_ip):
+    """Log a client's requests at most once every five minutes."""
+    log = self.__dict__.setdefault('_last_image_serve_log', {})
+    now = time.time()
+    if now - log.get(client_ip, 0) > 300:
+        print(f"📷 Serving up-to-date cached image (client: {client_ip})")
+        log[client_ip] = now
 
-        # ETag + conditional request check before sending body
-        if os.path.exists(served_path):
-            file_mtime = os.path.getmtime(served_path)
-            etag = f'"{int(file_mtime)}-{served_mime}"'
-            if request.headers.get('If-None-Match') == etag:
-                return '', 304
 
-        # A sealed file on disk is ciphertext, so sending it by path would
-        # hand the browser a corrupt image. Open it and serve the bytes;
-        # the decrypted copy exists only for the duration of the response.
-        if self._sealing_active():
-            try:
-                data = self.tang_store.read_file(served_path)
-            except TangLocked:
-                # The file on the card is ciphertext and the key cannot be
-                # opened. A known state, not a fault - but this route is
-                # polled, so letting it raise put a 500 and a full traceback
-                # in the journal several times a minute. Every other sealed
-                # reader already handles this; this one was the gap.
-                self._log_tang_locked_once('dashboard image not served')
-                return _placeholder_response(self)
-            if data:
-                response = send_file(io.BytesIO(data), mimetype=served_mime)
-            else:
-                return '', 404
-        else:
-            response = send_file(served_path, mimetype=served_mime)
-        # no-cache forces an ETag revalidation on every load (cheap — a 304 with
-        # no body) instead of trusting a max-age window, so a mid-block regen
-        # (config save, donation, wallet update) is never served stale from the
-        # browser's own HTTP cache under the same "/image?v=<block_height>" URL.
-        response.headers['Cache-Control'] = 'no-cache, must-revalidate'
-        if os.path.exists(served_path):
-            response.headers['ETag'] = etag
+def _image_response(self, path, mimetype):
+    """An image file, or 304 when the client already has this version of it."""
+    etag = f'"{int(os.path.getmtime(path))}-{mimetype}"'
+    if request.headers.get('If-None-Match') == etag:
+        return '', 304
 
-        return response
+    source = path
+    if self._sealing_active():
+        # The file on disk is ciphertext, so it is opened here and the
+        # decrypted copy exists only for the duration of the response.
+        try:
+            data = self.tang_store.read_file(path)
+        except TangLocked:
+            # A known state, not a fault, and this route is polled: letting it
+            # raise would put a traceback in the journal several times a minute.
+            self._log_tang_locked_once('dashboard image not served')
+            return _placeholder_response(self)
+        if not data:
+            return '', 404
+        source = io.BytesIO(data)
 
-    # No cached image at all - generate minimal placeholder and start background generation
-    print("⚠️ No cached image - generating placeholder and starting background generation")
-    try:
-        # Start background generation immediately
-        threading.Thread(
-            target=self._background_image_generation,
-            daemon=True
-        ).start()
-
-        # Generate and return placeholder quickly
-        return _placeholder_response(self)
-
-    except Exception as e:
-        print(f"❌ Failed to generate placeholder image: {e}")
-        return "Image generation failed", 503
+    response = send_file(source, mimetype=mimetype)
+    # Revalidating on every load costs a 304 without a body. With a max-age the
+    # browser would show a stale image after a change within a block, since the
+    # URL only changes with the block height.
+    response.headers['Cache-Control'] = 'no-cache, must-revalidate'
+    response.headers['ETag'] = etag
+    return response
 
 
 @routes.route('/')
@@ -132,11 +108,9 @@ def dashboard(self):
     display_status = self._display_state()
     display_icon = {"enabled": "🖥️", "error": "⚠️"}.get(display_status, "🚫")
 
-    # Get current language
     lang = self.config.get("language", "en")
     current_translations = translations.get(lang, translations["en"])
 
-    # Get current block height for cache-busting
     block_height = self.current_block_height if self.current_block_height else 0
 
     # Check if user is authenticated (for showing/hiding logout button)
@@ -172,7 +146,6 @@ def dashboard(self):
 @signed_in_page
 def config_page(self):
     """Serve the configuration page."""
-    # Get current language
     lang = self.config.get("language", "en")
     current_translations = translations.get(lang, translations["en"])
 
@@ -191,7 +164,6 @@ def login_page(self):
     if self.auth_manager.is_authenticated():
         return redirect(url_for('config_page'))
 
-    # Get current language
     lang = self.config.get("language", "en")
     current_translations = translations.get(lang, translations["en"])
 

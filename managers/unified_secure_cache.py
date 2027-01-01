@@ -27,6 +27,7 @@ Cache Structure:
 """
 
 import os
+import contextlib
 import json
 import threading
 import time
@@ -60,25 +61,14 @@ class UnifiedSecureCache:
         self.secure_cache_file = os.path.join(cache_dir, "cache.sensitive.json")
         self.cache_lock = threading.RLock()
 
-        # Debounce disk writes — this cache is touched on every new block
-        # (block-reward sync height, wallet balance refresh) even when nothing
-        # actually changed. Writing every ~10 min for years is unnecessary SD
-        # wear for no user-visible benefit: the in-RAM data is always current
-        # regardless of write cadence, and a crash before a pending write
-        # flushes just costs one cheap tx-history catch-up scan on restart,
-        # not a full rescan. See SAVE_DEBOUNCE_SECONDS below.
         self._last_disk_save_time = 0.0
         self._save_pending = False
-        self._flush_thread_started = False
 
-        # Ensure cache directory exists
         if not os.path.exists(cache_dir):
             os.makedirs(cache_dir, exist_ok=True)
         
-        # Use shared encryption system from secure config
         self.secure_manager = SecureConfigManager("config/config.json")
         
-        # Initialize cache structure
         self.cache_data = {
             "block_reward_cache": {},
             "optimized_balance_cache": {},
@@ -87,77 +77,66 @@ class UnifiedSecureCache:
             "last_updated": time.time()
         }
         
-        # Load existing cache or migrate from individual files
         self._load_or_migrate_cache()
         self._start_flush_thread()
 
     def _start_flush_thread(self) -> None:
-        """Background thread that flushes a debounced pending write within
-        SAVE_DEBOUNCE_SECONDS, so an update followed by silence (e.g. block
-        monitoring paused) doesn't leave a change unpersisted indefinitely."""
-        if self._flush_thread_started:
-            return
-        self._flush_thread_started = True
-
+        """Write a pending change once SAVE_DEBOUNCE_SECONDS have passed, even
+        if no further change comes along to trigger it."""
         def _flush_loop():
             while True:
                 time.sleep(60)
                 with self.cache_lock:
-                    if self._save_pending:
-                        self._write_cache_to_disk()
+                    if (self._save_pending
+                            and time.time() - self._last_disk_save_time >= SAVE_DEBOUNCE_SECONDS):
+                        with contextlib.suppress(Exception):  # reported where it happens
+                            self._write_cache_to_disk()
 
         threading.Thread(target=_flush_loop, name='unified-cache-flush', daemon=True).start()
 
     def _load_or_migrate_cache(self) -> None:
         """Load existing secure cache or migrate from individual cache files."""
         with self.cache_lock:
-            # Try to load existing secure cache first
-            if os.path.exists(self.secure_cache_file):
-                try:
-                    encrypted_data = self.secure_manager._read_possibly_sealed(
-                        self.secure_cache_file) or {}
+            try:
+                loaded, encrypted = self._read_cache_file()
+            except TangLocked as e:
+                # Sealed is not the same as absent: migrating from the per-type
+                # files would resurrect stale data and then fail to save it.
+                # The next unlock supplies the real content.
+                print(f"🔒 Cache sealed and unavailable: {e}")
+                return
+            except Exception as e:
+                print(f"⚠️ Failed to load secure cache: {e}, will migrate individual files")
+                loaded = None
+            if not loaded:
+                self._migrate_individual_cache_files()
+                return
+            self.cache_data = loaded
+            if encrypted:
+                print("🔄 Rewriting the cache without device encryption")
+                with contextlib.suppress(Exception):  # reported where it happens
+                    self._write_cache_to_disk()
 
-                    # version 3 is plain; version 2 was device-encrypted and is
-                    # decrypted once here, then rewritten in the clear by the
-                    # next save so the device key is never needed again.
-                    if 'data' in encrypted_data:
-                        loaded = encrypted_data['data']
-                    elif 'encrypted_data' in encrypted_data:
-                        loaded = self.secure_manager._decrypt_data(encrypted_data['encrypted_data'])
-                        if loaded:
-                            self._needs_plaintext_rewrite = True
-                    else:
-                        loaded = None
-
-                    if loaded and isinstance(loaded, dict):
-                        # Validate cache structure
-                        if self._validate_cache_structure(loaded):
-                            self.cache_data = loaded
-                            if getattr(self, '_needs_plaintext_rewrite', False):
-                                self._needs_plaintext_rewrite = False
-                                print("🔄 Rewriting the cache without device encryption")
-                                self._write_cache_to_disk()
-                            return
-                        else:
-                            print("⚠️ Invalid secure cache structure, will migrate individual files")
-                except TangLocked as e:
-                    # Sealed and currently unopenable. That is not the same as
-                    # absent: migrating from the legacy per-type files would
-                    # resurrect stale data and then fail to save it anyway.
-                    # Start empty and let the next unlock supply the real thing.
-                    print(f"🔒 Cache sealed and unavailable: {e}")
-                    return
-                except Exception as e:
-                    print(f"⚠️ Failed to load secure cache: {e}, will migrate individual files")
-
-            # If no secure cache exists, migrate from individual files
-            self._migrate_individual_cache_files()
+    def _read_cache_file(self):
+        """(content, whether it was device-encrypted). The content is None if
+        there is no usable file. Version 2 files are encrypted, version 3 are not."""
+        if not os.path.exists(self.secure_cache_file):
+            return None, False
+        stored = self.secure_manager._read_possibly_sealed(self.secure_cache_file) or {}
+        encrypted = 'data' not in stored and 'encrypted_data' in stored
+        loaded = (self.secure_manager._decrypt_data(stored['encrypted_data']) if encrypted
+                  else stored.get('data'))
+        if not loaded or not isinstance(loaded, dict):
+            return None, False
+        if not self._validate_cache_structure(loaded):
+            print("⚠️ Invalid secure cache structure, will migrate individual files")
+            return None, False
+        return loaded, encrypted
     
     def _migrate_individual_cache_files(self) -> None:
         """Migrate data from individual cache files to unified secure cache."""
         print("⚙️ Migrating individual cache files to unified secure cache...")
         
-        # Individual cache file paths
         individual_files = {
             "block_reward_cache": os.path.join(self.cache_dir, "block_reward_cache.json"),
             "optimized_balance_cache": os.path.join(self.cache_dir, "optimized_balance_cache.json"),
@@ -216,10 +195,9 @@ class UnifiedSecureCache:
         try:
             self.cache_data["last_updated"] = time.time()
 
-            # Written in the clear, like the sensitive config: the device key
-            # that used to wrap this was recomputable by anyone holding the Pi,
-            # so it protected nothing it appeared to. Tang seals the file when
-            # it is switched on, which is the protection that actually holds.
+            # Written in the clear, like the sensitive config: a device key
+            # could be recomputed by anyone holding the Pi. Tang seals the file
+            # when it is switched on, which is the protection that holds.
             secure_data = {
                 "data": self.cache_data,
                 "version": "3.0",
@@ -301,41 +279,6 @@ class UnifiedSecureCache:
             if self._save_pending:
                 self._write_cache_to_disk()
 
-    def get_cache_info(self) -> Dict[str, Any]:
-        """Get information about the unified cache."""
-        with self.cache_lock:
-            info = {
-                "cache_file": self.secure_cache_file,
-                "cache_version": self.cache_data.get("cache_version", "unknown"),
-                "last_updated": self.cache_data.get("last_updated", 0),
-                "cache_types": {
-                    cache_type: {
-                        "size": len(str(cache_data).encode('utf-8')),
-                        "keys": len(cache_data) if isinstance(cache_data, dict) else 0
-                    }
-                    for cache_type, cache_data in self.cache_data.items()
-                    if cache_type not in ("cache_version", "last_updated")
-                }
-            }
-            
-            if os.path.exists(self.secure_cache_file):
-                info["file_size"] = os.path.getsize(self.secure_cache_file)
-            
-            return info
-    
-    def is_available(self) -> bool:
-        """Check if secure cache is available and working."""
-        try:
-            # Test that we can encrypt/decrypt
-            test_data = {"test": "data"}
-            encrypted = self.secure_manager._encrypt_data(test_data)
-            decrypted = self.secure_manager._decrypt_data(encrypted)
-            return decrypted == test_data
-        except Exception:
-            return False
-
-
-# Singleton instance for global access
 _unified_cache_instance: Optional[UnifiedSecureCache] = None
 _instance_lock = threading.Lock()
 

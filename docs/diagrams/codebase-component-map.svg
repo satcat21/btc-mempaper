@@ -64,7 +64,7 @@
           <line x1="196" y1="96" x2="196" y2="670" class="ln-sep"/>
 
           <rect x="228" y="96" width="228" height="94" rx="7" class="bx"/>
-          <text x="342" y="126" class="t-sm mid f-t">websocket_client</text>
+          <text x="342" y="126" class="t-sm mid f-t">block_monitor</text>
           <text x="342" y="150" class="t-xxs mid f-t2">blocks subscription</text>
           <text x="342" y="172" class="t-xxs mid f-btc">→ fires new-block event</text>
 

@@ -251,7 +251,6 @@ function trackUserActivity() {
     });
 }
 
-// Message display functions
 function showSessionExpiredMessage() {
     const t = window.translations || {};
     // Config always requires auth, so send it straight to /login. The dashboard

@@ -133,25 +133,30 @@ class NostrLive:
             except Exception as e:
                 failures += 1
                 code, text, params = N._describe_relay_error(e)
-                # Only a refusal counts against an outbox relay here: dropped
-                # connections are routine over Tor and are reconnected.
-                if outbox and params.get('status') in (401, 403):
-                    pause = N.note_outbox_result(relay, N._error(relay, code, text, **params))
-                    if pause:
-                        print(f'⚠️ Nostr live: {relay}: {text} - leaving it out for {pause // 3600} h')
-                        with self._lock:
-                            if self._current(generation):
-                                self._state.pop(relay, None)
-                        return
+                if outbox and self._paused(relay, code, text, params, generation):
+                    return
                 if failures == 1:
                     print(f'⚠️ Nostr live: {relay}: {text} - reconnecting')
-            if not self._running(generation, stop):
-                return
             # A different exit each time over Tor: the one refused before may
             # simply be blocked by the relay.
             circuit = f'nostr-live-{uuid.uuid4().hex[:8]}'
-            stop.wait(backoff + random.uniform(0, backoff / 2))
+            if self._running(generation, stop):
+                stop.wait(backoff + random.uniform(0, backoff / 2))
             backoff = min(backoff * 2, _BACKOFF_MAX)
+
+    def _paused(self, relay, code, text, params, generation):
+        """Count a refusal by an outbox relay. True if it is now left out for a
+        while. Dropped connections do not count: over Tor they are routine."""
+        if params.get('status') not in (401, 403):
+            return False
+        pause = N.note_outbox_result(relay, N._error(relay, code, text, **params))
+        if not pause:
+            return False
+        print(f'⚠️ Nostr live: {relay}: {text} - leaving it out for {pause // 3600} h')
+        with self._lock:
+            if self._current(generation):
+                self._state.pop(relay, None)
+        return True
 
     @contextlib.contextmanager
     def _subscription(self, relay, authors, config, generation, circuit):

@@ -222,7 +222,6 @@ class WaveshareDisplay:
         self.config = config or {}
         self.epd = None
         
-        # Read display dimensions from config
         self.width = self.config.get("display_width", 800)
         self.height = self.config.get("display_height", 480)
         
@@ -237,7 +236,6 @@ class WaveshareDisplay:
         
         self.enabled = self.config.get("e-ink-display-connected", True)
         
-        # Determine color support based on module
         self.supports_orange = self.module_name == 'epd7in3f'  # Only 7.3F has orange
         # 13.3K is black & white only (2 colors), 13.3E is 6 colors, 7.3F is 7 colors
         if self.module_name == 'epd13in3k':
@@ -258,10 +256,8 @@ class WaveshareDisplay:
         else:
             pass  # Display configured
         
-        # Color constants from the EPD library
         if WAVESHARE_AVAILABLE and self.module_name in WAVESHARE_MODULES:
             try:
-                # Get color constants from the configured module
                 epd_module = WAVESHARE_MODULES[self.module_name]
                 self.BLACK = getattr(epd_module, 'BLACK', 0x000000)
                 self.WHITE = getattr(epd_module, 'WHITE', 0xFFFFFF)
@@ -271,7 +267,6 @@ class WaveshareDisplay:
                 self.YELLOW = getattr(epd_module, 'YELLOW', 0xFFFF00)
                 self.ORANGE = getattr(epd_module, 'ORANGE', 0xFF8000) if self.supports_orange else None
             except Exception:
-                # Fallback to standard color values
                 self.BLACK = 0x000000
                 self.WHITE = 0xFFFFFF
                 self.RED = 0xFF0000
@@ -280,7 +275,6 @@ class WaveshareDisplay:
                 self.YELLOW = 0xFFFF00
                 self.ORANGE = 0xFF8000 if self.supports_orange else None
         else:
-            # Fallback color values
             self.BLACK = 0x000000
             self.WHITE = 0xFFFFFF
             self.RED = 0xFF0000
@@ -353,7 +347,6 @@ class WaveshareDisplay:
         Returns:
             PIL.Image: Image with EPD palette
         """
-        # Define color palette based on display capabilities
         if self.supports_orange:
             # 7-color palette for Waveshare 7.3F
             palette_colors = [
@@ -376,7 +369,6 @@ class WaveshareDisplay:
                 (0, 0, 255),      # Blue
             ]
         
-        # Create palette image
         pal_image = Image.new('P', (1, 1))
         palette_flat = []
         for color in palette_colors:
@@ -385,14 +377,11 @@ class WaveshareDisplay:
         palette_flat.extend([0, 0, 0] * (256 - len(palette_colors)))
         pal_image.putpalette(palette_flat)
         
-        # Convert input to RGB if needed
         if image.mode != 'RGB':
             image = image.convert('RGB')
         
-        # Quantize to 7-color palette with Floyd-Steinberg dithering
         quantized = image.quantize(palette=pal_image, dither=Image.Dither.FLOYDSTEINBERG)
         
-        # Convert back to RGB for display
         return quantized.convert('RGB')
 
     def display_image(self, image_path, message=None, process_vertical=True,
@@ -409,7 +398,6 @@ class WaveshareDisplay:
             bool: True if successful, False otherwise
         """
         try:
-            # Check if hardware display is available and enabled
             if not WAVESHARE_AVAILABLE:
                 print("⚠️ display_image: WAVESHARE_AVAILABLE=False, skipping hardware update")
                 return True
@@ -418,7 +406,6 @@ class WaveshareDisplay:
                 print("⚠️ display_image: display disabled in config (e-ink-display-connected=False), skipping")
                 return True
 
-            # Initialize EPD hardware FIRST to get correct dimensions
             if not self.epd:
                 try:
                     if self.module_name not in WAVESHARE_MODULES:
@@ -462,9 +449,7 @@ class WaveshareDisplay:
             # Rotate when the rendered image's orientation is orthogonal to the
             # panel's native scan orientation (e.g. portrait render for the
             # landscape-native 7.3" panel; the 13.3" E is portrait-native and
-            # needs no rotation for vertical renders). Previously hardcoded to
-            # the 7.3"'s portrait size (480, 800), which silently fell through
-            # to a distorting resize for any other panel/size combination.
+            # needs no rotation for vertical renders).
             img_is_portrait = img.height > img.width
             panel_is_portrait = self.height > self.width
             if process_vertical and img_is_portrait != panel_is_portrait:
@@ -485,7 +470,6 @@ class WaveshareDisplay:
                 print(f"⚙️ Rotating {img.size} image 90° to match panel orientation ({self.width}×{self.height})")
                 img = img.transpose(Image.Transpose.ROTATE_90)
             
-            # Ensure image is the correct size for the display
             if img.size != (self.width, self.height):
                 print(f"⚙️ Resizing image from {img.size} to {self.width}×{self.height}")
                 img = img.resize((self.width, self.height), Image.Resampling.LANCZOS)
@@ -493,13 +477,10 @@ class WaveshareDisplay:
             # Convert to EPD color palette (6 or 7 colors)
             img = self.convert_to_epd_palette(img)
             
-            # Save processed image for debugging
             debug_path = "current_processed.png"
             img.save(debug_path)
             
-            # Display on hardware
             try:
-                # Initialize display
                 self._call_epd_init()
 
                 # A blanking pass costs ~31s and buys nothing on a healthy
@@ -511,11 +492,9 @@ class WaveshareDisplay:
                     print("🔄 Full clear pass requested — re-initialising the panel")
                     self._call_epd_clear()
 
-                # Display the image
                 buffer_data = self.epd.getbuffer(img)
                 self.epd.display(buffer_data)
 
-                # Put display to sleep
                 self._call_epd_sleep()
                 
                 return True
@@ -527,7 +506,6 @@ class WaveshareDisplay:
                 print("   Traceback:")
                 traceback.print_exc()
                 
-                # Try to clean up if there was an error
                 try:
                     if hasattr(self.epd, 'sleep') or hasattr(self.epd, 'Sleep'):
                         print("🔧 Attempting emergency sleep...")
@@ -566,10 +544,9 @@ class WaveshareDisplay:
                         module_exit = epd_module.epdconfig.module_exit
                         # module_exit()'s signature isn't consistent across driver
                         # versions/downloads (some accept cleanup=, some take no
-                        # args) - a TypeError here previously aborted cleanup
-                        # entirely, which for this driver's ctypes/CDLL-based GPIO
-                        # (not the standard RPi.GPIO package) can leave hardware
-                        # claims stuck at the OS level across worker restarts.
+                        # args). Without a cleanup, this driver's ctypes-based
+                        # GPIO can leave hardware claims stuck at the OS level
+                        # across worker restarts.
                         try:
                             module_exit(cleanup=True)
                         except TypeError:
@@ -591,7 +568,6 @@ def main():
     
     args = parser.parse_args()
     
-    # Try to load config for proper display settings
     try:
         from managers.config_manager import ConfigManager
         config_manager = ConfigManager()
@@ -601,11 +577,9 @@ def main():
         print(f"⚠️  Could not load config, using defaults: {e}")
         config = {}
     
-    # Create display instance with config
     display = WaveshareDisplay(config=config)
     
     try:
-        # Display the image
         success = display.display_image(
             args.image_path, 
             message=args.message,
@@ -624,7 +598,6 @@ def main():
         print(f"❌ Unexpected error: {e}")
         sys.exit(1)
     finally:
-        # Clean up
         display.cleanup()
 
 

@@ -18,11 +18,13 @@ COLOR SYSTEM:
 - Named colors automatically map to appropriate RGB values for each display type
 """
 
+import contextlib
 import os
-import sys
 import random
 import subprocess
-from datetime import datetime
+import sys
+import tempfile
+from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont
 
 from utils.webp_probe_cache import cached_probe
@@ -57,7 +59,7 @@ from lib.render.memes import MemeMixin
 from lib.render.hash_frame import HashFrameMixin
 from lib.render.text import TextMixin
 from lib.render.formatting import FormattingMixin
-from lib.render.dual_images import DualImageMixin
+from lib.render.dual_images import DualImageMixin, enabled_info_blocks
 
 # ---------------------------------------------------------------------------
 # Emoji support — optional pilmoji dependency with persistent disk cache.
@@ -398,16 +400,23 @@ class LayoutCalculator:
         return block_y + label_height + LABEL_TO_VALUE_SPACING + LABEL_PADDING_TOP
 
 
+_DONATION_TIME_FORMATS = {
+    "de": ("HH:mm 'Uhr', dd.MM.yyyy", "de"),
+    "es": ("dd/MM/yyyy HH:mm 'h'", "es"),
+    "fr": ("dd/MM/yyyy HH:mm 'h'", "fr"),
+    "it": ("dd/MM/yyyy HH:mm", "it"),
+    "en": ("MM/dd/yyyy h:mm a", "en_US"),
+}
+
+
 class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
                     FormattingMixin, DualImageMixin):
     def __init__(self, config, translations):
         self.config = config
         self.t = translations
         
-        # Initialize color sets with defaults and overrides
         self.color_sets = {k: v.copy() for k, v in COLOR_SETS.items()}
         
-        # Override with configured colors
         for setting, names in COLOR_OVERRIDES.items():
             for mode in ("light", "dark"):
                 color = f"{setting}_{mode}"
@@ -418,7 +427,7 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         # Latest Lightning donation data (set from app before each render)
         self._donation_data = None
 
-        self.block_fee_cache = {}  # {block_height: {'fee_data': ..., 'fee_color': ...}}
+        self.block_fee_cache = {}  # {block_height: {'fee_data': ...}}
         self.last_block_height = None
         self.fee_param = config.get('fee_param', 'fastestFee')  # Default fee param
 
@@ -450,7 +459,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
             self.display_width = config.get("display_width", 800)
             self.display_height = config.get("display_height", 480)
         elif device_name and device_name in DEVICE_DIMENSIONS:
-            # Look up dimensions from device specifications
             self.display_width, self.display_height = DEVICE_DIMENSIONS[device_name]
         else:
             # Smart defaults: always store landscape-native dimensions (1600x1200).
@@ -510,7 +518,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
             255, 128, 0,    # intense orange (same as omni-epd)
         ] + [0, 0, 0] * (256 - 7)  # fill rest with black
 
-        # Initialize API clients
         self.btc_price_api = BitcoinPriceAPI(config)
         self.bitaxe_api = BitaxeAPI(config)
         self.wallet_api = WalletBalanceAPI(config)
@@ -521,67 +528,54 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
     def _open_image_robust(self, path: str) -> 'Image.Image':
         """Open an image file, falling back to ImageMagick when PIL lacks codec support.
 
-        On ARMv6 (Pi Zero 1WH), PIL's WebP decode causes SIGILL (uncatchable signal).
-        For .webp files on ARMv6 we skip PIL entirely and go straight to ImageMagick,
-        which runs in a subprocess so a SIGILL inside convert cannot kill the main process.
+        On ARMv6 (Pi Zero 1WH), PIL's WebP decode dies with SIGILL, which no
+        except clause can catch. There such a file goes straight to ImageMagick,
+        whose subprocess can die without taking the app along.
 
         Raises if all attempts fail.
         """
         ext = os.path.splitext(path)[1].lower()
-        pil_err = None
-        needs_fallback = ext in ('.webp', '.avif', '.heic', '.heif')
-
-        # Skip PIL for WebP on ARMv6 — SIGILL cannot be caught by try/except.
-        if _WEBP_PIL_DECODE_SAFE or not needs_fallback:
+        if ext not in ('.webp', '.avif', '.heic', '.heif'):
+            return Image.open(path)
+        pil_error = None
+        if _WEBP_PIL_DECODE_SAFE:
             try:
                 return Image.open(path)
             except Exception as e:
-                if not needs_fallback:
-                    raise
-                pil_err = e
+                pil_error = e
+        if self._has_imagemagick():
+            return self._open_with_imagemagick(path, pil_error)
+        raise pil_error or RuntimeError(
+            f"PIL skipped for {ext} on ARMv6 and ImageMagick is not available — "
+            f"install imagemagick: sudo apt-get install imagemagick")
 
-        # Reach here when: PIL failed for a special format, OR ARMv6 WebP (PIL skipped).
-        # ImageMagick runs in a subprocess — safe even if libwebp SIGILLs inside convert.
+    def _has_imagemagick(self):
         if self._imagemagick_available is None:
             try:
-                import subprocess as _sp
-                r = _sp.run(['convert', '--version'], capture_output=True, timeout=5)
-                self._imagemagick_available = (r.returncode == 0)
+                check = subprocess.run(['convert', '--version'], capture_output=True, timeout=5)
+                self._imagemagick_available = check.returncode == 0
             except Exception:
                 self._imagemagick_available = False
+        return self._imagemagick_available
 
-        if not self._imagemagick_available:
-            if pil_err:
-                raise pil_err
-            raise RuntimeError(
-                f"PIL skipped for {ext} on ARMv6 and ImageMagick is not available — "
-                f"install imagemagick: sudo apt-get install imagemagick"
-            )
-
-        import subprocess as _sp, tempfile as _tf
-        tmp_fd, tmp_path = _tf.mkstemp(suffix='.png')
-        os.close(tmp_fd)
+    @staticmethod
+    def _open_with_imagemagick(path, pil_error):
+        handle, png_path = tempfile.mkstemp(suffix='.png')
+        os.close(handle)
         try:
-            result = _sp.run(
-                ['convert', path, tmp_path],
-                capture_output=True, timeout=30
-            )
+            result = subprocess.run(['convert', path, png_path], capture_output=True, timeout=30)
             if result.returncode != 0:
-                raise RuntimeError(
-                    f"ImageMagick convert failed: {result.stderr.decode(errors='replace')}"
-                )
-            img = Image.open(tmp_path)
+                raise RuntimeError(f"ImageMagick convert failed: {result.stderr.decode(errors='replace')}")
+            img = Image.open(png_path)
             img.load()  # force full decode before temp file is removed
-            print(f"⚙️ Loaded {ext} via ImageMagick fallback: {os.path.basename(path)}")
+            print(f"⚙️ Loaded via ImageMagick fallback: {os.path.basename(path)}")
             return img
-        except Exception as im_err:
-            pil_msg = f"PIL error: {pil_err}; " if pil_err else "PIL skipped (ARMv6); "
-            raise RuntimeError(f"{pil_msg}ImageMagick fallback error: {im_err}") from im_err
+        except Exception as e:
+            reason = f"PIL error: {pil_error}" if pil_error else "PIL skipped (ARMv6)"
+            raise RuntimeError(f"{reason}; ImageMagick fallback error: {e}") from e
         finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                os.unlink(png_path)
 
     def _get_font(self, font_path, size):
         """Get a cached font object, loading from disk only on first request."""
@@ -698,108 +692,48 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         """
         self.width, self.height = self.display_height, self.display_width  # 480x800
 
-        # Update resolution-aware scale and derived layout constants.
         self.ui_scale = self._get_resolution_scale()
         self._apply_scaled_layout_constants()
         
-        # Re-initialize layout calculator for the new dimensions
         self.layout = LayoutCalculator(self.width, self.height)
 
-    def _block_fee_cache_compat(self):
-        """
-        Compatibility wrapper for legacy _block_fee_cache structure.
-        Returns a dict with 'current' and 'previous' keys for block fee cache.
-        """
-        # Numeric sort, not the default one. These keys are strings - the
-        # render path stores str(api_block_height) - so plain sorted() compares
-        # them lexicographically, and "highest" stops meaning highest as soon as
-        # the digit count changes: at block 1000000, '999999' would sort last
-        # and the gradient would read a stale tip. Non-numeric keys sort first
-        # so they can never be mistaken for the tip.
-        def _as_height(key):
-            try:
-                return (1, int(key))
-            except (TypeError, ValueError):
-                return (0, 0)
-
-        block_heights = sorted(self.block_fee_cache.keys(), key=_as_height)
-        cache = {}
-        if block_heights:
-            cache['current'] = {
-                'height': block_heights[-1],
-                'fee_data': self.block_fee_cache[block_heights[-1]].get('fee_data', {})
-            }
-            if len(block_heights) > 1:
-                cache['previous'] = {
-                    'height': block_heights[-2],
-                    'fee_data': self.block_fee_cache[block_heights[-2]].get('fee_data', {})
-                }
-            else:
-                cache['previous'] = cache['current']
-        else:
-            cache['current'] = {'height': None, 'fee_data': {}}
-            cache['previous'] = {'height': None, 'fee_data': {}}
-        return cache
+    @staticmethod
+    def _height_order(height):
+        """Sort key for the fee cache. Its keys are strings, which would put
+        '1000000' before '999999'. Anything that is no number comes first."""
+        try:
+            return (1, int(height))
+        except (TypeError, ValueError):
+            return (0, 0)
 
     @property
     def _block_fee_cache(self):
-        return self._block_fee_cache_compat()
-    def _get_fee_for_parameter(self, block_height, fee_param=None):
-        """
-        Retrieve the fee value for a given block height and fee parameter.
-        """
-        fee_param = fee_param or self.fee_param
-        block_entry = self.block_fee_cache.get(block_height, {})
-        if block_entry is None:
-            block_entry = {}
-            
-        fee_data = block_entry.get('fee_data', {})
-        if fee_data is None:
-            fee_data = {}
-            
-        return fee_data.get(fee_param, None)
+        """The newest block in the fee cache as 'current', the one before as 'previous'."""
+        heights = sorted(self.block_fee_cache, key=self._height_order)[-2:] or [None]
+        entries = [{'height': h, 'fee_data': self.block_fee_cache.get(h, {}).get('fee_data', {})}
+                   for h in heights]
+        return {'previous': entries[0], 'current': entries[-1]}
 
-    def _update_block_fee_cache(self, block_height, fee_data, fee_color):
+    def _get_fee_for_parameter(self, block_height, fee_param=None):
+        """The fee of a tier as last read for a block height, or None."""
+        fee_data = self.block_fee_cache.get(block_height, {}).get('fee_data') or {}
+        return fee_data.get(fee_param or self.fee_param)
+
+    def _update_block_fee_cache(self, block_height, fee_data):
         """
         Record the latest fee reading against the block height it was taken at.
 
-        The entry for the height on screen is rewritten whenever a fresher
-        reading arrives, not just when the block changes. Fees move within a
-        block, and the label under the height already follows them; freezing the
-        entry at block arrival left the gradient coloring a number that had
-        stopped being true - up to ten minutes stale, and the one thing the
-        color must agree with is the figure printed beneath it.
-
-        Once the next block lands this height stops being written and becomes
-        the top of the gradient, holding the last fee seen during it - which is
-        exactly what the bottom of the display was showing a block ago, so the
-        two ends read as one movement rather than two unrelated samples.
+        Fees move within a block and the label under the height follows them,
+        so the entry for the height on screen is rewritten with every reading.
+        Once the next block lands it stays as it was last shown, and becomes
+        the top of the gradient.
         """
-        # Ensure block_height is always a string (hashable)
-        if isinstance(block_height, dict):
-            block_height = str(block_height)
-
-        # Ensure fee_data is a dict
-        if fee_data is None:
-            fee_data = {}
-
-        # An empty reading never displaces a usable one: a single timed-out fee
-        # fetch would otherwise blank the gradient to grey until the next block.
-        if not fee_data and self.block_fee_cache.get(block_height, {}).get('fee_data'):
-            return
-
-        self.block_fee_cache[block_height] = {
-            'fee_data': fee_data,
-            'fee_color': fee_color
-        }
+        self.block_fee_cache[block_height] = {'fee_data': fee_data}
         # Two heights are all the gradient needs; drop anything older.
         if len(self.block_fee_cache) > 2:
-            oldest = sorted(self.block_fee_cache.keys())[0]
-            del self.block_fee_cache[oldest]
+            del self.block_fee_cache[min(self.block_fee_cache, key=self._height_order)]
         self.last_block_height = block_height
 
-    # ...existing code...
-    
     # --- Info Block Data Fetchers ---
     def fetch_btc_price(self):
         """
@@ -1128,145 +1062,58 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
 
     def _build_donation_header_text(self, amount_sats: int, timestamp: str, mode: str = None) -> str:
         """Build localized donation header text used for measure + render passes."""
-        display_mode = mode if mode is not None else self.config.get("donation_display_mode", "latest")
+        mode = mode if mode is not None else self.config.get("donation_display_mode", "latest")
+        if mode == "auto":
+            mode = (self._donation_data or {}).get("_effective_mode")
         lang = self.config.get("language", "en")
         t = _TRANSLATIONS.get(lang, _TRANSLATIONS["en"])
-
-        if display_mode == "highest":
-            header_mode = t.get("donation_mode_highest", "Largest donation")
-        elif display_mode == "auto":
-            # In auto mode show the actual label (latest or largest) for the donation being displayed
-            effective = None
-            if self._donation_data and isinstance(self._donation_data, dict):
-                effective = self._donation_data.get("_effective_mode")
-            if effective == "highest":
-                header_mode = t.get("donation_mode_highest", "Largest donation")
-            else:
-                header_mode = t.get("donation_mode_latest", "Latest donation")
+        if mode == "highest":
+            title = t.get("donation_mode_highest", "Largest donation")
         else:
-            header_mode = t.get("donation_mode_latest", "Latest donation")
+            title = t.get("donation_mode_latest", "Latest donation")
+        unit = "Sat" if amount_sats == 1 else "Sats"
+        return (f"{title}: {self._format_number(amount_sats, 0)} {unit} "
+                f"({self._donation_time(timestamp, lang)})")
 
-        if timestamp:
-            try:
-                from datetime import datetime as _dt2, timezone
-                from babel.dates import format_datetime
-                dt = _dt2.fromisoformat(timestamp)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                dt_local = dt.astimezone()
-                if lang == "de":
-                    timestamp_text = format_datetime(dt_local, "HH:mm 'Uhr', dd.MM.yyyy", locale="de")
-                elif lang == "es":
-                    timestamp_text = format_datetime(dt_local, "dd/MM/yyyy HH:mm 'h'", locale="es")
-                elif lang == "fr":
-                    timestamp_text = format_datetime(dt_local, "dd/MM/yyyy HH:mm 'h'", locale="fr")
-                elif lang == "it":
-                    timestamp_text = format_datetime(dt_local, "dd/MM/yyyy HH:mm", locale="it")
-                elif lang == "en":
-                    timestamp_text = format_datetime(dt_local, "MM/dd/yyyy h:mm a", locale="en_US")
-                else:
-                    timestamp_text = format_datetime(dt_local, "dd.MM.yyyy HH:mm", locale=lang)
-            except Exception:
-                timestamp_text = timestamp.replace("T", " ")[:16]
-        else:
-            timestamp_text = "—"
-
-        amount_formatted = self._format_number(amount_sats, 0)
-        amount_text = f"{amount_formatted} Sat" if amount_sats == 1 else f"{amount_formatted} Sats"
-        return f"{header_mode}: {amount_text} ({timestamp_text})"
-
-    def _measure_donation_block_layout(self, donation_data, font_label, font_value):
-        """Measure donation block geometry and choose largest 2-line body font that fits width."""
-        amount_sats = donation_data.get("amount_sats", 0)
-        message = donation_data.get("message", "") or ""
-        timestamp = donation_data.get("timestamp", "")
-
-        _ib_left = SIDE_PADDING + BLOCK_INNER_MARGIN + 2
-        _ib_right = self.width - SIDE_PADDING - BLOCK_INNER_MARGIN - 2
-        content_width = max(20, _ib_right - _ib_left - self._scale_px(12, min_value=4))
-        content_center_x = (_ib_left + _ib_right) // 2
-
+    @staticmethod
+    def _donation_time(timestamp, lang):
+        """A donation's ISO timestamp in local time, spelled the way the language does."""
+        if not timestamp:
+            return "—"
         try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
+            from babel.dates import format_datetime
+            moment = datetime.fromisoformat(timestamp)
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            pattern, locale = _DONATION_TIME_FORMATS.get(lang, ("dd.MM.yyyy HH:mm", lang))
+            return format_datetime(moment.astimezone(), pattern, locale=locale)
         except Exception:
-            font_small_label = font_label
+            return timestamp.replace("T", " ")[:16]
 
-        header_text = self._build_donation_header_text(amount_sats, timestamp)
-        min_header_size = self._scale_font_size(8, min_value=8)
-        header_font_size = FONT_SIZE_SMALL_LABEL
-        header_font = font_small_label
-        while header_font_size > min_header_size:
-            try:
-                trial = self._get_font(self.font_regular, header_font_size)
-            except Exception:
-                trial = font_small_label
-            if trial.getlength(header_text) <= content_width:
-                header_font = trial
-                break
-            header_font_size -= 1
+    def _measure_donation_block_layout(self, donation_data):
+        """Measure donation block geometry and choose largest 2-line body font that fits width."""
+        left = SIDE_PADDING + BLOCK_INNER_MARGIN + 2
+        right = self.width - SIDE_PADDING - BLOCK_INNER_MARGIN - 2
+        content_width = max(20, right - left - self._scale_px(12, min_value=4))
 
+        header_text = self._build_donation_header_text(
+            donation_data.get("amount_sats", 0), donation_data.get("timestamp", ""))
+        header_font = self._fitting_header_font(header_text, content_width)
         header_bbox = header_font.getbbox(header_text)
         header_h = header_bbox[3] - header_bbox[1]
         header_top_offset = self.layout.get_label_y(0)
 
-        msg = message.strip() if message.strip() else "—"
-        max_lines = 2
-        min_size = self._scale_font_size(8, min_value=8)
-        two_line_max_size = max(min_size, self._scale_font_size(27, min_value=12))
-        # Max body font matches info block large value size so single-line
-        # donation blocks have the same height as other info blocks.
-        start_size = max(min_size, self._scale_font_size(FONT_SIZE_LARGE_VALUE, min_value=12))
+        message = (donation_data.get("message") or "").strip() or "—"
+        content_font, lines = self._fit_donation_message(message, content_width)
+        line_bbox = content_font.getbbox("Ag")
+        line_h = line_bbox[3] - line_bbox[1]
         line_gap = self._scale_px(3, min_value=1)
-
-        content_font = None
-        lines = None
-        line_h = 0
-        chosen_size = None
-        for size in range(start_size, min_size - 1, -1):
-            try:
-                f = self._get_font(self.font_bold, size)
-            except Exception:
-                f = font_value
-            wrapped = ImageRenderer._wrap_text_to_lines(msg, f, content_width, max_lines)
-            if wrapped is None:
-                continue
-            bb_line = f.getbbox("Ag")
-            line_h = bb_line[3] - bb_line[1]
-            content_font = f
-            lines = wrapped
-            chosen_size = size
-            break
-
-        if content_font is None or not lines:
-            try:
-                content_font = self._get_font(self.font_bold, min_size)
-            except Exception:
-                content_font = font_value
-            lines = ImageRenderer._wrap_text_truncated(msg, content_font, content_width, max_lines)
-            bb_line = content_font.getbbox("Ag")
-            line_h = bb_line[3] - bb_line[1]
-            chosen_size = min_size
-
-        # If body needs multiple lines, cap max font size to 27 and re-wrap at that size.
-        if len(lines) > 1 and chosen_size is not None and chosen_size > two_line_max_size:
-            try:
-                content_font = self._get_font(self.font_bold, two_line_max_size)
-            except Exception:
-                content_font = font_value
-            lines = ImageRenderer._wrap_text_to_lines(msg, content_font, content_width, max_lines)
-            if lines is None:
-                lines = ImageRenderer._wrap_text_truncated(msg, content_font, content_width, max_lines)
-            bb_line = content_font.getbbox("Ag")
-            line_h = bb_line[3] - bb_line[1]
-
         body_h = len(lines) * line_h + (len(lines) - 1) * line_gap
         body_top_gap = self._scale_px(4, min_value=2)
         bottom_pad = self._scale_px(6, min_value=2)
-        block_height = max(INFO_BLOCK_HEIGHT, header_top_offset + header_h + body_top_gap + body_h + bottom_pad)
 
         return {
-            "content_center_x": content_center_x,
-            "content_width": content_width,
+            "content_center_x": (left + right) // 2,
             "header_text": header_text,
             "header_font": header_font,
             "header_h": header_h,
@@ -1276,13 +1123,45 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
             "lines": lines,
             "line_h": line_h,
             "body_top_gap": body_top_gap,
-            "block_height": block_height,
+            "block_height": max(INFO_BLOCK_HEIGHT,
+                                header_top_offset + header_h + body_top_gap + body_h + bottom_pad),
         }
+
+    def _fitting_header_font(self, text, width):
+        """The largest label font the text fits the width in, the normal one if none does."""
+        for size in range(FONT_SIZE_SMALL_LABEL, self._scale_font_size(8, min_value=8), -1):
+            font = self._get_font(self.font_regular, size)
+            if font.getlength(text) <= width:
+                return font
+        return self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
+
+    def _fit_donation_message(self, message, width, max_lines=2):
+        """(font, lines) for the message: the largest size that fits.
+
+        One line may be as large as the values of the other info blocks, which
+        keeps the block as high as they are. More lines get a smaller limit.
+        """
+        min_size = self._scale_font_size(8, min_value=8)
+        max_size = max(min_size, self._scale_font_size(FONT_SIZE_LARGE_VALUE, min_value=12))
+        multiline_size = max(min_size, self._scale_font_size(27, min_value=12))
+        for size in range(max_size, min_size - 1, -1):
+            font = self._get_font(self.font_bold, size)
+            lines = self._wrap_text_to_lines(message, font, width, max_lines)
+            if lines:
+                break
+        else:
+            font = self._get_font(self.font_bold, min_size)
+            return font, self._wrap_text_truncated(message, font, width, max_lines)
+        if len(lines) == 1 or size <= multiline_size:
+            return font, lines
+        font = self._get_font(self.font_bold, multiline_size)
+        return font, (self._wrap_text_to_lines(message, font, width, max_lines)
+                      or self._wrap_text_truncated(message, font, width, max_lines))
 
     def _get_info_block_height(self, block_fn, block_data, font_label, font_value):
         """Return dynamic height for variable-size blocks, defaulting to INFO_BLOCK_HEIGHT."""
         if block_fn == self.render_donation_block and block_data:
-            layout = self._measure_donation_block_layout(block_data, font_label, font_value)
+            layout = self._measure_donation_block_layout(block_data)
             return layout["block_height"]
         return INFO_BLOCK_HEIGHT
 
@@ -1350,56 +1229,22 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
             []    — meme fills screen, no info blocks
             list  — randomly-ordered type strings, e.g. ['network', 'price']
         """
-        import random as _random
-
         if not self.config.get("prioritize_large_scaled_meme", False):
-            return None  # default layout always shows all blocks
+            return None
 
-        config = self.config
-        _donation_data_self = getattr(self, '_donation_data', None)
-        _donation_guaranteed = (
-            isinstance(_donation_data_self, dict)
-            and bool(_donation_data_self.get('_guaranteed'))
-            and config.get("show_donation_block", False)
-        )
+        types = enabled_info_blocks(self.config)
+        donation = self._donation_data if self.config.get("show_donation_block", False) else None
+        # A guaranteed donation is shown even if the meme fills the screen; any
+        # other one competes with the remaining blocks.
+        guaranteed = isinstance(donation, dict) and bool(donation.get('_guaranteed'))
+        if donation and not guaranteed:
+            types.append('donation')
 
-        enabled = []
-        if config.get("show_btc_price_block", True):       enabled.append('price')
-        if config.get("show_countdown_block", True):        enabled.append('countdown')
-        if config.get("show_halving_block", True):          enabled.append('halving')
-        if config.get("show_network_block", True):          enabled.append('network')
-        if config.get("show_difficulty_block", True):       enabled.append('difficulty')
-        if config.get("show_bitaxe_block", True):           enabled.append('bitaxe')
-        if config.get("show_wallet_balances_block", True):  enabled.append('wallet')
-        # Non-guaranteed donation competes in the random pool; guaranteed is handled below
-        if not _donation_guaranteed and config.get("show_donation_block", False) and _donation_data_self:
-            enabled.append('donation')
-
-        max_n = self._estimate_max_info_blocks(meme_path, block_height)
-
-        if _donation_guaranteed:
-            # Always include donation even if the meme fills the screen (renderer reserves space).
-            # Other blocks are selected randomly and donation is rendered last.
-            if max_n < 0:
-                max_n = len(enabled)
-            _random.shuffle(enabled)
-            enabled_no_donation = [b for b in enabled if b != 'donation']
-            selected = enabled_no_donation[:min(max_n, len(enabled_no_donation))] + ['donation']
-            if len(selected) > 1 and 'donation' in selected:
-                selected = [b for b in selected if b != 'donation'] + ['donation']
-            return selected
-
-        if not enabled:
-            return []
-        if max_n == 0:
-            return []
-        if max_n < 0:
-            max_n = len(enabled)
-
-        _random.shuffle(enabled)
-        selected = enabled[:min(max_n, len(enabled))]
-        if len(selected) > 1 and 'donation' in selected:
-            selected = [b for b in selected if b != 'donation'] + ['donation']
+        limit = self._estimate_max_info_blocks(meme_path, block_height)
+        random.shuffle(types)
+        selected = types if limit < 0 else types[:limit]
+        if guaranteed or 'donation' in selected:
+            selected = [t for t in selected if t != 'donation'] + ['donation']
         return selected
 
     def render_donation_block(self, draw, info_block_y, font_label, font_value, donation_data, web_quality=False):
@@ -1407,7 +1252,7 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         if not donation_data:
             return info_block_y
 
-        layout = self._measure_donation_block_layout(donation_data, font_label, font_value)
+        layout = self._measure_donation_block_layout(donation_data)
         block_height = layout["block_height"]
 
         block_bounds = self.layout.get_info_block_bounds()
@@ -1427,7 +1272,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
 
         start_y = text_y + layout["header_h"] + layout["body_top_gap"]
         for i, line in enumerate(layout["lines"]):
-            # Use emoji-aware width for correct centering when line contains emoji
             if self._has_emoji(line):
                 line_w = self._emoji_aware_getlength(line, layout["content_font"])
                 x = layout["content_center_x"] - int(line_w) // 2
@@ -1882,51 +1726,28 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
 
         self._draw_info_blocks(draw, info_blocks, y + gap, block_gap, height_of, web_quality)
 
-        # Block info at bottom
-        self._render_block_info_with_data(img, draw, block_height, block_hash, font_block_label,
-                                        font_block_value, mempool_api, shared_data["configured_fee"],
-                                        shared_data["api_block_height"], web_quality,
-                                        skip_hash_frame=skip_hash_frame,
-                                        precached_fee=shared_data.get("precached_fee"))
-
+        self._render_block_info_with_data(img, draw, block_height, block_hash, font_block_value,
+                                          mempool_api, shared_data, web_quality, skip_hash_frame)
         return img
 
-    def _render_fallback_content(self, img, meme_top_y, available_height, web_quality):
-        """
-        Render fallback content (Twitter or meme) when pre-selected meme fails.
-        """
-        
-        # Fallback to random meme selection
+    def _render_fallback_content(self, img, top_y, available_height, web_quality):
+        """Draw a random meme where the chosen one could not be opened."""
         print("🎲 Falling back to random meme selection")
-        meme_path = self.pick_random_meme()
-        if meme_path:
-            try:
-                # Render the fallback meme
-                meme_img = self._open_image_robust(meme_path)
-                
-                # Calculate optimal size
-                aspect_ratio = meme_img.width / meme_img.height
-                target_width = min(self.width - 40, available_height * aspect_ratio)
-                target_height = target_width / aspect_ratio
-                
-                if target_width != meme_img.width or target_height != meme_img.height:
-                    meme_img = meme_img.resize((int(target_width), int(target_height)), Image.Resampling.LANCZOS)
-                
-                # Apply e-ink optimization if needed
-                if not web_quality:
-                    meme_img = self.convert_to_7color(meme_img, use_meme_optimization=True)
-                    self.remove_graining_from_pil(meme_img)
-                
-                # Center and paste the meme
-                x = (self.width - meme_img.width) // 2
-                y = meme_top_y + (available_height - meme_img.height) // 2
-                meme_img = meme_img.convert("RGBA")
-                meme_img = self.add_rounded_corners(meme_img, radius=20)  
-                img.paste(meme_img, (x, y), meme_img)
-                
-                print(f"⚙️ Rendered fallback meme: {meme_path}")
-                
-            except Exception as e:
-                               print(f"⚠️ Error rendering fallback meme {meme_path}: {e}")
-        else:
+        path = self.pick_random_meme()
+        if not path:
             print("⚠️ No fallback meme available")
+            return
+        try:
+            meme = self._open_image_robust(path)
+            scale = min((self.width - 40) / meme.width, available_height / meme.height)
+            size = (int(meme.width * scale), int(meme.height * scale))
+            if size != meme.size:
+                meme = meme.resize(size, Image.Resampling.LANCZOS)
+            if not web_quality:
+                meme = self.convert_to_7color(meme)
+            meme = self.add_rounded_corners(meme.convert("RGBA"), radius=20)
+            img.paste(meme, ((self.width - meme.width) // 2,
+                             top_y + (available_height - meme.height) // 2), meme)
+            print(f"⚙️ Rendered fallback meme: {path}")
+        except Exception as e:
+            print(f"⚠️ Error rendering fallback meme {path}: {e}")

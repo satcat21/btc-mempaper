@@ -40,7 +40,6 @@ function _attachNavTooltip(pill) {
 }
 
 function buildSectionNav(grid) {
-    // Remove previous nav if re-rendering
     const old = document.getElementById('section-nav');
     if (old) old.remove();
     if (_sectionNavObserver) { _sectionNavObserver.disconnect(); _sectionNavObserver = null; }
@@ -67,7 +66,6 @@ function buildSectionNav(grid) {
         pill.className = 'section-nav-pill';
         pill.dataset.target = sec.id;
 
-        // Icon
         if (cat.icon && cat.icon.startsWith('/')) {
             const img = document.createElement('img');
             img.src = cat.icon;
@@ -192,7 +190,6 @@ function buildSectionNav(grid) {
         track.scrollBy({ left: offset, behavior: 'smooth' });
     }
 
-    // Set first pill active initially
     if (pills.length) setActive(pills[0]);
 
     // Scroll-based active tracking — find the last section whose top has scrolled past the nav
@@ -260,12 +257,10 @@ function _renderCategorySection(category, section) {
             iconHtml = category.icon || '';
         }
 
-        // Create title span for the text content
         const titleText = document.createElement('span');
         titleText.innerHTML = `${iconHtml} ${category.label}`;
         title.appendChild(titleText);
 
-        // Add section toggle for categories that have enable/disable functionality
         const enableToggleKey = getSectionToggleKey(category.id);
         if (enableToggleKey) {
             const toggleContainer = document.createElement('div');
@@ -287,7 +282,6 @@ function _renderCategorySection(category, section) {
                 toggleSwitch.classList.add('enabled');
             }
 
-            // Add click handler
             toggleSwitch.addEventListener('click', async function() {
                 const newValue = !toggleSwitch.classList.contains('enabled');
 
@@ -308,10 +302,8 @@ function _renderCategorySection(category, section) {
 
                 toggleSwitch.classList.toggle('enabled', newValue);
 
-                // Update configuration
                 currentConfig[enableToggleKey] = newValue;
 
-                // Update section disabled state
                 section.classList.toggle('section-disabled', !newValue);
 
             });
@@ -348,7 +340,6 @@ function _renderCategorySection(category, section) {
             .filter(([key, field]) => field.category === category.id && key !== enableToggleKey)
             .sort((a, b) => (a[1].order ?? 999) - (b[1].order ?? 999));
         categoryFields.forEach(([key, field]) => {
-                //console.log(`Adding field: ${key} to category ${category.id}`);
                 try {
                     const formGroup = createFormField(key, field, currentConfig[key]);
                     if (field.always_visible) {
@@ -418,7 +409,6 @@ function _renderCategorySection(category, section) {
             fieldsAdded += 1;
         }
 
-        // Populate the Updates section with software + system update
         if (category.id === 'updates') {
             section.appendChild(createSoftwareUpdateSection());
             section.appendChild(createSystemUpdateSection());
@@ -426,7 +416,6 @@ function _renderCategorySection(category, section) {
             fieldsAdded += 3;
         }
 
-        //console.log(`Category ${category.id} has ${fieldsAdded} fields`);
 
         // Build side-by-side [color picker | preview card] rows for info sections.
         // Color form-group elements are physically moved into the rows so the
@@ -589,7 +578,6 @@ function _renderCategorySection(category, section) {
             section.appendChild(advancedContainer);
         }
 
-        // Remove section (and its nav pill) if it has no fields and no toggle
         if (fieldsAdded === 0 && !enableToggleKey) {
             document.querySelector(`.section-nav-pill[data-target="${section.id}"]`)?.remove();
             section.remove();
@@ -644,10 +632,6 @@ function renderConfigurationForm() {
     const grid = document.createElement('div');
     grid.className = 'config-grid';
     
-    // console.log('Rendering configuration form...');
-    // console.log('Categories:', categories);
-    // console.log('Schema:', configSchema);
-    // console.log('Current config:', currentConfig);
     
     if (!categories || categories.length === 0) {
         console.error('No categories found!');
@@ -720,7 +704,6 @@ function renderConfigurationForm() {
     }, 100); // Small delay to ensure DOM is fully updated
     
 
-    // Fetch live preview data on initial render.
     _fetchPreviewData(1);
 }
 
@@ -834,8 +817,7 @@ function _mpaSvgIcon(pathData, color, size, extraStyle) {
     return svg;
 }
 
-// `title` because both the mempool and the Tang check open this, and it used to
-// be captioned "Mempool Connection Check" either way.
+// Both the mempool and the Tang check open this, each with its own `heading`.
 function _mpaShowLogModal(checks, heading) {
     const dark = document.body.classList.contains('dark-mode');
     const C = dark ? {
@@ -1024,7 +1006,6 @@ function _withPrivateInstanceCheck(hostInput) {
             cb.dispatchEvent(new Event('change', { bubbles: true }));
         }
     });
-    // Sync checkbox to currentConfig
     cb.addEventListener('change', () => {
         if (window.currentConfig) window.currentConfig.mempool_is_private = cb.checked;
     });
@@ -1099,7 +1080,7 @@ function _withRelayTest(wsInput) {
 }
 
 function _createPasswordField(key, field, value) {
-    if (key === 'admin_password' || key === 'mempool_password') {
+    if (key === 'mempool_password') {
         // Dedicated change-password workflow (button + new/confirm validation).
         return createPasswordChangeInterface(key, field);
     }
@@ -1129,15 +1110,12 @@ function _createTimeField(key, field, value) {
 }
 
 function _createSelectField(key, field, value) {
-    // Check if this select has HTML flags (like language selector)
     let input;
     const hasHtmlFlags = field.options.some(option => option.flag && option.flag.includes('<img'));
 
     if (hasHtmlFlags) {
-        // Create custom select for HTML content
         input = createCustomSelect(field, value);
     } else {
-        // Standard select for simple options
         input = document.createElement('select');
         input.className = 'form-select';
         field.options.forEach(option => {
@@ -1341,7 +1319,6 @@ function _createMempoolActions(field) {
         logTitle: () => window.translations?.mempool_connection_check || 'Mempool Connection Check',
     });
 
-    // Open Mempool link
     const openBtn = document.createElement('a');
     openBtn.className = 'mempool-action-btn';
     openBtn.target = '_blank';
@@ -1540,7 +1517,6 @@ function createColorInput(value) {
     textInput.style.width = '100px';
     textInput.placeholder = '#RRGGBB';
 
-    // Sync inputs
     colorInput.addEventListener('input', () => {
         textInput.value = colorInput.value.toUpperCase();
         _validateInput(textInput, _RE_HEX_COLOR, false);

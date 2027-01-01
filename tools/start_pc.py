@@ -18,7 +18,6 @@ def main():
     print()
     
     try:
-        # Import and start the app
         from mempaper_app import MempaperApp
         
         print("📱 Initializing mempaper application...")

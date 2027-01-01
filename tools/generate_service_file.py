@@ -31,9 +31,7 @@ def get_current_group():
 
 def get_project_root():
     """Get the absolute path to the project root directory."""
-    # Get the directory where this script is located
     script_dir = Path(__file__).resolve().parent
-    # Go up one level to get project root
     project_root = script_dir.parent
     return str(project_root)
 
@@ -45,7 +43,6 @@ def generate_service_file():
     project_path = get_project_root()
     venv_path = os.path.join(project_path, ".venv")
 
-    # Check if .venv exists
     if not os.path.exists(venv_path):
         print(f"⚠️  Warning: Virtual environment not found at {venv_path}")
         print("   Please create the virtual environment first:")

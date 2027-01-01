@@ -6,69 +6,44 @@ from PIL import Image
 from PIL import ImageDraw
 
 
+_JOINER = '\u200d'  # joins several emoji into one
+_EMOJI_MODIFIERS = {'\ufe0f', _JOINER}
+
+
+def _is_emoji(char):
+    codepoint = ord(char)
+    return (0x1F300 <= codepoint <= 0x1FFFF      # pictographs, emoticons, transport
+            or 0x2600 <= codepoint <= 0x27BF     # symbols and dingbats
+            or 0x1F1E0 <= codepoint <= 0x1F1FF   # regional indicators (flags)
+            or 0x1F004 <= codepoint <= 0x1F0FF)  # mahjong and card symbols
+
+
 class TextMixin:
-    """Text measurement and drawing: wrapping, truncation, squeezing to width"""
+    """Text measurement and drawing, mixed into the renderer."""
 
     @staticmethod
     def _has_emoji(text: str) -> bool:
         """Return True if *text* contains any Unicode emoji or symbol codepoints."""
-        for char in text:
-            cp = ord(char)
-            if (
-                0x1F300 <= cp <= 0x1FFFF  # Misc Symbols, Pictographs, Emoticons, Transport, Supplemental
-                or 0x2600 <= cp <= 0x27BF  # Misc symbols & Dingbats
-                or 0x1F1E0 <= cp <= 0x1F1FF  # Regional indicator symbols (flags)
-                or 0xFE0F == cp  # Variation selector-16 (emoji presentation)
-                or 0x200D == cp  # Zero-width joiner (compound emoji sequences)
-                or 0x1F004 <= cp <= 0x1F0FF  # Mahjong/domino tile symbols
-            ):
-                return True
-        return False
+        return any(_is_emoji(char) or char in _EMOJI_MODIFIERS for char in text)
+
     @staticmethod
     def _emoji_aware_getlength(text: str, font) -> float:
         """Measure text pixel width, approximating emoji characters as *font.size* wide.
 
-        Roboto (and similar Latin fonts) have no emoji glyphs, so calling
-        ``font.getlength`` on an emoji codepoint returns the width of the
-        .notdef glyph (often ~0 or a tiny box).  This method replaces those
-        characters with a size-proportional estimate so that word-wrapping
-        and centering work correctly.
+        Roboto (and similar Latin fonts) have no emoji glyphs, so their own
+        answer would be the width of the .notdef glyph.
         """
         if not TextMixin._has_emoji(text):
             return font.getlength(text)
-
-        emoji_size = getattr(font, 'size', 20)
         total = 0.0
-        i = 0
-        while i < len(text):
-            cp = ord(text[i])
-            if (
-                0x1F300 <= cp <= 0x1FFFF
-                or 0x2600 <= cp <= 0x27BF
-                or 0x1F1E0 <= cp <= 0x1F1FF
-                or 0x1F004 <= cp <= 0x1F0FF
-            ):
-                total += emoji_size
-                # Consume any trailing variation selector / ZWJ / second emoji in sequence
-                i += 1
-                while i < len(text):
-                    nc = ord(text[i])
-                    if nc in (0xFE0F, 0x200D):
-                        i += 1
-                        # ZWJ — the next codepoint is part of this compound emoji
-                        if i < len(text) and (
-                            0x1F300 <= ord(text[i]) <= 0x1FFFF
-                            or 0x1F1E0 <= ord(text[i]) <= 0x1F1FF
-                        ):
-                            i += 1  # consume the joined character (already counted)
-                    else:
-                        break
-            elif cp in (0xFE0F, 0x200D):
-                # Standalone modifiers — skip, no width
-                i += 1
-            else:
-                total += font.getlength(text[i])
-                i += 1
+        previous = ''
+        for char in text:
+            if _is_emoji(char):
+                # One joined to the emoji before it is drawn as part of that one.
+                total += 0 if previous == _JOINER else getattr(font, 'size', 20)
+            elif char not in _EMOJI_MODIFIERS:
+                total += font.getlength(char)
+            previous = char
         return total
 
     @staticmethod
@@ -105,36 +80,30 @@ class TextMixin:
         boundary if not all words fit.  Used as a last-resort fallback at minimum
         font size when _wrap_text_to_lines cannot find a clean fit.
         """
-        _getlength = TextMixin._emoji_aware_getlength
+        def fits(line):
+            return TextMixin._emoji_aware_getlength(line, font) <= max_width
+
         words = text.split()
         lines = []
-        current = ""
+        current = []
         for word in words:
-            # If a single word is too wide, squeeze it in alone (edge case at tiny sizes)
-            candidate = (current + " " + word).strip()
-            if _getlength(candidate, font) <= max_width:
-                current = candidate
-            else:
-                if current:
-                    lines.append(current)
-                current = word
-                if len(lines) >= max_lines:
+            # A single word that is too wide gets a line of its own all the same.
+            if current and not fits(" ".join([*current, word])):
+                lines.append(" ".join(current))
+                current = []
+                if len(lines) == max_lines:
                     break
+            current.append(word)
         if current and len(lines) < max_lines:
-            lines.append(current)
-        # Add ellipsis at word boundary if words were cut off
-        if lines and len(" ".join(lines).split()) < len(words):
-            last = lines[-1]
-            parts = last.split()
-            while parts:
-                candidate = " ".join(parts) + "…"
-                if _getlength(candidate, font) <= max_width:
-                    lines[-1] = candidate
-                    break
-                parts.pop()
-            else:
-                lines[-1] = "…"
-        return lines or ["…"]
+            lines.append(" ".join(current))
+        if not lines:
+            return ["…"]
+        if sum(len(line.split()) for line in lines) < len(words):
+            last = lines[-1].split()
+            while last and not fits(" ".join(last) + "…"):
+                last.pop()
+            lines[-1] = " ".join(last) + "…"
+        return lines
 
     @staticmethod
     def _squeezed_text_width(text: str, font, dot_fraction: float = 1.0,

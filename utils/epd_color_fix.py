@@ -43,13 +43,11 @@ def get_closest_epd_color(rgb_color):
     """
     r, g, b = rgb_color
     
-    # Calculate distance to each EPD color
     min_distance = float('inf')
     closest_color = WAVESHARE_RGB_VALUES[0]  # Default to black
     
     for epd_color in WAVESHARE_RGB_VALUES:
         er, eg, eb = epd_color
-        # Euclidean distance in RGB space
         distance = ((r - er) ** 2 + (g - eg) ** 2 + (b - eb) ** 2) ** 0.5
         
         if distance < min_distance:
