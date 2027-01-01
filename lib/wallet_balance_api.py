@@ -224,12 +224,11 @@ class WalletBalanceAPI:
         with cls._xpub_balance_locks_guard:
             return cls._xpub_balance_locks.setdefault(xpub, threading.Lock())
 
-    def get_batch_address_usage_info(self, addresses: List[str], batch_size: int = None) -> List[Dict]:
+    def get_batch_address_usage_info(self, addresses: List[str]) -> List[Dict]:
         """
         Fetch usage info for a batch of addresses.
         Args:
             addresses: List of Bitcoin addresses
-            batch_size: Optional batch size (ignored in this implementation)
         Returns:
             List of usage info dicts for each address
         """
@@ -324,7 +323,6 @@ class WalletBalanceAPI:
         # Shared with the price block when an ImageRenderer owns this client, so
         # that one cached response serves both.
         self.price_api = BitcoinPriceAPI(self.config)
-        self._wallet_cache = None
         # -1 = nothing logged yet, so the first result always reports.
         self._last_logged_entry_count = -1
 
@@ -717,7 +715,6 @@ class WalletBalanceAPI:
 
         Returns the names of the stored sections that were cleared.
         """
-        self._wallet_cache = None
         self._balance_cache = {}
         if self.use_async_cache:
             self.async_cache_manager.invalidate_cache()
@@ -1191,7 +1188,7 @@ class WalletBalanceAPI:
                     return set(cached_addresses)
 
                 print(f"👁️ No cached gap limit — running detection for {_masked(xpub)}")
-                addresses_with_indices, final_count = self.derive_addresses_with_gap_limit(xpub)
+                addresses_with_indices, _ = self.derive_addresses_with_gap_limit(xpub)
                 
                 address_list = [addr for addr, idx in addresses_with_indices]
                 self._store_cached_address_list(xpub, address_list)
@@ -1220,7 +1217,7 @@ class WalletBalanceAPI:
             start_time = time.time()
             
             try:
-                addresses_with_indices, final_count = self.derive_addresses_with_gap_limit(xpub)
+                addresses_with_indices, _ = self.derive_addresses_with_gap_limit(xpub)
                 derivation_time = time.time() - start_time
                 
                 address_list = [addr for addr, idx in addresses_with_indices]
@@ -1863,8 +1860,6 @@ class WalletBalanceAPI:
         }
     
     def update_cache(self, wallet_data):
-        self._wallet_cache = wallet_data
-        
         if self.use_unified_cache:
             # Save to unified secure cache (single log, no duplicates)
             self.unified_cache.set_cache("wallet_balance_cache", wallet_data)
@@ -1876,12 +1871,10 @@ class WalletBalanceAPI:
         if self.use_unified_cache:
             cache = self.unified_cache.get_cache("wallet_balance_cache")
             if cache:
-                self._wallet_cache = cache
                 return cache
         elif hasattr(self, 'secure_cache_manager') and SECURE_CACHE_AVAILABLE:
             cache = self.secure_cache_manager.load_cache()
             if cache:
-                self._wallet_cache = cache
                 return cache
         else:
             # No fallback to individual file - secure cache only

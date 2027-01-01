@@ -214,52 +214,6 @@ def wifi_scan_networks(self):
         return jsonify({'success': False, 'error': safe_error(e)}), 500
 
 
-@routes.route('/api/wifi/connect', methods=['POST'])
-@signed_in
-def wifi_connect(self):
-    """Connect to a saved WiFi network by UUID."""
-    try:
-        data = request.get_json()
-        uuid = (data.get('uuid') or '').strip()
-        if not uuid:
-            return jsonify({'success': False, 'error': 'UUID is required'}), 400
-
-        result = self._nmcli(['connection', 'up', uuid], timeout=30)
-        failure = _nmcli_failure(result, 'Connection failed')
-        if failure:
-            return failure
-
-        return jsonify({'success': True})
-    except Exception as e:
-        return jsonify({'success': False, 'error': safe_error(e)}), 500
-
-
-@routes.route('/api/wifi/modify', methods=['POST'])
-@signed_in
-def wifi_modify_connection(self):
-    """Modify password of a saved WiFi connection."""
-    try:
-        data = request.get_json()
-        uuid = (data.get('uuid') or '').strip()
-        password = (data.get('password') or '').strip()
-
-        if not uuid:
-            return jsonify({'success': False, 'error': 'UUID is required'}), 400
-        if password and len(password) < 8:
-            return jsonify({'success': False, 'error': 'Password must be at least 8 characters'}), 400
-
-        if password:
-            result = self._nmcli(['connection', 'modify', uuid,
-                                  'wifi-sec.key-mgmt', 'wpa-psk',
-                                  'wifi-sec.psk', password])
-            failure = _nmcli_failure(result, 'Modify failed')
-            if failure:
-                return failure
-
-        return jsonify({'success': True})
-    except Exception as e:
-        return jsonify({'success': False, 'error': safe_error(e)}), 500
-
 # ── Device Power Management API ────────────────────────────────────
 
 

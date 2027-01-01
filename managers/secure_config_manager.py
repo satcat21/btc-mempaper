@@ -411,7 +411,7 @@ class SecureConfigManager:
         try:
             import psutil
             interfaces = psutil.net_if_addrs()
-            for interface_name, addresses in interfaces.items():
+            for addresses in interfaces.values():
                 for address in addresses:
                     if address.family == psutil.AF_LINK:  # MAC address
                         fingerprint_data.append(address.address)
@@ -554,16 +554,6 @@ class SecureConfigManager:
         SecureConfigManager._key_file_mtime = os.path.getmtime(self.key_file)
         
         print(f"🔐 Created new encryption key (salt saved to {self.key_file})")
-    
-    def _encrypt_data(self, data: Any) -> str:
-        """Encrypt sensitive data."""
-        if self._encryption_key is None:
-            raise ValueError("Encryption key not initialized")
-        
-        fernet = Fernet(self._encryption_key)
-        json_str = json.dumps(data, separators=(',', ':'))
-        encrypted_bytes = fernet.encrypt(json_str.encode())
-        return base64.urlsafe_b64encode(encrypted_bytes).decode()
     
     def _ensure_key_for_legacy_read(self) -> bool:
         """Derive the device key, on demand, to read pre-plaintext data.

@@ -1055,12 +1055,6 @@ function subscribeToBlockNotifications() {
     }
 }
 
-function unsubscribeFromBlockNotifications() {
-    if (configSocket) {
-        configSocket.emit('unsubscribe_block_notifications');
-    }
-}
-
 // Initialize WebSocket when page loads
 document.addEventListener('DOMContentLoaded', () => {
     // Remove any native title attribute from elements that use data-tooltip for CSS tooltips,

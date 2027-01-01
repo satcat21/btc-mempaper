@@ -1825,12 +1825,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # block is served from the cache instead of waiting on a render.
             threading.Thread(target=self._prerender_next_block, daemon=True).start()
 
-            self.socketio.emit('image_updated', {
-                'message': 'E-ink display refreshed for opsec mode change',
-                'block_height': self.current_block_height,
-                'timestamp': time.time()
-            })
-
         except Exception as e:
             print(f"❌ Error in opsec e-ink refresh: {e}")
 

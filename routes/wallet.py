@@ -24,61 +24,6 @@ def _requested_addresses(request_data):
             if isinstance(a, str) or (isinstance(a, dict) and 'address' in a)], None
 
 
-@routes.route('/api/wallet_balance', methods=['POST'])
-@signed_in
-def refresh_wallet_balances(self):
-    """Refresh wallet balances for the provided addresses."""
-    try:
-        address_list, problem = _requested_addresses(request.json)
-        if problem:
-            return jsonify({'success': False, 'message': problem}), 400
-        if not address_list:
-            return jsonify({'success': True, 'balances': []})
-
-        try:
-            balances = []
-            for address in address_list:
-                address = address.strip()
-                if not address:
-                    balances.append(0.0)
-                    continue
-
-                try:
-                    if address.startswith(('xpub', 'zpub', 'ypub')):
-                        balance = self.image_renderer.wallet_api.get_xpub_balance(address)
-                    else:
-                        balance = self.image_renderer.wallet_api.get_address_balance(address)
-
-                    balances.append(balance)
-
-                except Exception as addr_error:
-                    print(f"Error fetching balance for {address}: {addr_error}")
-                    balances.append(0.0)
-
-            # Emit WebSocket event with updated cache after manual refresh
-            cached_wallet_data = self.image_renderer.wallet_api.get_cached_wallet_balances()
-            if hasattr(self, 'socketio') and self.socketio and cached_wallet_data:
-                self.socketio.emit('wallet_balance_updated', cached_wallet_data, room='authenticated')
-                print("📡 [MANUAL] Balance update broadcasted via WebSocket")
-
-            return jsonify({
-                'success': True,
-                'balances': balances
-            })
-
-        except Exception as wallet_error:
-            print(f"Wallet balance API error: {wallet_error}")
-            return jsonify({
-                'success': True,
-                'balances': [0.0] * len(address_list),
-                'warning': 'Could not fetch live balances, showing cached/zero values'
-            })
-
-    except Exception as e:
-        print(f"Error in refresh_wallet_balances: {e}")
-        traceback.print_exc()
-        return jsonify({'success': False, 'message': safe_error(e)}), 500
-
 
 @routes.route('/api/wallet_balance_cached', methods=['POST'])
 @signed_in

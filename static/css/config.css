@@ -1403,32 +1403,6 @@ body.dark-mode .table-delete-icon {
 .notification.error { background: var(--danger); }
 .notification.warning { background: #d69e2e; color: #1a1a1f; }
 
-.notification .close-btn {
-    margin-left: auto;
-    background: none;
-    border: none;
-    color: inherit;
-    font-size: 18px;
-    font-weight: bold;
-    cursor: pointer;
-    padding: 0;
-    width: 20px;
-    height: 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    transition: background-color var(--transition);
-}
-
-.notification .close-btn:hover {
-    background: rgba(255,255,255,0.2);
-}
-
-.notification.warning .close-btn:hover {
-    background: rgba(0,0,0,0.1);
-}
-
 /* ── Modal ──────────────────────────────────────────────────── */
 .modal {
     position: fixed;
@@ -1468,12 +1442,6 @@ body.dark-mode .table-delete-icon {
     margin-bottom: 20px;
     color: var(--text-secondary);
     line-height: 1.5;
-}
-
-.modal-buttons {
-    display: flex;
-    justify-content: center;
-    gap: 12px;
 }
 
 /* ── Meme Modal ─────────────────────────────────────────────── */
@@ -2278,7 +2246,6 @@ body.dark-mode .meme-lazy:not(.loaded) {
 
     .config-section { padding: 14px; }
 
-
     .wallet-table-container { padding: 8px; }
     .wallet-table { font-size: 0.8em; }
     .wallet-table th, .wallet-table td { padding: 6px 4px; }
@@ -2309,9 +2276,6 @@ body.dark-mode .meme-lazy:not(.loaded) {
         padding-right: 12px;
     }
 }
-
-/* Hide old back-button if present */
-.back-button { display: none; }
 
 /* ── Custom Select (language etc.) ──────────────────────────── */
 .custom-select-container {
@@ -2420,8 +2384,7 @@ body.dark-mode .meme-lazy:not(.loaded) {
     }
 }
 
-/* ── Dashboard return / logout buttons ──────────────────────── */
-.dashboard-return-button,
+/* ── Logout button ──────────────────────────────────────────── */
 .logout-button {
     background: var(--bg-card) !important;
     color: var(--text-primary) !important;
@@ -2439,7 +2402,6 @@ body.dark-mode .meme-lazy:not(.loaded) {
     gap: 8px !important;
 }
 
-.dashboard-return-button:hover,
 .logout-button:hover {
     background: var(--bg-card-hover) !important;
     border-color: var(--accent-border) !important;
@@ -2447,25 +2409,13 @@ body.dark-mode .meme-lazy:not(.loaded) {
 }
 
 @media (max-width: 480px) {
-    .dashboard-return-button, .logout-button {
+    .logout-button {
         padding: 10px !important;
         border-radius: 50% !important;
         width: 40px !important;
         height: 40px !important;
         justify-content: center !important;
     }
-    .dashboard-return-button .button-text,
-    .logout-button .button-text {
-        display: none !important;
-    }
-}
-
-/* ── Language option ────────────────────────────────────────── */
-.language-option {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
 }
 
 /* ── Donation / live toasts — legacy classes (no longer used by JS) ─────────
@@ -2685,9 +2635,6 @@ body.dark-mode .wifi-badge-saved {
     background: rgba(247, 147, 26, 0.2);
     border-color: var(--accent);
     color: var(--accent);
-}
-.wifi-btn-svg-icon {
-    transition: color 0.2s;
 }
 
 .wifi-btn-save {
@@ -3059,27 +3006,6 @@ body.dark-mode .wifi-badge-saved {
     align-items: center;
 }
 
-/* Inline SVG icon inside wifi buttons */
-.wifi-btn-svg-icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-}
-.check-updates-icon {
-    width: 14px;
-    height: 14px;
-    vertical-align: middle;
-    transition: transform 0.3s;
-    filter: brightness(0) invert(1); /* always white to match white button text */
-}
-.check-updates-btn.checking .check-updates-icon {
-    animation: spin-check 1s linear infinite;
-}
-@keyframes spin-check {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-}
-
 .update-selector-row {
     display: flex;
     gap: 8px;
@@ -3414,13 +3340,6 @@ body.dark-mode .modal-title-icon {
 /* Turns the loading spinners of the update section */
 @keyframes update-spin {
     to { transform: rotate(360deg); }
-}
-
-.update-auto-refresh-hint {
-    font-size: 0.7rem;
-    color: var(--text-secondary);
-    opacity: 0.7;
-    padding: 2px 0 4px;
 }
 
 @media (max-width: 480px) {
@@ -3759,19 +3678,6 @@ body.dark-mode .preview-card-dark {
     white-space: nowrap;
 }
 
-.ssh-keys-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.ssh-keys-empty {
-    font-size: 0.82rem;
-    color: var(--text-muted);
-    margin: 0;
-    font-style: italic;
-}
-
 /* SSH key table */
 .ssh-table {
     width: 100%;
@@ -3797,54 +3703,13 @@ body.dark-mode .preview-card-dark {
     vertical-align: middle;
 }
 
-.ssh-row--pending td:first-child {
-    border-left: 2px solid var(--accent);
-}
-
 .ssh-cell-key {
     width: 42%;
-}
-
-.ssh-key-type {
-    display: inline-block;
-    font-family: monospace;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: rgba(247,147,26,0.15);
-    color: var(--accent);
-    padding: 1px 5px;
-    border-radius: 3px;
-    margin-right: 5px;
-}
-
-.ssh-key-tail {
-    font-family: monospace;
-    font-size: 0.78rem;
-    color: var(--text-muted);
-}
-
-.ssh-key-comment {
-    font-size: 0.78rem;
-    color: var(--text-secondary);
-    margin-left: 8px;
-}
-
-.ssh-pending-badge {
-    display: inline-block;
-    font-size: 0.68rem;
-    background: var(--accent);
-    color: #000;
-    padding: 1px 5px;
-    border-radius: 3px;
-    margin-left: 6px;
-    opacity: 0.85;
-    font-weight: 600;
 }
 
 .ssh-cell-cmd {
     min-width: 0;
 }
-
 
 .ssh-unsaved-hint {
     font-size: 0.78rem;
@@ -3868,7 +3733,6 @@ body.dark-mode .preview-card-dark {
     border-radius: var(--radius-sm);
     transition: background 0.15s;
 }
-
 
 /* Inline key input (full-width, inside table cell) */
 .ssh-key-input {
@@ -3917,7 +3781,6 @@ body.dark-mode .preview-card-dark {
 .ssh-add-btn:hover {
     background: var(--accent-hover);
 }
-
 
 .ssh-connect-cmd {
     display: inline-block;

@@ -184,26 +184,6 @@ COLOR_SETS = {
     }
 }
 
-FEE_COLOR_TONES = {
-    # (light_mode, dark_mode)
-    "green":   ("#4CAF50", "#8AF1DC"),   # Light Green to Material Green (high contrast)
-    "yellow":  ("#FFC107", "#D0E276"),   # Bright Yellow to Material Amber (very visible)
-    "orange":  ("#FF9800", "#DBD36B"),   # Light Orange to Material Orange (warm and bright)
-    "red":     ("#F44336", "#D9997B"),   # Light Red to Material Red (attention-grabbing)
-    "blue":    ("#2196F3", "#AD85E1"),   # Light Blue to Material Blue (excellent contrast)
-    "black":   ("#BDBDBD", "#E0E0E0"),   # Light Grey to Medium Grey (high readability)
-}
-
-# For dark mode, reverse the tuple order for each color
-FEE_COLOR_TONES_DARK = {
-    "green":   ("#8AF1DC", "#4CAF50"),   # Light Green to Material Green (high contrast)
-    "yellow":  ("#D0E276", "#FFC107"),   # Bright Yellow to Material Amber (very visible)
-    "orange":  ("#DBD36B", "#FF9800"),   # Light Orange to Material Orange (warm and bright)
-    "red":     ("#D9997B", "#F44336"),   # Light Red to Material Red (attention-grabbing)
-    "blue":    ("#AD85E1", "#2196F3"),   # Light Blue to Material Blue (excellent contrast)
-    "black":   ("#E0E0E0", "#BDBDBD"),   # Light Grey to Medium Grey (high readability)
-}
-
 # --- Layout and Block Constants (single source of truth) ---
 INFO_BLOCK_HEIGHT = 60        # Height of info block
 ELEMENT_MARGIN = 20           # Margin between elements/blocks
@@ -354,7 +334,6 @@ class LayoutCalculator:
         self.width = width
         self.height = height
         self.content_width = width - (SECTION_SIDE_PADDING * 2)
-        self.inner_content_width = self.content_width - (BLOCK_INNER_MARGIN * 2)
     
     def get_centered_x(self, element_width):
         """Calculate X position to center an element."""
@@ -428,7 +407,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         self._donation_data = None
 
         self.block_fee_cache = {}  # {block_height: {'fee_data': ...}}
-        self.last_block_height = None
         self.fee_param = config.get('fee_param', 'fastestFee')  # Default fee param
 
         # What each fee tier has normally cost lately, used by the relative
@@ -468,8 +446,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         
         self.block_height_area_base = config.get("block_height_area", BASE_BLOCK_HEIGHT_AREA)
         self.e_ink_enabled = config.get("e-ink-display-connected", True)
-        self._last_fee = None
-        self._last_block_height = None
         
         # Initialize default state (will be overridden during rendering)
         self._apply_layout_settings()
@@ -732,7 +708,6 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         # Two heights are all the gradient needs; drop anything older.
         if len(self.block_fee_cache) > 2:
             del self.block_fee_cache[min(self.block_fee_cache, key=self._height_order)]
-        self.last_block_height = block_height
 
     # --- Info Block Data Fetchers ---
     def fetch_btc_price(self):

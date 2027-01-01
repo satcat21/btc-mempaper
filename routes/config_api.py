@@ -151,17 +151,6 @@ def disable_tang(self):
     })
 
 
-@routes.route('/api/tang/discover', methods=['GET'])
-@signed_in
-def discover_tang_servers(self):
-    """Tang servers advertising themselves over mDNS, if any."""
-    from managers.tang_manager import TangManager
-    try:
-        return jsonify({'servers': TangManager(self.config_manager).discover()})
-    except Exception as e:
-        return jsonify({'servers': [],
-                        'error': safe_error(e, 'Tang discovery failed')})
-
 
 @routes.route('/api/mempool/validate', methods=['GET'])
 @signed_in
@@ -294,20 +283,6 @@ def get_config(self):
         traceback.print_exc()
         return jsonify({'error': safe_error(e)}), 500
 
-
-@routes.route('/api/translations/<language>', methods=['GET'])
-@signed_in
-def get_translations(self, language):
-    """Get translations for a specific language."""
-    try:
-        from utils.translations import translations
-        language_translations = translations.get(language, translations["en"])
-        return jsonify({
-            'success': True,
-            'translations': language_translations
-        })
-    except Exception as e:
-        return jsonify({'success': False, 'error': safe_error(e)}), 500
 
 
 @routes.route('/api/config/block-height-scale', methods=['GET'])

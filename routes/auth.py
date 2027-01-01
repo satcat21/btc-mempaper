@@ -70,17 +70,6 @@ def login(self):
         return jsonify({'success': False, 'message': safe_error(e)}), 500
 
 
-@routes.route('/api/logout', methods=['POST'])
-def logout(self):
-    """Handle logout requests."""
-    public_dashboard = self.config.get('public_dashboard', False)
-    self.auth_manager.logout()
-    return jsonify({
-        'success': True,
-        'message': 'Logout successful',
-        'public_dashboard': public_dashboard
-    })
-
 
 # Two paths, one handler. /logout is the readable one and is what a LAN
 # device uses; it is also the path an authenticating reverse proxy is most
@@ -108,33 +97,6 @@ def auth_check(self):
     """Lightweight session validity check (no redirect) used by bfcache restore."""
     return jsonify({'authenticated': self.auth_manager.is_authenticated()})
 
-
-@routes.route('/api/users', methods=['GET'])
-@signed_in
-def list_users(self):
-    try:
-        users = self.auth_manager.password_manager.list_users()
-        return jsonify({'success': True, 'users': users})
-    except Exception as e:
-        return jsonify({'success': False, 'message': safe_error(e)}), 500
-
-
-@routes.route('/api/users', methods=['POST'])
-@signed_in
-def create_user(self):
-    try:
-        data = request.json or {}
-        username = (data.get('username') or '').strip()
-        password = data.get('password', '')
-        if not username:
-            return jsonify({'success': False, 'message': 'Username is required'}), 400
-        if len(password) < 8:
-            return jsonify({'success': False, 'message': 'Password must be at least 8 characters'}), 400
-        if self.auth_manager.password_manager.create_user(username, password):
-            return jsonify({'success': True})
-        return jsonify({'success': False, 'message': 'Failed to create user'}), 500
-    except Exception as e:
-        return jsonify({'success': False, 'message': safe_error(e)}), 400
 
 
 @routes.route('/api/users/<username>/password', methods=['POST'])
@@ -184,24 +146,6 @@ def rename_user(self, username):
     except Exception as e:
         return jsonify({'success': False, 'message': safe_error(e)}), 400
 
-
-@routes.route('/api/users/<username>', methods=['DELETE'])
-@signed_in
-def delete_user(self, username):
-    try:
-        users = self.auth_manager.password_manager.list_users()
-        if username not in users:
-            return jsonify({'success': False, 'message': 'User not found'}), 404
-        if len(users) <= 1:
-            return jsonify({'success': False, 'message': 'Cannot delete the last user'}), 400
-        with self.config_manager.config_lock:
-            u = dict(self.config_manager.config.get('admin_users') or {})
-            u.pop(username, None)
-            self.config_manager.config['admin_users'] = u
-        self.config_manager.save_config()
-        return jsonify({'success': True})
-    except Exception as e:
-        return jsonify({'success': False, 'message': safe_error(e)}), 400
 
 
 @routes.route('/api/donation-webhook/<webhook_token>', methods=['POST'])

@@ -50,8 +50,6 @@ function applyLanguage(lang) {
 
 /* ── Password strength ────────────────────────────────────────────────────── */
 
-var _pwDebounce = null;
-
 function _pwRules(pw) {
     return [
         { ok: pw.length >= 16,          label: t('pw_rule_min_length') || 'At least 16 characters' },

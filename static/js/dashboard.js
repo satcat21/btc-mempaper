@@ -232,7 +232,6 @@ function attemptReconnect() {
 const reconnectBtn = document.getElementById('reconnect-button');
 let reconnectAttempts = 0;
 let lastImageUpdate = null;
-let imageUpdateTimeout = null;
 let pendingImageRefresh = false;
 
 // Capture the server's process start time on page load so we can detect
@@ -468,7 +467,6 @@ document.addEventListener('DOMContentLoaded', async function() {
 });
 
 let blockNotificationsEnabled = false;
-let notificationTimeoutId = null;
 
 // Global notification state management (shared across tabs/pages)
 function getNotificationState() {
@@ -529,10 +527,6 @@ function subscribeToBlockNotifications() {
     socket.emit('subscribe_block_notifications', { page: 'dashboard' });
 }
 
-function unsubscribeFromBlockNotifications() {
-    socket.emit('unsubscribe_block_notifications');
-}
-
 // Add event listeners for block notification subscription events
 socket.on('block_notification_status', (data) => {
     if (data.status === 'subscribed') {
@@ -545,14 +539,6 @@ socket.on('block_notification_status', (data) => {
 socket.on('block_notification_error', () => {
     // subscription errors are non-fatal; silently ignore
 });
-
-window.enableBlockNotifications = function() {
-    subscribeToBlockNotifications();
-};
-
-window.disableBlockNotifications = function() {
-    unsubscribeFromBlockNotifications();
-};
 
 function _formatDiff(value) {
     if (!value || value === 0) return '-';

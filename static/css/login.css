@@ -148,34 +148,6 @@ main {
     text-align: left;
 }
 
-/* ── Back Link ──────────────────────────────────────────────── */
-.back-link {
-    margin-top: 20px;
-    padding-top: 20px;
-    border-top: 1px solid var(--border-subtle);
-}
-
-.back-link a {
-    color: var(--accent);
-    text-decoration: none;
-    font-size: 0.9rem;
-}
-
-.back-link a:hover {
-    text-decoration: underline;
-}
-
-/* ── Security Note ──────────────────────────────────────────── */
-.security-note {
-    background: var(--bg-input);
-    color: var(--text-secondary);
-    padding: 15px;
-    border-radius: var(--radius-sm);
-    font-size: 0.85rem;
-    margin-top: 20px;
-    border-left: 3px solid var(--info);
-}
-
 /* ── Community Message ──────────────────────────────────────── */
 .community-message {
     margin-top: 25px;

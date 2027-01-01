@@ -84,7 +84,6 @@ class ConfigManager:
             enable_secure_config (bool): Enable secure configuration management
         """
         self.config_path = config_path
-        self.config_key_path = "config/.config_key"
         self.enable_secure_config = enable_secure_config
         
         # Rename the old .secure.json files before anything opens them. The

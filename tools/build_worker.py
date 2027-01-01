@@ -39,7 +39,6 @@ from utils.wheel_platform import (  # noqa: E402
 CACHE_DIR = os.path.join(PROJECT_DIR, 'cache')
 QUEUE_FILE = os.path.join(CACHE_DIR, 'build-queue.json')
 STATUS_FILE = os.path.join(CACHE_DIR, 'build-status.json')
-LOG_FILE = os.path.join(CACHE_DIR, 'build.log')
 VENV_PIP = os.path.join(PROJECT_DIR, '.venv', 'bin', 'pip')
 
 # The log is read by a browser and held in memory while it is displayed, so it

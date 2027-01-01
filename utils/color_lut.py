@@ -8,17 +8,6 @@ Each named color maps to different RGB values for web display vs e-ink display.
 class ColorLUT:
     """Color Look-Up Table for web and e-ink display color mapping."""
     
-    # 7-color e-ink palette (official Waveshare intense colors)
-    EINK_PALETTE = {
-        "black": [0, 0, 0],
-        "white": [255, 255, 255], 
-        "green": [0, 255, 0],      # Intense green instead of [100, 255, 100]
-        "blue": [0, 0, 255],       # Intense blue instead of [150, 200, 255]
-        "red": [255, 0, 0],
-        "yellow": [255, 255, 0],
-        "orange": [255, 128, 0]
-    }
-    
     # Color definitions with web-friendly and e-ink optimized versions
     COLOR_DEFINITIONS = {
         # Greens

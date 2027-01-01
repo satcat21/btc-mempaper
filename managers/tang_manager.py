@@ -23,7 +23,6 @@ from utils.paths import PROJECT_ROOT
 # or half-open host cannot wedge a config-page request or the boot path.
 ADV_TIMEOUT = 10
 CLEVIS_TIMEOUT = 20
-DISCOVER_TIMEOUT = 5
 
 # \Z rather than $, which also matches before a trailing newline - these guard
 # what is handed to a subprocess, so the end of the string has to mean the end.
@@ -261,36 +260,6 @@ class TangManager:
             _detail('clevis decrypt failed', err)
             raise TangError('unseal_failed')
         return out
-
-    # ── discovery ────────────────────────────────────────────────────────────
-
-    def discover(self):
-        """Tang servers advertising _tang._tcp over mDNS, best effort.
-
-        Returns a list of {host, port, url}. Empty when avahi is absent or
-        nothing advertises itself, which is not an error - it just means the
-        operator types the address instead.
-        """
-        if not shutil.which('avahi-browse'):
-            return []
-        ok, out, _ = self._run(
-            ['avahi-browse', '-tprk', '_tang._tcp'], timeout=DISCOVER_TIMEOUT)
-        if not ok:
-            return []
-
-        found, seen = [], set()
-        for line in out.decode('utf-8', 'replace').splitlines():
-            # Resolved records look like: =;iface;proto;name;type;domain;host;addr;port;txt
-            parts = line.split(';')
-            if not line.startswith('=') or len(parts) < 9:
-                continue
-            address, port = parts[7].strip(), parts[8].strip()
-            if not address or not port.isdigit() or address in seen:
-                continue
-            seen.add(address)
-            found.append({'host': address, 'port': int(port),
-                          'url': f'http://{address}:{port}'})
-        return found
 
     # ── diagnostics for the config page ──────────────────────────────────────
 

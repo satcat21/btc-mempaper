@@ -401,11 +401,6 @@ body.dark-mode .mobile-nav-button:hover .nav-icon {
     }
 }
 
-/* Pending icon animation */
-.pending-icon {
-    animation: spin 1s linear infinite;
-}
-
 /* Prevent background scrolling when a modal is open */
 body.modal-open {
     overflow: hidden;
@@ -820,16 +815,6 @@ body.dark-mode .confirm-modal-btn.cancel:hover .modal-action-icon {
     background-color: var(--success);
     mask-image: url('/static/icons/check.svg');
     -webkit-mask-image: url('/static/icons/check.svg');
-}
-
-.pw-advisory {
-    margin-top: 8px;
-    font-size: 0.82rem;
-    color: var(--warning, #d97706);
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    line-height: 1.4;
 }
 
 @media (max-width: 480px) {

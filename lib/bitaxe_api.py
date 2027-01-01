@@ -107,9 +107,6 @@ class BitaxeAPI:
         bitaxe_table = self.config.get("bitaxe_miner_table", [])
         self.miner_ips = [entry.get("address", "").strip() for entry in bitaxe_table
                         if isinstance(entry, dict) and entry.get("address", "").strip()]
-        self.miner_comments = {entry.get("address", "").strip(): entry.get("comment", "Bitaxe Miner")
-                             for entry in bitaxe_table
-                             if isinstance(entry, dict) and entry.get("address", "").strip()}
 
         active = set(self.miner_ips)
         for ip in list(BitaxeAPI._best_diff_cache.keys()):
