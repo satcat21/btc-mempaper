@@ -738,6 +738,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             'web_img': None,             # Pre-rendered web PIL Image
             'meme_path': None,           # Meme used in pre-render
             'displayed_blocks': None,    # Info blocks shown
+            'readings': None,            # What it prints, see _shown_readings()
             'mode_signature': None,      # Layout mode signature at pre-render time
             'timestamp': 0,              # When pre-rendered
             'lock': threading.Lock(),    # Prevent concurrent pre-renders
@@ -2632,8 +2633,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 return
 
             # The image already chosen for this block survives a re-render. The
-            # pre-render is redone whenever pre-cached data changes - every five
-            # minutes, as the price moves - and picking afresh each time burnt
+            # pre-render is redone whenever a reading it shows changes - with the
+            # price on it, every five minutes - and picking afresh each time burnt
             # choices nobody saw: a meme cycle marked shown, and a Nostr post's
             # turn spent, so the post on screen came round again at the next
             # block. Only a new block height, or a change of image source,
@@ -2689,6 +2690,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self._prerendered['web_img'] = web_img
             self._prerendered['meme_path'] = content_path
             self._prerendered['displayed_blocks'] = displayed_blocks
+            self._prerendered['readings'] = self._shown_readings(
+                displayed_blocks, precached['precached_price'], precached['precached_bitaxe'],
+                precached['precached_fee'], precached['precached_network'])
             self._prerendered['timestamp'] = time.time()
             self._prerender_choice = {'height': next_height, 'meme_path': content_path,
                                       'selected': precached_selected, 'mode': mode_signature}

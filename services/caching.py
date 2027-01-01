@@ -11,6 +11,15 @@ import threading
 import time
 
 
+# A waiting pre-render is redone after this long even if nothing it prints has
+# moved: balances and estimates in it age too, and _use_prerendered_image()
+# turns down one older than an hour.
+_PRERENDER_MAX_AGE = 1800
+# The block height is colored by the fee, so a move the rounded label hides
+# still counts once it is large enough to shift the color.
+_FEE_COLOR_STEP = 0.05
+
+
 class CachingMixin:
     """Cached images and the precache: metadata on disk, the periodic refresh"""
 
@@ -41,8 +50,19 @@ class CachingMixin:
         (balanced layout, or not yet chosen this cycle), so everything is
         fetched — the behaviour before preselection existed.
         """
+        drawn = self._drawn_block_types()
+        return drawn is None or any(t in drawn for t in types)
+
+    def _drawn_block_types(self):
+        """The block types whose data has to stay current, or None for all.
+
+        The preselection is for the image after the one already rendered and
+        waiting, so the blocks of that one count as well.
+        """
         selected = self._precache.get('selected_block_types')
-        return selected is None or any(t in selected for t in types)
+        if selected is None:
+            return None
+        return set(selected) | set(self._prerendered.get('displayed_blocks') or ())
 
     def _precache_fresh(self, name, max_age, now=None):
         """True when <name>_data is cached and <name>_last_update is younger than max_age.
@@ -315,9 +335,59 @@ class CachingMixin:
             self._prerendered['eink_img'] = None
             self._prerendered['web_img'] = None
             self._prerendered['meme_path'] = None
-            self._prerendered['displayed_blocks'] = None
+            # displayed_blocks stays: the next render for this height draws the
+            # same blocks and needs their data.
             self._prerendered['timestamp'] = 0
             self._prerendered['mode_signature'] = self._get_prerender_mode_signature()
+
+    def _shown_readings(self, blocks, price, bitaxe, fee, network):
+        """The readings an image with these info blocks prints, as it prints them."""
+        price, bitaxe, network = price or {}, bitaxe or {}, network or {}
+        shown = {'fee': (fee or {}).get(self.config.get("fee_parameter", "minimumFee"))}
+        if 'price' in blocks or 'wallet' in blocks:
+            amount = price.get('currency_price', price.get('price_in_selected_currency'))
+            shown['price'] = (price.get('currency'), amount and round(amount),
+                              price.get('moscow_time'))
+        if 'bitaxe' in blocks:
+            shown['bitaxe'] = (bitaxe.get('miners_online'), bitaxe.get('miners_total'),
+                               round(bitaxe.get('total_hashrate_ths') or 0, 2),
+                               bitaxe.get('valid_blocks'), bitaxe.get('best_difficulty'))
+        if 'network' in blocks:
+            shown['network'] = (network.get('currentHashrate'), network.get('currentDifficulty'))
+        if 'difficulty' in blocks:
+            shown['difficulty'] = (network.get('epochRemainingBlocks'),
+                                   round(network.get('difficultyChange') or 0, 2))
+        return shown
+
+    def _same_fee_shown(self, before, now):
+        """True when two fee readings give the same label and about the same color."""
+        if before is None or now is None:
+            return before is now
+        label = self.image_renderer._format_fee
+        return (label(before) == label(now)
+                and abs(now - before) <= _FEE_COLOR_STEP * max(abs(before), abs(now)))
+
+    def _prerender_outdated(self):
+        """True when the waiting pre-render no longer shows the current readings.
+
+        Compared with what was drawn, not with the previous reading, so that
+        many small moves add up. A render costs a Pi Zero many seconds of full
+        load, so one that would come out the same is not worth repeating.
+        """
+        waiting = self._prerendered
+        if waiting['web_img'] is None:
+            return False            # nothing waiting; the caller renders anyway
+        if time.time() - waiting['timestamp'] > _PRERENDER_MAX_AGE:
+            return True
+        # It prints the date, and is turned down on any other day.
+        if datetime.fromtimestamp(waiting['timestamp']).date() != datetime.now().date():
+            return True
+        cached = self._precache
+        then = dict(waiting['readings'])
+        now = self._shown_readings(waiting['displayed_blocks'] or (), cached['price_data'],
+                                   cached['bitaxe_data'], cached['fee_data'],
+                                   cached['network_data'])
+        return not self._same_fee_shown(then.pop('fee'), now.pop('fee')) or then != now
 
     def _store_fresh_price_data(self, price_data, now):
         """Cache a successful price fetch and notify config-page clients if it changed.
@@ -328,10 +398,10 @@ class CachingMixin:
         ensures a price obtained via either path is (a) never mistaken for a
         successful update when it's really a network error, and (b) always
         announced over the websocket exactly once when it changes. Caller
-        must hold self._precache['lock']. Returns True if the price changed.
+        must hold self._precache['lock'].
         """
         if not price_data or price_data.get('error'):
-            return False
+            return
         self._precache['price_data'] = price_data
         self._precache['price_last_update'] = now
         if price_data.get('all_prices'):
@@ -340,7 +410,7 @@ class CachingMixin:
         currency = price_data.get('currency', 'USD')
         price = price_data.get('price_in_selected_currency', 0)
         if price == self._precache['last_price_value']:
-            return False
+            return
 
         print(f"💰 Pre-cache updated: Price {price:,.0f} {currency}")
         self._precache['last_price_value'] = price
@@ -350,7 +420,6 @@ class CachingMixin:
                 'currency': currency,
                 'moscow_time': price_data.get('moscow_time', 0),
             }, room='authenticated')
-        return True
 
     def _check_for_missed_block(self, tip_height):
         """Notice when the chain has moved on without us and catch up.
@@ -425,7 +494,6 @@ class CachingMixin:
 
     def _update_precache_data(self):
         """Update pre-cached data (price, bitaxe, fees) in background."""
-        data_changed = False
         tip_height_seen = None
         with self._precache['lock']:
             now = time.time()
@@ -460,8 +528,7 @@ class CachingMixin:
             if self._need_block_type('price', 'wallet') and now - self._precache['price_last_update'] > update_interval:
                 try:
                     price_data = self.image_renderer.fetch_btc_price()
-                    if self._store_fresh_price_data(price_data, now):
-                        data_changed = True
+                    self._store_fresh_price_data(price_data, now)
                 except Exception as e:
                     print(f"⚠️ Failed to pre-cache price: {e}")
             
@@ -488,13 +555,12 @@ class CachingMixin:
                         if blocks != self._precache['last_bitaxe_blocks']:
                             print(f"⛏️ Pre-cache updated: Bitaxe {blocks} blocks, diff {difficulty}")
                             self._precache['last_bitaxe_blocks'] = blocks
-                            data_changed = True
                             self._emit_config_page_updates()
                 except Exception as e:
                     print(f"⚠️ Failed to pre-cache Bitaxe: {e}")
             
             # Update network stats when at least one network-dependent block is enabled.
-            _need_network = needs_network_stats(self.config, self._precache.get('selected_block_types'))
+            _need_network = needs_network_stats(self.config, self._drawn_block_types())
             if _need_network and now - self._precache['network_last_update'] > update_interval:
                 try:
                     network_data = self.mempool_api.get_network_stats()
@@ -508,7 +574,6 @@ class CachingMixin:
                         if hashrate is not None and hashrate != self._precache['last_hashrate']:
                             print(f"🌐 Pre-cache updated: Hashrate {self.image_renderer._format_hashrate(hashrate)}")
                             self._precache['last_hashrate'] = hashrate
-                            data_changed = True
                             if hasattr(self, 'socketio') and self.socketio:
                                 self.socketio.emit('network_stats_updated', {
                                     'hashrate': network_data['currentHashrate'],
@@ -546,7 +611,6 @@ class CachingMixin:
                         if fee_value != self._precache['last_fee_value']:
                             print(f"💾 Pre-cache updated: Fee {fee_value} sat/vB ({fee_param})")
                             self._precache['last_fee_value'] = fee_value
-                            data_changed = True
                 except Exception as e:
                     print(f"⚠️ Failed to pre-cache fees: {e}")
 
@@ -563,8 +627,8 @@ class CachingMixin:
                 except Exception as e:
                     print(f"⚠️ Failed to sample fee baseline: {e}")
 
-        # Invalidate pre-rendered image so it gets regenerated with fresh data
-        if data_changed:
+        # Dropped here, it is rendered again with the fresh data.
+        if self._prerender_outdated():
             self._invalidate_prerender()
 
         # Deliberately outside the lock. Catching up runs the full new-block
@@ -631,7 +695,7 @@ class CachingMixin:
                     fee_data = None
 
             # Network stats — only when at least one network-dependent block is selected
-            _need_network = needs_network_stats(self.config, self._precache.get('selected_block_types'))
+            _need_network = needs_network_stats(self.config, self._drawn_block_types())
             if _need_network:
                 if self._precache_fresh('network', _render_age, now):
                     network_data = self._precache['network_data']

@@ -1080,8 +1080,14 @@ class WifiHotspotMixin:
     # ProtectSystem=strict makes /tmp read-only unless PrivateTmp=true is also
     # set, and PrivateTmp gives this service a /tmp namespace-private to
     # itself — invisible to the independent mempaper-hostapd.service /
-    # mempaper-dnsmasq.service units that need to read these files. cache/ is
-    # already in this service's ReadWritePaths and has no such isolation.
+    # mempaper-dnsmasq.service units. cache/ is already in this service's
+    # ReadWritePaths and has no such isolation.
+    #
+    # The units run as root and start from a checked copy of these files. A
+    # setting that is not on the list in mempaper-hotspot-config (written by
+    # tools/install_permissions.sh) stops the unit, so add new ones there too.
+    # The sudoers rules in that script match the iptables, nft, ip and iw calls
+    # in this file argument by argument, in order.
     _HOSTAPD_CONF     = os.path.join('cache', 'mempaper-hostapd.conf')
     _CAPTIVE_DNS_CONF = os.path.join('cache', 'mempaper-captive-dns.conf')
 
