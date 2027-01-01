@@ -339,7 +339,11 @@ btc-mempaper/
 |   |-- wallet.py                On-chain balances and block-reward lookups
 |   |-- bitaxe.py                Miner telemetry (best difficulty per device)
 |   |-- system.py                Health, saved Wi-Fi, power control, SSH keys
-|   |-- updates.py               Releases, software update, display drivers
+|   |-- packages.py              System update, full upgrade, dependency status
+|   |-- updates.py               Current version, release list, software update
+|   |-- display.py               Display driver installation and status
+|   |-- meme_sync.py             Start, stop and watch the meme download
+|   |-- wheels.py                Progress and control of wheel rebuilds
 |   +-- sockets.py               SocketIO event handlers
 |
 |-- services/                    MempaperApp behaviour, one mixin per area
@@ -350,7 +354,10 @@ btc-mempaper/
 |   |-- recovery.py              Power-cycle detection and factory reset
 |   |-- display_worker.py        The persistent e-ink worker subprocess
 |   |-- caching.py               Cached images, precache loop, prerendering
-|   +-- updates.py               Scheduled updates, deferred Pillow rebuild
+|   |-- updates.py               Scheduled updates, deferred Pillow rebuild
+|   |-- software_update.py       Installing a release, step by step (no mixin)
+|   |-- system_upgrade.py        The apt runs behind the settings page (no mixin)
+|   +-- releases.py              The list of installable releases (no mixin)
 |
 |-- lib/                         Core Business Logic
 |   |-- mempool_api.py           Mempool.space API client
@@ -390,7 +397,10 @@ btc-mempaper/
 |   |-- epd_color_fix.py         Waveshare 7-color optimizations
 |   |-- privacy_utils.py         Bitcoin address masking for logs
 |   |-- security_config.py       Security constants & settings
-|   +-- technical_config.py      Technical constants & defaults
+|   |-- technical_config.py      Technical constants & defaults
+|   |-- apt_run.py               Running apt steps and the root-owned helpers
+|   |-- service_control.py       Restarting the service from inside it
+|   +-- session_emit.py          Socket events for signed-in pages
 |
 |-- tools/                       Developer & maintenance tools
 |   |-- minify.py                JS minifier (generates static/js/dist/)

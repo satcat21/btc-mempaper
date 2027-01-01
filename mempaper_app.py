@@ -1015,7 +1015,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
         # Through the mempaper-apt unit, and without a timeout: a reconcile
         # killed at ten minutes left dpkg mid-transaction on a slow Pi.
-        from routes.updates import run_apt_step
+        from utils.apt_run import run_apt_step
         output = []
         run_apt_step('reconcile', lambda line, header=False: output.append(line))
         # Re-query rather than trusting the exit code: this used to print
@@ -3143,10 +3143,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
     def _setup_routes(self):
         """Register every route. Groups live in the routes package."""
         from routes import (setup, static_assets, pages, auth, config_api, media,
-                            nostr, wallet, bitaxe, system, updates, sockets)
+                            nostr, wallet, bitaxe, system, packages, updates,
+                            display, meme_sync, wheels, sockets)
 
         for _group in (setup, static_assets, pages, auth, config_api, media,
-                       nostr, wallet, bitaxe, system, updates, sockets):
+                       nostr, wallet, bitaxe, system, packages, updates,
+                       display, meme_sync, wheels, sockets):
             _group.register(self)
     
     def _flush_pending_caches_on_shutdown(self):

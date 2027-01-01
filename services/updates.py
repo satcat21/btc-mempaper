@@ -1,5 +1,7 @@
 """Scheduled software updates and the deferred Pillow rebuild.
 """
+from utils.apt_run import (PILLOW_NATIVE_DEPS, flag_pillow_rebuild, installed_versions,
+                           refresh_root_helpers, remount_for_apt, restore_mounts, run_apt_step)
 from utils.paths import PROJECT_ROOT
 
 import os
@@ -450,13 +452,10 @@ class UpdateSchedulerMixin:
                 # runs it after simulating and refusing when the removal list
                 # touches a declared dependency or the Python the venv is built
                 # on. There is nobody at 05:00 to read that refusal.
-                from routes.updates import (PILLOW_NATIVE_DEPS, _installed_versions,
-                                            remount_for_apt, restore_mounts, run_apt_step)
-
                 def _collect(into):
                     return lambda line, header=False: into.append(line)
 
-                pillow_before = _installed_versions(PILLOW_NATIVE_DEPS)
+                pillow_before = installed_versions(PILLOW_NATIVE_DEPS)
                 # The service runs under ProtectSystem=strict and sudo inherits
                 # its read-only namespace, so apt cannot write until these are
                 # remounted - the same as the web routes do. Only needed where
@@ -487,8 +486,7 @@ class UpdateSchedulerMixin:
                 # an upgrade can drift a pinned package off the version
                 # apt-requirements.txt declares. Neither announces itself.
                 try:
-                    from routes.updates import _flag_pillow_rebuild
-                    moved = _flag_pillow_rebuild(
+                    moved = flag_pillow_rebuild(
                         project_dir, pillow_before,
                         lambda msg, header=False: print(f"   {msg}"))
                     if moved:
@@ -571,7 +569,6 @@ class UpdateSchedulerMixin:
                             # First: the reconcile below reads root's copy of
                             # apt-requirements.txt.
                             try:
-                                from routes.updates import refresh_root_helpers
                                 helper_mounts = remount_for_apt()
                                 try:
                                     refresh_root_helpers(

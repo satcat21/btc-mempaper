@@ -11,7 +11,7 @@ newest, per-meme lookup, with Tor support and a shared rate limiter. The second
 is the downloader built on it: a full catalogue crawl by tag, an incremental
 update against /newest, resumable state, and the index the renderer reads.
 
-Command line, which routes/updates.py depends on:
+Command line, which routes/meme_sync.py depends on:
 
   --update   Download whatever is missing. Streams progress to stdout, one line
              at a time, and the web UI shows those lines as they arrive. A
