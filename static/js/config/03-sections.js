@@ -885,7 +885,7 @@ function createSoftwareUpdateSection() {
         select.appendChild(opt);
         updateBtn.disabled = true;
         notesContainer.style.display = 'none';
-        await _loadUpdateData(select, updateBtn, versionEl, notesContainer);
+        await _loadUpdateData(select, updateBtn, versionEl, notesContainer, true);
         checkBtn.disabled = false;
         checkBtn.classList.remove('checking');
     });
@@ -936,21 +936,22 @@ function _setUpdateLoading(el, on) {
     el?.classList.toggle('loading', !!on);
 }
 
-async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
-    // The installed version is two local git calls; the release list asks the
-    // remote's API and runs ls-remote over the network, which on a Pi Zero
-    // takes many seconds and sometimes fails. Waiting for both together kept
-    // the version at "..." for the whole of the slow one, and a failed release
-    // list replaced a perfectly good version with "unknown". Each now shows
+async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer, refresh = false) {
+    // The installed version comes with the page where the server had it ready.
+    // The release list is the one from the last check, unless `refresh` asks
+    // for a new one, which goes over the network and takes seconds. Each shows
     // as soon as it is known, and fails on its own.
     const selectWrap = selectEl.closest('.update-select-wrap');
-    _setUpdateLoading(versionEl, true);
+    const ready = refresh ? null : window.installedVersion;
+    _setUpdateLoading(versionEl, !ready);
     _setUpdateLoading(selectWrap, true);
     if (versionEl) versionEl.textContent = '';
 
-    const versionPromise = _fetchUpdateJson('/api/update/current')
-        .catch(err => ({ success: false, message: err.message }));
-    const releasesPromise = _fetchUpdateJson('/api/update/releases');
+    const versionPromise = ready
+        ? Promise.resolve({ success: true, current_tag: ready.tag, current_commit: ready.commit })
+        : _fetchUpdateJson('/api/update/current')
+            .catch(err => ({ success: false, message: err.message }));
+    const releasesPromise = _fetchUpdateJson('/api/update/releases' + (refresh ? '?refresh=1' : ''));
 
     const versionData = await versionPromise;
     _setUpdateLoading(versionEl, false);
@@ -974,96 +975,13 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
 
     try {
         const releasesData = await releasesPromise;
-
-        // Update repo link dynamically
-        if (releasesData.success && releasesData.repo_url) {
-            const repoLink = document.getElementById('update-repo-link');
-            if (repoLink) {
-                // The server knows where its own release list lives, and on a
-                // host that keeps none there is no such page at all - neither of
-                // which can be worked out here from a platform's name.
-                repoLink.href = releasesData.releases_url || releasesData.repo_url;
-                repoLink.textContent = (window.translations?.view_on_platform || 'View on {platform}').replace('{platform}', releasesData.platform || 'GitHub');
-                repoLink.style.display = '';
-            }
+        _renderReleases(releasesData, versionData, selectEl, updateBtn, notesContainer, refresh);
+        if (refresh && releasesData.offline) {
+            showNotification(window.translations?.releases_load_failed || 'Failed to load releases', 'error');
         }
-
-        // Populate release dropdown
-        if (releasesData.success && releasesData.releases.length > 0) {
-            selectEl.innerHTML = '';
-            const releases = releasesData.releases.filter(r => !r.draft);
-
-            const latestTag = releases[0]?.tag;
-            const hasUpdate = versionData.success && latestTag && versionData.current_tag !== latestTag;
-
-            const latestLabel = window.translations?.latest_release_label || 'latest release';
-
-            releases.forEach((rel, i) => {
-                const opt = document.createElement('option');
-                opt.value = rel.tag;
-                const date = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '';
-                const pre = rel.prerelease ? ' (pre-release)' : '';
-                const isLatest = i === 0;
-                const isCurrent = versionData.success && versionData.current_tag === rel.tag;
-                const latestSuffix = isLatest ? ` (${latestLabel})` : '';
-                opt.textContent = `${rel.name || rel.tag}${pre}${latestSuffix} — ${date}`;
-                // Bold + orange for newest uninstalled release; bold only for current installed
-                if (isLatest && hasUpdate) {
-                    opt.style.fontWeight = 'bold';
-                    opt.style.color = '#f7931a';
-                } else if (isCurrent) {
-                    opt.style.fontWeight = 'bold';
-                }
-                opt.dataset.body = rel.body || '';
-                opt.dataset.isNew = (isLatest && hasUpdate) ? '1' : '';
-                if (i === 0) opt.selected = true;
-                selectEl.appendChild(opt);
-            });
-
-            // Style the closed select: bold+orange when new uninstalled release is selected
-            function _updateSelectStyle() {
-                const isNew = selectEl.options[selectEl.selectedIndex]?.dataset?.isNew === '1';
-                selectEl.style.fontWeight = isNew ? 'bold' : '';
-                selectEl.style.color = isNew ? '#f7931a' : '';
-            }
-            selectEl.addEventListener('change', _updateSelectStyle);
-            _updateSelectStyle();
-            // Clear select color while dropdown is open so individual option colors show
-            selectEl.addEventListener('focus', () => { selectEl.style.color = ''; });
-            selectEl.addEventListener('blur', _updateSelectStyle);
-
-            _syncInstallButton(selectEl, updateBtn);
-
-            // Show notes for first release
-            if (releases[0]?.body && notesContainer) {
-                notesContainer.innerHTML = _renderReleaseMarkdown(releases[0].body);
-                notesContainer.style.display = '';
-            }
-
-            // Show update indicator on nav pill
-            _showUpdateNavIndicator(hasUpdate, latestTag);
-
-            // Toast notification when a new update is available
-            if (hasUpdate) {
-                const t = window.translations || {};
-                const msg = (t.update_available_hint || 'Update {version} available').replace('{version}', latestTag);
-                const updateIcon = _mpaSvgIcon(
-                    'M240-120v-80l40-40H160q-33 0-56.5-23.5T80-320v-440q0-33 23.5-56.5T160-840h320v80H160v440h640v-120h80v120q0 33-23.5 56.5T800-240H680l40 40v80H240Zm360-240L400-560l56-56 104 103v-327h80v327l104-103 56 56-200 200Z',
-                    'currentColor', 16, 'margin-right:4px;'
-                );
-                _buildLiveToast(
-                    [updateIcon, ' ' + (t.software_update || 'Software Update')],
-                    [msg],
-                    '#F7931A',
-                    8000
-                );
-            }
-        } else if (releasesData.success) {
-            _setUpdateSelectMessage(selectEl, window.translations?.no_releases_found || 'No releases found');
-        } else {
-            _setUpdateSelectMessage(selectEl,
-                (window.translations?.releases_load_failed || 'Failed to load releases')
-                + (releasesData.message ? ': ' + releasesData.message : ''));
+        // Not awaited: the list on screen is usable while the next one loads.
+        if (releasesData.stale) {
+            _refreshReleases(releasesData, versionData, selectEl, updateBtn, notesContainer);
         }
     } catch (err) {
         console.error('Failed to load releases:', err);
@@ -1071,6 +989,128 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer) {
             (window.translations?.releases_load_failed || 'Failed to load releases') + ': ' + err.message);
     } finally {
         _setUpdateLoading(selectWrap, false);
+    }
+}
+
+// Ask the remote for a newer list and swap it in if it differs. What the user
+// has selected meanwhile stays selected, and a failure leaves the list shown.
+async function _refreshReleases(shown, versionData, selectEl, updateBtn, notesContainer) {
+    try {
+        const fresh = await _fetchUpdateJson('/api/update/releases?refresh=1');
+        if (!fresh.success || fresh.offline) return;
+        if (JSON.stringify(fresh.releases) === JSON.stringify(shown.releases)) return;
+        const picked = selectEl.selectedIndex > 0 ? selectEl.value : null;
+        _renderReleases(fresh, versionData, selectEl, updateBtn, notesContainer);
+        if (picked && [...selectEl.options].some(o => o.value === picked)) {
+            selectEl.value = picked;
+            selectEl.dispatchEvent(new Event('change'));
+        }
+    } catch (err) {
+        console.error('Failed to refresh releases:', err);
+    }
+}
+
+// The closed select is bold and orange while it shows a new uninstalled release.
+function _styleReleaseSelect(event) {
+    const selectEl = event.currentTarget;
+    const isNew = selectEl.options[selectEl.selectedIndex]?.dataset?.isNew === '1';
+    selectEl.style.fontWeight = isNew ? 'bold' : '';
+    selectEl.style.color = isNew ? '#f7931a' : '';
+}
+
+// Without a color of its own, an open dropdown shows each option's.
+function _clearReleaseSelectColor(event) {
+    event.currentTarget.style.color = '';
+}
+
+// The release last announced, so that showing a list again does not repeat it.
+let _announcedUpdateTag = null;
+
+function _renderReleases(releasesData, versionData, selectEl, updateBtn, notesContainer, announce = false) {
+    // Update repo link dynamically
+    if (releasesData.success && releasesData.repo_url) {
+        const repoLink = document.getElementById('update-repo-link');
+        if (repoLink) {
+            // The server knows where its own release list lives, and on a
+            // host that keeps none there is no such page at all - neither of
+            // which can be worked out here from a platform's name.
+            repoLink.href = releasesData.releases_url || releasesData.repo_url;
+            repoLink.textContent = (window.translations?.view_on_platform || 'View on {platform}').replace('{platform}', releasesData.platform || 'GitHub');
+            repoLink.style.display = '';
+        }
+    }
+
+    // Populate release dropdown
+    if (releasesData.success && releasesData.releases.length > 0) {
+        selectEl.innerHTML = '';
+        const releases = releasesData.releases.filter(r => !r.draft);
+
+        const latestTag = releases[0]?.tag;
+        const hasUpdate = versionData.success && latestTag && versionData.current_tag !== latestTag;
+
+        const latestLabel = window.translations?.latest_release_label || 'latest release';
+
+        releases.forEach((rel, i) => {
+            const opt = document.createElement('option');
+            opt.value = rel.tag;
+            const date = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '';
+            const pre = rel.prerelease ? ' (pre-release)' : '';
+            const isLatest = i === 0;
+            const isCurrent = versionData.success && versionData.current_tag === rel.tag;
+            const latestSuffix = isLatest ? ` (${latestLabel})` : '';
+            opt.textContent = `${rel.name || rel.tag}${pre}${latestSuffix} — ${date}`;
+            // Bold + orange for newest uninstalled release; bold only for current installed
+            if (isLatest && hasUpdate) {
+                opt.style.fontWeight = 'bold';
+                opt.style.color = '#f7931a';
+            } else if (isCurrent) {
+                opt.style.fontWeight = 'bold';
+            }
+            opt.dataset.body = rel.body || '';
+            opt.dataset.isNew = (isLatest && hasUpdate) ? '1' : '';
+            if (i === 0) opt.selected = true;
+            selectEl.appendChild(opt);
+        });
+
+        // Adding a listener that is already there does nothing.
+        selectEl.addEventListener('change', _styleReleaseSelect);
+        selectEl.addEventListener('blur', _styleReleaseSelect);
+        selectEl.addEventListener('focus', _clearReleaseSelectColor);
+        _styleReleaseSelect({ currentTarget: selectEl });
+
+        _syncInstallButton(selectEl, updateBtn);
+
+        // Show notes for first release
+        if (releases[0]?.body && notesContainer) {
+            notesContainer.innerHTML = _renderReleaseMarkdown(releases[0].body);
+            notesContainer.style.display = '';
+        }
+
+        // Show update indicator on nav pill
+        _showUpdateNavIndicator(hasUpdate, latestTag);
+
+        // Toast notification when a new update is available
+        if (hasUpdate && (announce || latestTag !== _announcedUpdateTag)) {
+            _announcedUpdateTag = latestTag;
+            const t = window.translations || {};
+            const msg = (t.update_available_hint || 'Update {version} available').replace('{version}', latestTag);
+            const updateIcon = _mpaSvgIcon(
+                'M240-120v-80l40-40H160q-33 0-56.5-23.5T80-320v-440q0-33 23.5-56.5T160-840h320v80H160v440h640v-120h80v120q0 33-23.5 56.5T800-240H680l40 40v80H240Zm360-240L400-560l56-56 104 103v-327h80v327l104-103 56 56-200 200Z',
+                'currentColor', 16, 'margin-right:4px;'
+            );
+            _buildLiveToast(
+                [updateIcon, ' ' + (t.software_update || 'Software Update')],
+                [msg],
+                '#F7931A',
+                8000
+            );
+        }
+    } else if (releasesData.success) {
+        _setUpdateSelectMessage(selectEl, window.translations?.no_releases_found || 'No releases found');
+    } else {
+        _setUpdateSelectMessage(selectEl,
+            (window.translations?.releases_load_failed || 'Failed to load releases')
+            + (releasesData.message ? ': ' + releasesData.message : ''));
     }
 }
 

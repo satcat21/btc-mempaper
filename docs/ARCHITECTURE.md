@@ -357,7 +357,8 @@ btc-mempaper/
 |   |-- updates.py               Scheduled updates, deferred Pillow rebuild
 |   |-- software_update.py       Installing a release, step by step (no mixin)
 |   |-- system_upgrade.py        The apt runs behind the settings page (no mixin)
-|   +-- releases.py              The list of installable releases (no mixin)
+|   |-- installed_version.py     The checked-out release, kept in cache/ (no mixin)
+|   +-- releases.py              Installable releases, last check in cache/ (no mixin)
 |
 |-- lib/                         Core Business Logic
 |   |-- mempool_api.py           Mempool.space API client

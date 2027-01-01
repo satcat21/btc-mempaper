@@ -1,9 +1,19 @@
 """The releases that can be installed from the git remote.
 """
+from concurrent.futures import ThreadPoolExecutor
+from utils.atomic_io import atomic_write_json
 from utils.paths import PROJECT_ROOT
+import json
+import os
 import re
 import requests
 import subprocess
+import time
+
+# The result of the last check, which the page shows while a new one runs. The
+# file's age is the age of the check.
+CACHE_FILE = os.path.join(PROJECT_ROOT, 'cache', 'releases.json')
+MAX_AGE_SECONDS = 3600
 
 # The first version that supports updates from the web page. Installing an older
 # one would leave the user no way back without SSH.
@@ -75,13 +85,16 @@ def _origin_url():
     return url.removesuffix('.git').rstrip('/')
 
 
-def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token):
-    """(kind, releases) from the hosting platform's API.
+def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token, cached):
+    """(kind, entries, etag) from the hosting platform's API.
 
     An unresolved host ('auto') is asked in turn until one API answers with a
-    list. A host that answers none comes back as 'git' with no releases, and the
-    tags are then the whole of the list. That is not remembered, so a host that
-    was merely unreachable is asked again next time.
+    list. Entries is None when none does; the kind is then 'git' for an
+    unresolved host. That is not remembered, so a host that was merely
+    unreachable is asked again next time.
+
+    The ETag of the cached list goes along, and a server that answers "not
+    modified" to it has nothing to send.
     """
     if kind == 'auto':
         kind = _RESOLVED_API_KINDS.get(remote_host, 'auto')
@@ -90,8 +103,13 @@ def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token):
             candidate, remote_url, remote_host, remote_path, api_token)
         if not api_url:
             continue
+        if cached and cached['etag'] and cached['kind'] == candidate:
+            headers['If-None-Match'] = cached['etag']
         try:
             resp = requests.get(api_url, headers=headers, timeout=15)
+            if resp.status_code == 304:
+                _RESOLVED_API_KINDS[remote_host] = candidate
+                return candidate, _cached_entries(cached), cached['etag']
             resp.raise_for_status()
             payload = resp.json()
         except (requests.RequestException, ValueError):
@@ -100,8 +118,10 @@ def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token):
         # perfectly good JSON and neither is a set of releases.
         if isinstance(payload, list):
             _RESOLVED_API_KINDS[remote_host] = candidate
-            return candidate, payload
-    return ('git' if kind == 'auto' else kind), []
+            entries = [_release_entry(rel, candidate) for rel in payload
+                       if rel.get('tag_name') and not _too_old(rel['tag_name'])]
+            return candidate, entries, resp.headers.get('ETag')
+    return ('git' if kind == 'auto' else kind), None, None
 
 
 def _release_entry(rel, kind):
@@ -122,22 +142,25 @@ def _release_entry(rel, kind):
 
 
 def _remote_tags():
-    """Every tag the remote has, or the local ones when it cannot be reached.
+    """Every tag the remote has, or None when it cannot be reached.
 
     ls-remote rather than fetch: it asks the remote without writing to .git,
     which also works while / is mounted read-only between updates.
     """
-    tags = []
     try:
         out = subprocess.run(['git', 'ls-remote', '--tags', '--refs', 'origin'],
                              cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=30)
-        if out.returncode == 0:
-            tags = [line.split('refs/tags/', 1)[1].strip()
-                    for line in out.stdout.splitlines() if 'refs/tags/' in line]
     except (subprocess.SubprocessError, OSError):
-        pass
-    return tags or subprocess.run(['git', 'tag', '-l'], cwd=PROJECT_ROOT,
-                                  capture_output=True, text=True).stdout.split()
+        return None
+    if out.returncode != 0:
+        return None
+    return [line.split('refs/tags/', 1)[1].strip()
+            for line in out.stdout.splitlines() if 'refs/tags/' in line]
+
+
+def _local_tags():
+    return subprocess.run(['git', 'tag', '-l'], cwd=PROJECT_ROOT,
+                          capture_output=True, text=True).stdout.split()
 
 
 def _local_tag_dates():
@@ -163,8 +186,71 @@ def _local_tag_dates():
     return dates
 
 
-def available_releases():
+def _newest_first(release):
+    """Sort key. Tags that are not a version sort after those that are."""
+    version = _parse_version(release['tag'])
+    return version is not None, version or ()
+
+
+def _remote_state():
+    """Changes when the remote is pointed elsewhere; saves asking git for it."""
+    try:
+        return os.stat(os.path.join(PROJECT_ROOT, '.git', 'config')).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _read_cache():
+    """The stored check, if it was made against the current remote."""
+    try:
+        with open(CACHE_FILE, encoding='utf-8') as f:
+            cached = json.load(f)
+        return cached if cached['remote_state'] == _remote_state() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _cached_entries(cached):
+    """The cached releases that came from the API rather than from a bare tag."""
+    from_api = set(cached['api_tags'])
+    return [r for r in cached['result']['releases'] if r['tag'] in from_api]
+
+
+def _store(cached, fresh):
+    """Keep a check for the next page load, writing only what changed."""
+    try:
+        if fresh == cached:
+            os.utime(CACHE_FILE)
+        else:
+            atomic_write_json(CACHE_FILE, fresh, ensure_ascii=False)
+    except OSError as e:
+        print(f"⚠️ Could not store the release list: {e}")
+
+
+def _is_stale():
+    try:
+        age = time.time() - os.stat(CACHE_FILE).st_mtime
+    except OSError:
+        return True
+    # A device without a clock battery can have a file dated ahead of it.
+    return not 0 <= age < MAX_AGE_SECONDS
+
+
+def available_releases(refresh=False):
     """The installable releases, newest first, and where to read about them.
+
+    Without `refresh` this is the result of the last check, if there is one.
+    'stale' then says that it is time for another. 'offline' says that a check
+    did not reach the remote, so the list is the last one known.
+    """
+    cached = _read_cache()
+    if cached and not refresh:
+        return {**cached['result'], 'stale': _is_stale(), 'offline': False}
+    return {**_check_remote(cached), 'stale': False}
+
+
+def _check_remote(cached):
+    """Ask the remote for its releases and tags, and store what it says.
 
     A release is an object on the hosting platform, separate from its tag, and a
     self-hosted mirror copies tags but not those objects. So the API's entries,
@@ -175,10 +261,23 @@ def available_releases():
 
     remote_url = _origin_url()
     remote_host, remote_path = _parse_git_remote(remote_url)
-    kind, api_releases = _fetch_api_releases(
-        _release_api_kind(remote_url, remote_host),
-        # GIT_API_TOKEN in .env gives access to a private repository.
-        remote_url, remote_host, remote_path, _git_env('GIT_API_TOKEN'))
+    # Both are mostly waiting for the network, so they wait together.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        tags_answer = pool.submit(_remote_tags)
+        kind, entries, etag = _fetch_api_releases(
+            _release_api_kind(remote_url, remote_host),
+            # GIT_API_TOKEN in .env gives access to a private repository.
+            remote_url, remote_host, remote_path, _git_env('GIT_API_TOKEN'), cached)
+        tags = tags_answer.result()
+
+    offline = entries is None and tags is None
+    if offline and cached:
+        return {**cached['result'], 'offline': True}
+    # An API that should have answered and did not leaves the titles and notes
+    # from the last check, and the result is not kept as a complete one.
+    complete = entries is not None or kind == 'git'
+    if entries is None and cached and cached['api_tags']:
+        kind, entries, complete = cached['kind'], _cached_entries(cached), False
 
     # The page links to this. A private mirror is fetched through a URL carrying
     # a read-only token (https://user:token@host/...), which must not end up in
@@ -188,16 +287,15 @@ def available_releases():
     # link goes to the repository.
     releases_page = {'gitlab': '/-/releases', 'github': '/releases', 'gitea': '/releases'}
 
-    releases = [_release_entry(rel, kind) for rel in api_releases
-                if rel.get('tag_name') and not _too_old(rel['tag_name'])]
-    listed = {r['tag'] for r in releases}
-    tags = _remote_tags()
-    dates = _local_tag_dates()
-    for tag in tags:
-        if tag in listed or _too_old(tag):
-            continue
-        listed.add(tag)
-        releases.append({
+    releases = list(entries or [])
+    api_tags = {r['tag'] for r in releases}
+    bare_tags = [tag for tag in dict.fromkeys(tags or _local_tags())
+                 if tag not in api_tags and not _too_old(tag)]
+    if bare_tags:
+        dates = {r['tag']: r['published_at'] for r in cached['result']['releases']} if cached else {}
+        if not all(dates.get(tag) for tag in bare_tags):
+            dates = _local_tag_dates()
+        releases += [{
             'tag': tag,
             'name': tag,
             # A tag only the remote has yet shows without a date.
@@ -205,15 +303,14 @@ def available_releases():
             'body': '',
             'prerelease': False,
             'draft': False
-        })
+        } for tag in bare_tags]
+    # The page marks the first entry as the latest release.
+    releases.sort(key=_newest_first, reverse=True)
 
-    # The page marks the first entry as the latest release. Tags that are not a
-    # version sort after those that are.
-    def newest_first(release):
-        version = _parse_version(release['tag'])
-        return version is not None, version or ()
-
-    releases.sort(key=newest_first, reverse=True)
-    return {'releases': releases, 'repo_url': repo_url,
-            'releases_url': repo_url + releases_page.get(kind, ''),
-            'platform': _platform_label(kind, remote_url, remote_host)}
+    result = {'releases': releases, 'repo_url': repo_url,
+              'releases_url': repo_url + releases_page.get(kind, ''),
+              'platform': _platform_label(kind, remote_url, remote_host)}
+    if complete and tags is not None:
+        _store(cached, {'remote_state': _remote_state(), 'kind': kind, 'etag': etag,
+                        'api_tags': sorted(api_tags), 'result': result})
+    return {**result, 'offline': offline}

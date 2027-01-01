@@ -53,6 +53,7 @@ from services.donations import DonationsMixin
 from services.recovery import RecoveryMixin
 from services.display_worker import DisplayWorkerMixin
 from services.caching import CachingMixin
+from services.installed_version import installed_version
 from services.updates import UpdateSchedulerMixin
 from services.nostr import NostrMixin, NOSTR_FETCH_KEYS
 
@@ -1497,6 +1498,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                     daemon=True,
                     name='startup-block-verify'
                 ).start()
+
+            # Has the version ready for the settings page after an update.
+            try:
+                installed_version()
+            except Exception as e:
+                print(f"⚠️ Could not determine the installed version: {e}")
 
             print("✅ Background initialization completed!")
 

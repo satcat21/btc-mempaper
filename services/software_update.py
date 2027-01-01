@@ -4,6 +4,7 @@ SoftwareUpdate runs the steps in order and reports each one to the settings
 page. A step that cannot go on without leaving a broken install calls _abort(),
 which checks the previous commit out again and ends the update.
 """
+from services.installed_version import current_commit, current_tag
 from utils.apt_requirements import package_names, parse_apt_requirements, pinned_versions
 from utils.apt_run import (APT_WRITABLE_MOUNTS, clean_line, line_emitter, permissions_hint,
                            refresh_root_helpers, run_apt_step, run_postinstall)
@@ -33,24 +34,6 @@ class _UpdateAborted(Exception):
 def _git(*args):
     subprocess.check_call(['git', *args], cwd=PROJECT_ROOT,
                           stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-
-
-def _git_output(*args):
-    return subprocess.check_output(['git', *args], cwd=PROJECT_ROOT,
-                                   stderr=subprocess.DEVNULL).decode().strip()
-
-
-def current_tag():
-    """The release tag that is checked out, or None between releases."""
-    try:
-        return _git_output('describe', '--tags', '--exact-match', 'HEAD')
-    except subprocess.CalledProcessError:
-        return None
-
-
-def current_commit(short=False):
-    """The commit that is checked out."""
-    return _git_output('rev-parse', *(['--short'] if short else []), 'HEAD')
 
 
 def fetch_tag(tag):

@@ -3,8 +3,9 @@
 from flask import jsonify
 from flask import request
 from managers.auth_manager import require_auth
+from services.installed_version import installed_version
 from services.releases import available_releases
-from services.software_update import SoftwareUpdate, current_commit, current_tag, fetch_tag
+from services.software_update import SoftwareUpdate, fetch_tag
 import threading
 
 
@@ -17,10 +18,11 @@ def register(self):
     def get_current_version():
         """Get the currently checked-out git tag/commit."""
         try:
+            version = installed_version()
             return jsonify({
                 'success': True,
-                'current_tag': current_tag(),
-                'current_commit': current_commit(short=True)
+                'current_tag': version['tag'],
+                'current_commit': version['commit']
             })
         except Exception as e:
             print(f"Error getting current version: {e}")
@@ -29,9 +31,14 @@ def register(self):
     @self.app.route('/api/update/releases', methods=['GET'])
     @require_auth(self.auth_manager)
     def get_available_releases():
-        """List the releases that can be installed from the git remote."""
+        """List the releases that can be installed from the git remote.
+
+        Answers with the list from the last check where there is one. With
+        ?refresh=1 the remote is asked.
+        """
         try:
-            return jsonify({'success': True, **available_releases()})
+            return jsonify({'success': True, **available_releases(
+                refresh=request.args.get('refresh') == '1')})
         except Exception as e:
             return jsonify({
                 'success': False,

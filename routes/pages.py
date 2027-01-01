@@ -7,6 +7,7 @@ from flask import request
 from flask import send_file
 from flask import url_for
 from managers.auth_manager import allow_public_or_auth
+from services.installed_version import known_version
 from managers.auth_manager import require_web_auth
 from managers.tang_store import TangLocked
 from utils.translations import translations
@@ -173,6 +174,7 @@ def register(self):
                              translations=current_translations,
                              all_translations=translations,
                              lang=lang,
+                             installed_version=known_version(),
                              dark_mode=self.config.get('color_mode_dark', False))
 
     @self.app.route('/login')
