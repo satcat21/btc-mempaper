@@ -23,12 +23,11 @@ Cache Structure:
 
 import json
 import os
-import requests
 from utils.http_session import http_session
 import time
 import threading
 from utils.technical_config import build_mempool_proxies, mempool_request_timeout
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 import urllib3
 
 # Import unified secure cache
@@ -266,15 +265,18 @@ class BlockRewardCache:
             print(f"⏳ Performing transaction history scan for {self._crop_address_for_log(address)} (filtering blocks >= {min_height})")
             
             # Perform historical scan using transaction history API
-            coinbase_count = self._scan_address_history(address, min_height, current_height)
+            heights = self._scan_address_history(address, min_height, current_height)
+            if heights is None:
+                return False
+            coinbase_count = len(heights)
             
             # Add to cache
             self.cache_data["addresses"][address] = {
                 "total_coinbase_count": coinbase_count,
                 "synced_height": current_height,
                 "last_updated": time.time(),
-                "first_block_found": None,
-                "latest_block_found": None,
+                "first_block_found": min(heights, default=None),
+                "latest_block_found": max(heights, default=None),
                 "scan_method": "transaction_history"  # Track which method was used
             }
             
@@ -289,189 +291,86 @@ class BlockRewardCache:
             print(f"✅ Address {self._crop_address_for_log(address)} added with {coinbase_count} coinbase transactions found")
             return True
     
-    def _scan_address_history(self, address: str, start_height: int, end_height: int) -> int:
+    def _get_json(self, url: str):
+        """GET from the configured instance. Raises on an HTTP error."""
+        response = http_session().get(url, timeout=self._mempool_timeout(30),
+                                      verify=self._get_mempool_verify_ssl(),
+                                      proxies=self._get_mempool_proxies())
+        response.raise_for_status()
+        return response.json()
+
+    def _iter_confirmed_transactions(self, address: str):
         """
-        Scan address transaction history for coinbase transactions using mempool API.
-        This is much more efficient than scanning entire blockchain.
-        
-        Args:
-            address: Bitcoin address to scan for
-            start_height: Starting block height (used for filtering)
-            end_height: Ending block height (used for filtering)
-            
+        Yield an address's confirmed transactions, newest first.
+
+        Each further page is asked for by the last txid of the one before.
+        How that is spelled depends on the backend behind the instance:
+        /txs/chain/{txid} with an esplora backend, ?after_txid= with an
+        electrum one. A server that understands neither repeats the first page,
+        so a page without a new transaction ends the history as well.
+        """
+        base = f"{self._get_mempool_base_url()}/address/{address}/txs"
+        seen = set()
+        url = base
+        last_txid = None
+        for _ in range(self._MAX_HISTORY_PAGES):
+            try:
+                transactions = self._get_json(url)
+            except Exception:
+                if last_txid is None:
+                    raise
+                transactions = self._get_json(f"{base}?after_txid={last_txid}")
+            confirmed = [tx for tx in transactions
+                         if tx.get('status', {}).get('block_height') and tx['txid'] not in seen]
+            yield from confirmed
+            if not confirmed or len(transactions) < self._MIN_HISTORY_PAGE:
+                return
+            seen.update(tx['txid'] for tx in confirmed)
+            last_txid = confirmed[-1]['txid']
+            url = f"{base}/chain/{last_txid}"
+        print(f"⚠️ History of {self._crop_address_for_log(address)} is longer than "
+              f"{self._MAX_HISTORY_PAGES} pages - older transactions not checked")
+
+    # The smallest full page any backend returns; anything shorter is the last.
+    _MIN_HISTORY_PAGE = 10
+    _MAX_HISTORY_PAGES = 400
+
+    @staticmethod
+    def _is_coinbase_tx(tx: Dict) -> bool:
+        """Whether a transaction is a coinbase, in any of the ways APIs say so."""
+        vin = tx.get('vin', [])
+        return len(vin) == 1 and bool(vin[0].get('is_coinbase')
+                                      or 'coinbase' in vin[0]
+                                      or vin[0].get('txid') == '0' * 64)
+
+    def _scan_address_history(self, address: str, start_height: int, end_height: int) -> Optional[List[int]]:
+        """
+        Find the blocks in a height range whose coinbase paid an address.
+
+        Reads the address's own transaction history, which is far cheaper than
+        going through the blocks.
+
         Returns:
-            Number of coinbase transactions found
+            Heights of the blocks found, newest first, or None when the history
+            could not be read, so that a caller does not record the range as done
         """
-        coinbase_count = 0
-        base_url = self._get_mempool_base_url()
-        verify_ssl = self._get_mempool_verify_ssl()
-        
-        print(f"👁️ Scanning transaction history for address {self._crop_address_for_log(address)}")
-        
+        name = self._crop_address_for_log(address)
+        print(f"👁️ Scanning transaction history for address {name}")
+        heights = []
         try:
-            # Get all transactions for this address
-            # Use the address API endpoint to get transaction history
-            tx_response = http_session().get(f"{base_url}/address/{address}/txs", timeout=self._mempool_timeout(30), verify=verify_ssl,
-                                       proxies=self._get_mempool_proxies())
-            
-            if not tx_response.ok:
-                print(f"⚠️ Failed to get transactions for address {self._crop_address_for_log(address)}: {tx_response.status_code}")
-                return 0
-            
-            transactions = tx_response.json()
-            
-            if not transactions:
-                print(f"📭 No transactions found for address {self._crop_address_for_log(address)}")
-                return 0
-            
-            print(f"💾 Found {len(transactions)} transactions for address {self._crop_address_for_log(address)}")
-            
-            # Check each transaction to see if it's a coinbase transaction
-            for i, tx in enumerate(transactions):
-                try:
-                    # Get block height for this transaction
-                    tx_block_height = tx.get('status', {}).get('block_height')
-                    
-                    # Skip if transaction is not confirmed or outside our height range
-                    if not tx_block_height:
-                        continue
-                        
-                    if tx_block_height < start_height or tx_block_height > end_height:
-                        continue
-                    
-                    # Check if this is a coinbase transaction
-                    # Coinbase transactions have no inputs (vin is empty or has coinbase input)
-                    vin = tx.get('vin', [])
-                    
-                    # Check for coinbase using multiple methods for compatibility
-                    is_coinbase = False
-                    if len(vin) == 1:
-                        input_data = vin[0]
-                        # Method 1: Check is_coinbase field (local mempool API)
-                        if input_data.get('is_coinbase', False):
-                            is_coinbase = True
-                        # Method 2: Check for coinbase field (some APIs)
-                        elif 'coinbase' in input_data:
-                            is_coinbase = True
-                        # Method 3: Check for null txid (coinbase pattern)
-                        elif input_data.get('txid') == '0000000000000000000000000000000000000000000000000000000000000000':
-                            is_coinbase = True
-                    
-                    if is_coinbase:
-                        # This is a coinbase transaction
-                        coinbase_count += 1
-                        print(f"🎯 Found coinbase transaction at height {tx_block_height}: {tx['txid']}")
-                        
-                        # Update first/latest block found in cache
-                        with self.cache_lock:
-                            addr_data = self.cache_data["addresses"].get(address, {})
-                            if addr_data.get("first_block_found") is None or tx_block_height < addr_data.get("first_block_found", float('inf')):
-                                addr_data["first_block_found"] = tx_block_height
-                            if addr_data.get("latest_block_found") is None or tx_block_height > addr_data.get("latest_block_found", 0):
-                                addr_data["latest_block_found"] = tx_block_height
-                    
-                    # Progress update every 100 transactions
-                    if (i + 1) % 100 == 0:
-                        progress = ((i + 1) / len(transactions)) * 100
-                        print(f"💾 Scan progress: {progress:.1f}% ({i + 1}/{len(transactions)} transactions)")
-                
-                except Exception as e:
-                    print(f"⚠️ Error checking transaction {tx.get('txid', 'unknown')}: {e}")
-                    continue
-            
-            # If we have more transactions, check for pagination
-            # Some mempool APIs support pagination for addresses with many transactions
-            if len(transactions) >= 25:  # Common page size
-                print(f"📄 Address may have more transactions, checking for additional pages...")
-                coinbase_count += self._scan_additional_pages(address, start_height, end_height, len(transactions))
-            
+            for tx in self._iter_confirmed_transactions(address):
+                height = tx['status']['block_height']
+                if height < start_height:
+                    break  # newest first, so everything after this is older
+                if height <= end_height and self._is_coinbase_tx(tx):
+                    heights.append(height)
+                    print(f"🎯 Found coinbase transaction at height {height}: {tx['txid']}")
         except Exception as e:
-            print(f"❌ Error scanning address history for {address}: {e}")
-            return 0
-        
-        print(f"✅ Scan complete: {coinbase_count} coinbase transactions found for {address}")
-        return coinbase_count
-    
-    def _scan_additional_pages(self, address: str, start_height: int, end_height: int, offset: int) -> int:
-        """
-        Scan additional pages of transaction history for addresses with many transactions.
-        
-        Args:
-            address: Bitcoin address to scan
-            start_height: Starting block height
-            end_height: Ending block height  
-            offset: Number of transactions already processed
-            
-        Returns:
-            Additional coinbase transactions found
-        """
-        additional_coinbase = 0
-        base_url = self._get_mempool_base_url()
-        
-        try:
-            # Try to get next page of transactions
-            # Different mempool implementations may use different pagination schemes
-            pagination_urls = [
-                f"{base_url}/address/{address}/txs/chain/{offset}",  # Chain-based pagination
-                f"{base_url}/address/{address}/txs?offset={offset}"   # Offset-based pagination
-            ]
-            
-            for pagination_url in pagination_urls:
-                try:
-                    response = http_session().get(pagination_url, timeout=self._mempool_timeout(30), verify=self._get_mempool_verify_ssl(),
-                                            proxies=self._get_mempool_proxies())
-                    if response.ok:
-                        transactions = response.json()
-                        if transactions:
-                            print(f"📄 Processing additional page with {len(transactions)} transactions")
-                            
-                            for tx in transactions:
-                                try:
-                                    tx_block_height = tx.get('status', {}).get('block_height')
-                                    
-                                    if not tx_block_height:
-                                        continue
-                                        
-                                    if tx_block_height < start_height or tx_block_height > end_height:
-                                        continue
-                                    
-                                    vin = tx.get('vin', [])
-                                    
-                                    # Check for coinbase using multiple methods for compatibility
-                                    is_coinbase = False
-                                    if len(vin) == 1:
-                                        input_data = vin[0]
-                                        # Method 1: Check is_coinbase field (local mempool API)
-                                        if input_data.get('is_coinbase', False):
-                                            is_coinbase = True
-                                        # Method 2: Check for coinbase field (some APIs)
-                                        elif 'coinbase' in input_data:
-                                            is_coinbase = True
-                                        # Method 3: Check for null txid (coinbase pattern)
-                                        elif input_data.get('txid') == '0000000000000000000000000000000000000000000000000000000000000000':
-                                            is_coinbase = True
-                                    
-                                    if is_coinbase:
-                                        additional_coinbase += 1
-                                        print(f"🎯 Found additional coinbase transaction at height {tx_block_height}: {tx['txid']}")
-                                        
-                                except Exception as e:
-                                    continue
-                            
-                            # If this page has transactions, there might be more
-                            if len(transactions) >= 25:
-                                additional_coinbase += self._scan_additional_pages(address, start_height, end_height, offset + len(transactions))
-                            
-                            break  # Successfully processed a page, don't try other URLs
-                            
-                except Exception as e:
-                    continue  # Try next pagination URL
-            
-        except Exception as e:
-            print(f"⚠️ Error scanning additional pages for {address}: {e}")
-        
-        return additional_coinbase
-    
+            print(f"❌ Error scanning address history for {name}: {e}")
+            return None
+        print(f"✅ Scan complete: {len(heights)} coinbase transactions found for {name}")
+        return heights
+
     def update_for_new_block(self, block_hash: str, block_height: int) -> bool:
         """
         Update cache when a new block is found.
@@ -560,7 +459,7 @@ class BlockRewardCache:
     def sync_address_to_current(self, address: str) -> bool:
         """
         Sync a specific address to current blockchain height.
-        For small gaps, uses block scanning. For large gaps, uses transaction history.
+        Reads the address's history back to the last synced block.
         
         Args:
             address: Address to sync
@@ -587,21 +486,18 @@ class BlockRewardCache:
             blocks_to_sync = current_height - synced_height
             print(f"⚙️ Syncing address {self._crop_address_for_log(address)} from height {synced_height + 1} to {current_height} ({blocks_to_sync} blocks)")
             
-            new_coinbase_count = 0
-            
-            # Use different strategies based on gap size
-            # Transaction history is much more efficient for gaps larger than 50 blocks
-            if blocks_to_sync <= 50:
-                # Small gap: use block scanning (more efficient for recent blocks)
-                print(f"💾 Using block scanning for {blocks_to_sync} blocks")
-                new_coinbase_count = self._scan_blocks_for_address(address, synced_height + 1, current_height)
-            else:
-                # Large gap: use transaction history and filter by height (much faster)
-                print(f"💾 Using transaction history scanning for {blocks_to_sync} blocks")
-                new_coinbase_count = self._scan_address_history(address, synced_height + 1, current_height)
-            
+            heights = self._scan_address_history(address, synced_height + 1, current_height)
+            if heights is None:
+                return False
+
             # Update cache
+            new_coinbase_count = len(heights)
             addr_data["total_coinbase_count"] += new_coinbase_count
+            if heights:
+                known = [h for h in (addr_data.get("first_block_found"),
+                                     addr_data.get("latest_block_found")) if h is not None]
+                addr_data["first_block_found"] = min(heights + known)
+                addr_data["latest_block_found"] = max(heights + known)
             addr_data["synced_height"] = current_height
             addr_data["last_updated"] = time.time()
             
@@ -609,94 +505,6 @@ class BlockRewardCache:
             
             print(f"✅ Address {self._crop_address_for_log(address)} synced: +{new_coinbase_count} new coinbase transactions")
             return True
-    
-    def _scan_blocks_for_address(self, address: str, start_height: int, end_height: int) -> int:
-        """
-        Scan specific block range for coinbase transactions to an address.
-        Optimized with batch processing and progress reporting.
-        
-        Args:
-            address: Bitcoin address to scan for
-            start_height: Starting block height
-            end_height: Ending block height
-            
-        Returns:
-            Number of coinbase transactions found
-        """
-        coinbase_count = 0
-        base_url = self._get_mempool_base_url()
-        verify_ssl = self._get_mempool_verify_ssl()
-        total_blocks = end_height - start_height + 1
-        batch_size = 10  # Process in smaller batches for better progress reporting
-        
-        print(f"👁️ Block scanning {total_blocks} blocks for address {self._crop_address_for_log(address)}")
-        
-        start_time = time.time()
-        processed_blocks = 0
-        
-        for batch_start in range(start_height, end_height + 1, batch_size):
-            batch_end = min(batch_start + batch_size - 1, end_height)
-            
-            # Progress reporting
-            progress_pct = (processed_blocks / total_blocks) * 100
-            elapsed_time = time.time() - start_time
-            if processed_blocks > 0:
-                eta = (elapsed_time / processed_blocks) * (total_blocks - processed_blocks)
-                print(f"💾 Scanning progress: {processed_blocks}/{total_blocks} blocks ({progress_pct:.1f}%) - ETA: {eta:.1f}s")
-            
-            # Process batch
-            for height in range(batch_start, batch_end + 1):
-                try:
-                    # Get block hash
-                    block_response = http_session().get(f"{base_url}/block-height/{height}", timeout=self._mempool_timeout(10), verify=verify_ssl,
-                                                  proxies=self._get_mempool_proxies())
-                    if not block_response.ok:
-                        processed_blocks += 1
-                        continue
-                    
-                    block_hash = block_response.text.strip()
-                    
-                    # Get coinbase transaction directly using block info endpoint (more efficient)
-                    block_response = http_session().get(f"{base_url}/block/{block_hash}", timeout=self._mempool_timeout(10), verify=verify_ssl,
-                                                  proxies=self._get_mempool_proxies())
-                    if not block_response.ok:
-                        processed_blocks += 1
-                        continue
-                    
-                    block_data = block_response.json()
-                    
-                    # Get the first transaction (coinbase) directly from block data
-                    if 'tx' in block_data and len(block_data['tx']) > 0:
-                        coinbase_tx = block_data['tx'][0]
-                        
-                        # Check if any output goes to our address
-                        for vout in coinbase_tx.get('vout', []):
-                            if vout.get('scriptpubkey_address') == address:
-                                coinbase_count += 1
-                                print(f"🎯 Found coinbase transaction at height {height}: {coinbase_tx.get('txid', 'unknown')}")
-                                
-                                # Update latest block found
-                                with self.cache_lock:
-                                    addr_data = self.cache_data["addresses"].get(address, {})
-                                    if addr_data.get("latest_block_found") is None or height > addr_data.get("latest_block_found", 0):
-                                        addr_data["latest_block_found"] = height
-                                break
-                    
-                    processed_blocks += 1
-                    
-                    # Reduced delay (was 0.01s, now 0.005s)
-                    time.sleep(0.005)
-                    
-                except Exception as e:
-                    print(f"⚠️ Error scanning block {height}: {e}")
-                    processed_blocks += 1
-                    continue
-        
-        # Final progress report
-        elapsed_time = time.time() - start_time
-        print(f"✅ Block scanning complete: {total_blocks} blocks in {elapsed_time:.2f}s ({total_blocks/elapsed_time:.1f} blocks/sec)")
-        
-        return coinbase_count
     
     def sync_all_addresses(self) -> bool:
         """
@@ -746,22 +554,6 @@ class BlockRewardCache:
             else:
                 print(f"⚠️ Address {address} not found in cache")
                 return False
-    
-    def get_cache_stats(self) -> Dict[str, Any]:
-        """Get cache statistics."""
-        with self.cache_lock:
-            total_coinbase = sum(
-                addr_data.get("total_coinbase_count", 0) 
-                for addr_data in self.cache_data["addresses"].values()
-            )
-            
-            return {
-                "total_addresses": len(self.cache_data["addresses"]),
-                "total_coinbase_transactions": total_coinbase,
-                "global_sync_height": self.cache_data["global_sync_height"],
-                "last_updated": self.cache_data.get("last_updated", 0),
-                "cache_file_size": os.path.getsize(self.cache_file) if os.path.exists(self.cache_file) else 0
-            }
     
     def update_monitored_addresses(self, addresses: List[str]) -> bool:
         """

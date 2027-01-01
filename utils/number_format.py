@@ -26,11 +26,6 @@ def normalize_style(style):
     return style if style in STYLES else EU
 
 
-def decimal_mark(style=EU):
-    """The character this style puts before the decimals."""
-    return "." if normalize_style(style) == US else ","
-
-
 def group_mark(style=EU):
     """The character this style puts between thousands."""
     return "," if normalize_style(style) == US else "."

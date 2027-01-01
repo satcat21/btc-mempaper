@@ -1215,11 +1215,6 @@ async function uploadFiles(files) {
     await uploadImageBatch('memes', files);
 }
 
-// Legacy single file upload (kept for backwards compatibility)
-async function uploadFile(file) {
-    await uploadFiles([file]);
-}
-
 // Download meme function
 async function downloadMeme(filename) {
     try {

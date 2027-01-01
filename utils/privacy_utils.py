@@ -8,7 +8,6 @@ while maintaining readability and debugging capability.
 
 import re
 from typing import Union, Dict, Any
-import logging
 
 
 class BitcoinPrivacyMasker:
@@ -119,39 +118,6 @@ class BitcoinPrivacyMasker:
         
         return '/'.join(masked_parts)
     
-    @classmethod
-    def create_logging_filter(cls, prefix_len: int = 6, suffix_len: int = 6):
-        """
-        Create a logging filter that masks Bitcoin addresses and XPUBs in log messages.
-        
-        Args:
-            prefix_len: Number of characters to show at the beginning
-            suffix_len: Number of characters to show at the end
-            
-        Returns:
-            Logging filter function
-        """
-        class BitcoinPrivacyFilter(logging.Filter):
-            def filter(self, record):
-                # Mask the log message
-                if hasattr(record, 'msg') and record.msg:
-                    record.msg = cls.mask_text(str(record.msg), prefix_len, suffix_len)
-                
-                # Mask arguments if present
-                if hasattr(record, 'args') and record.args:
-                    masked_args = []
-                    for arg in record.args:
-                        if isinstance(arg, str):
-                            masked_args.append(cls.mask_text(arg, prefix_len, suffix_len))
-                        else:
-                            masked_args.append(arg)
-                    record.args = tuple(masked_args)
-                
-                return True
-        
-        return BitcoinPrivacyFilter()
-
-
 def mask_bitcoin_data(data: Union[str, Dict, Any], prefix_len: int = 6, suffix_len: int = 6) -> Union[str, Dict, Any]:
     """
     Convenience function to mask Bitcoin data in various formats.
@@ -175,6 +141,3 @@ def mask_bitcoin_data(data: Union[str, Dict, Any], prefix_len: int = 6, suffix_l
         return type(data)(mask_bitcoin_data(item, prefix_len, suffix_len) for item in data)
     else:
         return data
-
-
-

@@ -1,6 +1,7 @@
 """Meme and OPSec image upload, listing, thumbnails, rename and delete.
 """
 
+from flask import Response
 from flask import send_file
 from flask import jsonify
 from flask import request
@@ -110,6 +111,80 @@ def _directory_index(directory, cache_path):
     return {name: digest for name, (_, _, digest) in fresh.items()}
 
 
+def _thumbnail_response(directory, filename):
+    """A cached 200×200 WebP thumbnail of an image, generated on first request."""
+    from PIL import Image
+
+    filename = secure_filename(filename)
+    orig_path = os.path.join(directory, filename)
+    if not os.path.exists(orig_path):
+        return "Not found", 404
+
+    thumb_dir = os.path.join(directory, 'thumbs')
+    os.makedirs(thumb_dir, exist_ok=True)
+
+    stem = os.path.splitext(filename)[0]
+    thumb_path = os.path.join(thumb_dir, f'{stem}.webp')
+
+    orig_mtime = os.stat(orig_path).st_mtime
+    thumb_ok = (
+        os.path.exists(thumb_path)
+        and os.stat(thumb_path).st_mtime >= orig_mtime
+    )
+
+    if not thumb_ok:
+        try:
+            with Image.open(orig_path) as img:
+                # Preserve animation frames for GIFs by only taking frame 0
+                img.seek(0) if hasattr(img, 'seek') else None
+                img = img.convert('RGBA')
+                img.thumbnail((200, 200), Image.LANCZOS)
+                img.save(thumb_path, 'WEBP', quality=70)
+        except Exception:
+            # Thumbnail generation failed — fall back to the original
+            response = send_file(orig_path)
+            response.headers['Cache-Control'] = 'private, max-age=3600'
+            return response
+
+    # Build an ETag from the thumb file's mtime
+    thumb_mtime = int(os.stat(thumb_path).st_mtime)
+    etag = f'"{thumb_mtime}"'
+
+    # Return 304 if the browser already has this version
+    if request.headers.get('If-None-Match') == etag:
+        return Response(status=304, headers={
+            'ETag': etag,
+            'Cache-Control': 'private, max-age=31536000, immutable',
+        })
+
+    response = send_file(thumb_path, mimetype='image/webp')
+    response.headers['ETag'] = etag
+    # immutable + long max-age: browser skips the request entirely until ?v=mtime changes
+    response.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+    return response
+
+
+def _receive_upload(directory, reserve_path):
+    """Store the image uploaded with this request, never replacing another.
+
+    Returns (filename, path, None), or (None, None, message) when refused.
+    """
+    file = request.files.get('file')
+    if file is None:
+        return None, None, 'No file provided'
+    if file.filename == '':
+        return None, None, 'No file selected'
+    extension = os.path.splitext(file.filename)[1].lower()
+    if extension not in _IMAGE_EXTENSIONS:
+        allowed = ', '.join(e[1:] for e in _IMAGE_EXTENSIONS)
+        return None, None, f'Invalid file type. Allowed: {allowed}'
+    filename, path = reserve_path(directory, file.filename, extension[1:])
+    if not path:
+        return None, None, 'Invalid filename'
+    file.save(path)
+    return filename, path, None
+
+
 def register(self):
     """Register the media routes."""
     from mempaper_app import _reserve_upload_path, _safe_error
@@ -119,32 +194,9 @@ def register(self):
     def upload_meme():
         """Handle meme image uploads."""
         try:
-            if 'file' not in request.files:
-                return jsonify({'success': False, 'message': 'No file provided'}), 400
-
-            file = request.files['file']
-            if file.filename == '':
-                return jsonify({'success': False, 'message': 'No file selected'}), 400
-
-            # Validate file type
-            allowed_extensions = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
-            file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-
-            if file_ext not in allowed_extensions:
-                return jsonify({
-                    'success': False, 
-                    'message': f'Invalid file type. Allowed: {", ".join(allowed_extensions)}'
-                }), 400
-
-            # Secure filename and save (never overwrites an existing meme)
-            filename, upload_path = _reserve_upload_path(
-                os.path.join('static', 'memes'), file.filename, file_ext)
-            if not upload_path:
-                return jsonify({'success': False,
-                                'message': 'Invalid filename'}), 400
-
-            # Save file
-            file.save(upload_path)
+            filename, upload_path, problem = _receive_upload(_MEDIA_KINDS['memes'][0], _reserve_upload_path)
+            if problem:
+                return jsonify({'success': False, 'message': problem}), 400
 
             # Validate that PIL (or its ImageMagick fallback) can actually open the file.
             # This catches missing codec support (e.g. WebP on Pi without libwebp-dev)
@@ -154,7 +206,7 @@ def register(self):
             except Exception as img_err:
                 os.remove(upload_path)
                 hint = ''
-                if file_ext == 'webp':
+                if filename.lower().endswith('.webp'):
                     hint = (' WebP requires libwebp support in Pillow. '
                             'Run: sudo apt install libwebp-dev && '
                             'pip install --no-binary :all: pillow')
@@ -267,61 +319,11 @@ def register(self):
 
     @self.app.route('/api/thumb/<filename>', methods=['GET'])
     def serve_meme_thumb(filename):
-        """Serve a cached 200×200 WebP thumbnail, generating it on first request."""
+        """Serve a meme's thumbnail."""
         # Auth check without session refresh — avoids Set-Cookie which blocks browser caching
         if not self.auth_manager.is_authenticated():
             return jsonify({'error': 'Authentication required'}), 401
-
-        from PIL import Image
-
-        filename = secure_filename(filename)
-        orig_path = os.path.join('static', 'memes', filename)
-        if not os.path.exists(orig_path):
-            return "Not found", 404
-
-        thumb_dir = os.path.join('static', 'memes', 'thumbs')
-        os.makedirs(thumb_dir, exist_ok=True)
-
-        stem = os.path.splitext(filename)[0]
-        thumb_path = os.path.join(thumb_dir, f'{stem}.webp')
-
-        orig_mtime = os.stat(orig_path).st_mtime
-        thumb_ok = (
-            os.path.exists(thumb_path)
-            and os.stat(thumb_path).st_mtime >= orig_mtime
-        )
-
-        if not thumb_ok:
-            try:
-                with Image.open(orig_path) as img:
-                    # Preserve animation frames for GIFs by only taking frame 0
-                    img.seek(0) if hasattr(img, 'seek') else None
-                    img = img.convert('RGBA')
-                    img.thumbnail((200, 200), Image.LANCZOS)
-                    img.save(thumb_path, 'WEBP', quality=70)
-            except Exception:
-                # Thumbnail generation failed — fall back to the original
-                response = send_file(orig_path)
-                response.headers['Cache-Control'] = 'private, max-age=3600'
-                return response
-
-        # Build an ETag from the thumb file's mtime
-        thumb_mtime = int(os.stat(thumb_path).st_mtime)
-        etag = f'"{thumb_mtime}"'
-
-        # Return 304 if the browser already has this version
-        if request.headers.get('If-None-Match') == etag:
-            from flask import Response as _Response
-            return _Response(status=304, headers={
-                'ETag': etag,
-                'Cache-Control': 'private, max-age=31536000, immutable',
-            })
-
-        response = send_file(thumb_path, mimetype='image/webp')
-        response.headers['ETag'] = etag
-        # immutable + long max-age: browser skips the request entirely until ?v=mtime changes
-        response.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
-        return response
+        return _thumbnail_response(_MEDIA_KINDS['memes'][0], filename)
 
     @self.app.route('/api/download-meme/<filename>', methods=['GET'])
     @require_auth(self.auth_manager)
@@ -510,83 +512,19 @@ def register(self):
 
     @self.app.route('/api/opsec-thumb/<filename>', methods=['GET'])
     def serve_opsec_thumb(filename):
-        """Serve a cached 200×200 WebP thumbnail for an OPSec image, generating on first request."""
+        """Serve an OPSec image's thumbnail."""
         if not self.auth_manager.is_authenticated():
             return jsonify({'error': 'Authentication required'}), 401
-
-        from PIL import Image
-
-        filename = secure_filename(filename)
-        orig_path = os.path.join('static', 'opsec', filename)
-        if not os.path.exists(orig_path):
-            return "Not found", 404
-
-        thumb_dir = os.path.join('static', 'opsec', 'thumbs')
-        os.makedirs(thumb_dir, exist_ok=True)
-
-        stem = os.path.splitext(filename)[0]
-        thumb_path = os.path.join(thumb_dir, f'{stem}.webp')
-
-        orig_mtime = os.stat(orig_path).st_mtime
-        thumb_ok = (
-            os.path.exists(thumb_path)
-            and os.stat(thumb_path).st_mtime >= orig_mtime
-        )
-
-        if not thumb_ok:
-            try:
-                with Image.open(orig_path) as img:
-                    img.seek(0) if hasattr(img, 'seek') else None
-                    img = img.convert('RGBA')
-                    img.thumbnail((200, 200), Image.LANCZOS)
-                    img.save(thumb_path, 'WEBP', quality=70)
-            except Exception:
-                response = send_file(orig_path)
-                response.headers['Cache-Control'] = 'private, max-age=3600'
-                return response
-
-        thumb_mtime = int(os.stat(thumb_path).st_mtime)
-        etag = f'"{thumb_mtime}"'
-
-        if request.headers.get('If-None-Match') == etag:
-            from flask import Response as _Response
-            return _Response(status=304, headers={
-                'ETag': etag,
-                'Cache-Control': 'private, max-age=31536000, immutable',
-            })
-
-        response = send_file(thumb_path, mimetype='image/webp')
-        response.headers['ETag'] = etag
-        response.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
-        return response
+        return _thumbnail_response(_MEDIA_KINDS['opsec'][0], filename)
 
     @self.app.route('/api/upload-opsec', methods=['POST'])
     @require_auth(self.auth_manager)
     def upload_opsec():
         """Handle OPSec image uploads."""
         try:
-            if 'file' not in request.files:
-                return jsonify({'success': False, 'message': 'No file provided'}), 400
-
-            file = request.files['file']
-            if file.filename == '':
-                return jsonify({'success': False, 'message': 'No file selected'}), 400
-
-            allowed_extensions = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
-            file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-
-            if file_ext not in allowed_extensions:
-                return jsonify({
-                    'success': False,
-                    'message': f'Invalid file type. Allowed: {", ".join(allowed_extensions)}'
-                }), 400
-
-            filename, upload_path = _reserve_upload_path(
-                os.path.join('static', 'opsec'), file.filename, file_ext)
-            if not upload_path:
-                return jsonify({'success': False,
-                                'message': 'Invalid filename'}), 400
-            file.save(upload_path)
+            filename, upload_path, problem = _receive_upload(_MEDIA_KINDS['opsec'][0], _reserve_upload_path)
+            if problem:
+                return jsonify({'success': False, 'message': problem}), 400
 
             return jsonify({
                 'success': True,

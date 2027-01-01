@@ -3,6 +3,7 @@ loop for price/fee/network data, and prerender invalidation.
 """
 
 from datetime import datetime, timedelta
+from lib.render.dual_images import needs_network_stats
 from utils.atomic_io import atomic_write_json
 import json
 import os
@@ -97,7 +98,7 @@ class CachingMixin:
                     
                     # Only mark as current if age is reasonable - we'll validate block height later
                     if age_hours < 2 and self.current_block_height:
-                        # Don't mark as current yet - let _generate_initial_image validate block height
+                        # Don't mark as current yet - it is validated against the chain tip first
                         self.image_is_current = False  # Will be validated against current block
                         print(f"💾 Cache metadata loaded: Block {self.current_block_height} (age: {age_hours:.1f}h) - will validate")
                     else:
@@ -114,10 +115,6 @@ class CachingMixin:
             self.current_block_hash = None
             self.image_is_current = False
     
-    def _save_cache_metadata(self):
-        """Save current cache state to persistent file (immediate write)."""
-        self._write_cache_metadata_to_disk()
-
     def _deferred_save_cache_metadata(self):
         """Deferred disk save — writes at most once per 5 minutes to reduce SD card wear."""
         now = time.time()
@@ -315,7 +312,6 @@ class CachingMixin:
         """Invalidate the pre-rendered next-block image so it gets regenerated."""
         with self._prerendered['lock']:
             self._prerendered['block_height'] = None
-            self._prerendered['web_base64'] = None
             self._prerendered['eink_img'] = None
             self._prerendered['web_img'] = None
             self._prerendered['meme_path'] = None
@@ -498,12 +494,7 @@ class CachingMixin:
                     print(f"⚠️ Failed to pre-cache Bitaxe: {e}")
             
             # Update network stats when at least one network-dependent block is enabled.
-            _need_network = self._need_block_type('countdown', 'halving', 'network', 'difficulty') and (
-                self.config.get("show_countdown_block", True)
-                or self.config.get("show_halving_block", True)
-                or self.config.get("show_network_block", True)
-                or self.config.get("show_difficulty_block", True)
-            )
+            _need_network = needs_network_stats(self.config, self._precache.get('selected_block_types'))
             if _need_network and now - self._precache['network_last_update'] > update_interval:
                 try:
                     network_data = self.mempool_api.get_network_stats()
@@ -583,7 +574,8 @@ class CachingMixin:
         self._check_for_missed_block(tip_height_seen)
 
     def _get_precached_data(self):
-        """Get pre-cached data with fallback to fresh fetch if needed.
+        """The pre-cached data as keyword arguments for the renderer, fetching
+        whatever is no longer fresh.
 
         When prioritize_large_scaled_meme is active, only fetches data for the
         pre-selected block types stored in _precache['selected_block_types'].
@@ -626,7 +618,6 @@ class CachingMixin:
             # Fees — always needed (hash frame at bottom uses current fee rate)
             if self._precache_fresh('fee', _fee_age, now):
                 fee_data = self._precache['fee_data']
-                block_height = self._precache['block_height']
             else:
                 _refreshed.append("fees")
                 try:
@@ -638,15 +629,9 @@ class CachingMixin:
                 except Exception as e:
                     print(f"⚠️ Failed to fetch fresh fees: {e}")
                     fee_data = None
-                    block_height = None
 
             # Network stats — only when at least one network-dependent block is selected
-            _need_network = self._need_block_type('countdown', 'halving', 'network', 'difficulty') and (
-                self.config.get("show_countdown_block", True)
-                or self.config.get("show_halving_block", True)
-                or self.config.get("show_network_block", True)
-                or self.config.get("show_difficulty_block", True)
-            )
+            _need_network = needs_network_stats(self.config, self._precache.get('selected_block_types'))
             if _need_network:
                 if self._precache_fresh('network', _render_age, now):
                     network_data = self._precache['network_data']
@@ -668,4 +653,9 @@ class CachingMixin:
             if _refreshed:
                 print("🔄 Pre-cache refreshed: " + ", ".join(_refreshed))
 
-            return price_data, bitaxe_data, fee_data, block_height, network_data
+            return {
+                'precached_price': price_data,
+                'precached_bitaxe': bitaxe_data,
+                'precached_fee': fee_data,
+                'precached_network': network_data,
+            }

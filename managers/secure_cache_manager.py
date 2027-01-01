@@ -132,21 +132,3 @@ class SecureCacheManager:
         else:
             print(f"ℹ️ No cache file to clear: {self.encrypted_cache_file}")
             return True
-    
-    def get_cache_info(self) -> Dict[str, Any]:
-        """Get information about cache files."""
-        info = {
-            'encrypted_cache_exists': os.path.exists(self.encrypted_cache_file),
-            'encryption_available': self.encryption_available,
-            'encrypted_cache_size': 0,
-            'recommendation': None
-        }
-        
-        if info['encrypted_cache_exists']:
-            info['encrypted_cache_size'] = os.path.getsize(self.encrypted_cache_file)
-        
-        # Security recommendations
-        if not info['encryption_available']:
-            info['recommendation'] = "Install cryptography library to enable cache encryption"
-        
-        return info

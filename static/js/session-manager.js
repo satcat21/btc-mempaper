@@ -251,49 +251,6 @@ function trackUserActivity() {
     });
 }
 
-/**
- * Enhanced save configuration with session handling
- */
-async function saveConfigurationWithSessionHandling(configData) {
-    try {
-        const response = await fetch('/api/config', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(configData)
-        });
-
-        if (response.status === 401) {
-            // Session expired - handle gracefully
-            handleSessionExpired();
-            return { success: false, sessionExpired: true };
-        }
-
-        if (response.status === 429) {
-            const errorData = await response.json();
-            const retryAfter = errorData.retry_after || 60;
-            return {
-                success: false,
-                rateLimited: true,
-                retryAfter: retryAfter,
-                message: `Rate limit exceeded. Please wait ${retryAfter} seconds before trying again.`
-            };
-        }
-
-        const result = await response.json();
-        return result;
-
-    } catch (error) {
-        console.error('Configuration save failed:', error);
-        return {
-            success: false,
-            error: true,
-            message: 'Network error. Please try again.'
-        };
-    }
-}
-
 // Message display functions
 function showSessionExpiredMessage() {
     const t = window.translations || {};

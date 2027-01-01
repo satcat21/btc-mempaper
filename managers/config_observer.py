@@ -11,7 +11,7 @@ import hashlib
 import time
 import threading
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import queue
 
 from lib.address_derivation import AddressDerivation
@@ -23,127 +23,6 @@ try:
     SECURE_CACHE_AVAILABLE = True
 except ImportError:
     SECURE_CACHE_AVAILABLE = False
-
-
-class ConfigurationObserver:
-    """Monitors configuration changes and triggers cache updates."""
-    
-    def __init__(self, config_file: str = "config.json", cache_manager: 'AsyncAddressCacheManager' = None):
-        """
-        Initialize configuration observer.
-        
-        Args:
-            config_file: Path to configuration file to monitor
-            cache_manager: Cache manager to notify of changes
-        """
-        self.config_file = config_file
-        self.cache_manager = cache_manager
-        self.last_config_hash = None
-        self.last_wallet_config_hash = None
-        self.is_monitoring = False
-        self.monitor_thread = None
-        self.stop_event = threading.Event()
-        
-        # Initialize with current config
-        self._update_config_hashes()
-    
-    def _calculate_config_hash(self, config: Dict) -> str:
-        """Calculate hash of entire configuration."""
-        config_str = json.dumps(config, sort_keys=True)
-        return hashlib.sha256(config_str.encode()).hexdigest()
-    
-    def _calculate_wallet_config_hash(self, config: Dict) -> str:
-        """Calculate hash of wallet-specific configuration."""
-        wallet_config = {
-            "xpub_derivation_count": config.get("xpub_derivation_count", 20)
-        }
-        config_str = json.dumps(wallet_config, sort_keys=True)
-        return hashlib.sha256(config_str.encode()).hexdigest()
-    
-    def _load_config(self) -> Optional[Dict]:
-        """Load configuration from file."""
-        try:
-            if os.path.exists(self.config_file):
-                with open(self.config_file, 'r') as f:
-                    return json.load(f)
-        except Exception as e:
-            print(f"⚠️ Error loading config: {e}")
-        return None
-    
-    def _update_config_hashes(self):
-        """Update stored configuration hashes."""
-        config = self._load_config()
-        if config:
-            self.last_config_hash = self._calculate_config_hash(config)
-            self.last_wallet_config_hash = self._calculate_wallet_config_hash(config)
-    
-    def check_for_changes(self) -> Dict[str, bool]:
-        """
-        Check for configuration changes.
-        
-        Returns:
-            Dict indicating which types of changes were detected
-        """
-        config = self._load_config()
-        if not config:
-            return {"config_changed": False, "wallet_config_changed": False}
-        
-        current_config_hash = self._calculate_config_hash(config)
-        current_wallet_config_hash = self._calculate_wallet_config_hash(config)
-        
-        config_changed = current_config_hash != self.last_config_hash
-        wallet_config_changed = current_wallet_config_hash != self.last_wallet_config_hash
-        
-        if config_changed:
-            print(f"📋 Configuration change detected")
-            self.last_config_hash = current_config_hash
-        
-        if wallet_config_changed:
-            print(f"💳 Wallet configuration change detected")
-            self.last_wallet_config_hash = current_wallet_config_hash
-            
-            # Notify cache manager
-            if self.cache_manager:
-                self.cache_manager.queue_cache_rebuild(config)
-        
-        return {
-            "config_changed": config_changed,
-            "wallet_config_changed": wallet_config_changed
-        }
-    
-    def start_monitoring(self, check_interval: float = 2.0):
-        """
-        Start monitoring configuration file for changes.
-        
-        Args:
-            check_interval: Seconds between configuration checks
-        """
-        if self.is_monitoring:
-            return
-        
-        self.is_monitoring = True
-        self.stop_event.clear()
-        
-        def monitor_loop():
-            print(f"👁️ Started monitoring {self.config_file} (every {check_interval}s)")
-            
-            while not self.stop_event.wait(check_interval):
-                try:
-                    self.check_for_changes()
-                except Exception as e:
-                    print(f"⚠️ Error during config monitoring: {e}")
-        
-        self.monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
-        self.monitor_thread.start()
-    
-    def stop_monitoring(self):
-        """Stop monitoring configuration file."""
-        if self.is_monitoring:
-            self.stop_event.set()
-            if self.monitor_thread:
-                self.monitor_thread.join(timeout=5.0)
-            self.is_monitoring = False
-            print(f"🛑 Stopped monitoring {self.config_file}")
 
 
 _shared_cache_manager = None
@@ -240,25 +119,6 @@ class AsyncAddressCacheManager:
         config_str = json.dumps(wallet_config, sort_keys=True)
         return hashlib.sha256(config_str.encode()).hexdigest()[:16]
     
-    def get_cached_addresses(self, config: Dict) -> Optional[Dict[str, List[str]]]:
-        """
-        Get cached addresses for configuration.
-        
-        Args:
-            config: Wallet configuration
-            
-        Returns:
-            Dict mapping XPUBs to their derived addresses, or None if not cached
-        """
-        cache_key = self._calculate_cache_key(config)
-        
-        if cache_key in self.cache:
-            cached_entry = self.cache[cache_key]
-            print(f"🚀 Async cache HIT for wallet config")
-            return cached_entry.get("address_mapping", {})
-        
-        return None
-    
     def get_addresses(self, cache_key: str) -> Optional[List[str]]:
         """
         Get cached addresses for a simple cache key (used by wallet_balance_api).
@@ -302,29 +162,6 @@ class AsyncAddressCacheManager:
         # Save cache immediately for simple caching
         self._save_cache()
         print(f"💾 Cached {len(addresses)} addresses for {cache_key[:20]}...")
-    
-    def get_addresses_with_indices(self, cache_key: str) -> Optional[List[Tuple[str, int]]]:
-        """
-        Get cached addresses with their derivation indices.
-        
-        Args:
-            cache_key: Cache key in format "xpub...:count"
-            
-        Returns:
-            List of (address, index) tuples if cached, None if not found
-        """
-        # Check if this key exists in our cache as a simple entry
-        if cache_key in self.cache:
-            entry = self.cache[cache_key]
-            if isinstance(entry, dict) and 'addresses' in entry:
-                # Return addresses with sequential indices
-                addresses = entry['addresses']
-                return [(addr, idx) for idx, addr in enumerate(addresses)]
-            elif isinstance(entry, list):
-                # Legacy format - just a list of addresses
-                return [(addr, idx) for idx, addr in enumerate(entry)]
-        
-        return None
     
     def invalidate_cache(self, pattern: str = None):
         """
@@ -541,69 +378,3 @@ class AsyncAddressCacheManager:
                 callback(event_type, data)
             except Exception as e:
                 print(f"⚠️ Error in cache callback: {e}")
-    
-    def get_cache_stats(self) -> Dict:
-        """Get cache statistics."""
-        total_entries = len(self.cache)
-        total_addresses = 0
-        total_derived = 0
-        
-        for entry in self.cache.values():
-            mapping = entry.get("address_mapping", {})
-            for key, addresses in mapping.items():
-                if key == "_direct_addresses":
-                    total_addresses += len(addresses)
-                else:
-                    total_derived += len(addresses)
-        
-        cache_size = 0
-        if os.path.exists(self.cache_file):
-            cache_size = os.path.getsize(self.cache_file)
-        
-        return {
-            "total_entries": total_entries,
-            "total_direct_addresses": total_addresses,
-            "total_derived_addresses": total_derived,
-            "cache_file_size": cache_size,
-            "cache_file": self.cache_file,
-            "worker_running": self.is_running,
-            "queue_size": self.work_queue.qsize()
-        }
-
-
-class WalletConfigurationManager:
-    """Unified manager for wallet configuration monitoring and caching."""
-    
-    def __init__(self, config_file: str = "config.json"):
-        """
-        Initialize wallet configuration manager.
-        
-        Args:
-            config_file: Path to configuration file
-        """
-        self.config_file = config_file
-        self.cache_manager = get_async_cache_manager()
-        self.observer = ConfigurationObserver(config_file, self.cache_manager)
-        
-        # Set up initial cache
-        self._initialize_cache()
-    
-    def _initialize_cache(self):
-        """Initialize cache with current configuration."""
-        try:
-            if os.path.exists(self.config_file):
-                with open(self.config_file, 'r') as f:
-                    config = json.load(f)
-                    print(f"⚙️ Initializing address cache...")
-                    self.cache_manager.queue_cache_rebuild(config)
-        except Exception as e:
-            print(f"⚠️ Failed to initialize cache: {e}")
-    
-    def start_monitoring(self, check_interval: float = 2.0):
-        """Start monitoring for configuration changes."""
-        self.observer.start_monitoring(check_interval)
-    
-    def stop_monitoring(self):
-        """Stop monitoring and clean up resources."""
-        self.observer.stop_monitoring()
-        self.cache_manager.stop_worker()

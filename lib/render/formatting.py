@@ -617,7 +617,10 @@ class FormattingMixin:
             today = datetime(2009, 1, 3)
         else:
             today = datetime.now()
-        
+        return self.format_localized_date(today)
+
+    def format_localized_date(self, today):
+        """Write out a date the way the configured language does."""
         if self.lang == "en":
             # English (American) with ordinal day (e.g., "May 22nd, 2025")
             def ordinal(n):

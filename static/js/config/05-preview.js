@@ -3186,11 +3186,6 @@ async function fetchBitaxeMinerInfo(ip, bestDiffCell, hashrateCell) {
     }
 }
 
-// Keep old name as alias so any callers outside this file continue to work
-async function fetchBitaxeBestDiff(ip, cell) {
-    return fetchBitaxeMinerInfo(ip, cell, null);
-}
-
 function createMemeManagementInterface(field) {
     const container = document.createElement('div');
     container.className = 'meme-management-container';

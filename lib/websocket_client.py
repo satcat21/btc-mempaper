@@ -347,12 +347,3 @@ class MempoolWebSocket:
             })
         
         return status
-    
-    def set_network_tolerance(self, max_outage_minutes=30):
-        """
-        Configure network outage tolerance settings.
-        
-        Args:
-            max_outage_minutes (int): Maximum expected outage duration in minutes
-        """
-        self.max_outage_duration = max_outage_minutes * 60

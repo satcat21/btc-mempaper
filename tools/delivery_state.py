@@ -474,7 +474,6 @@ def render_delivery_image(config):
         block_height=BLOCK_HEIGHT,
         block_hash=BLOCK_HASH,
         mempool_api=None,
-        startup_mode=True,           # use cached / no API calls
         override_content_path=MEME_PATH,
     )
 

@@ -143,7 +143,7 @@ except ImportError:
     UNIFIED_CACHE_AVAILABLE = False
 
 # Import mempool API for address stats
-from lib.mempool_api import MempoolAPI
+from lib.btc_price_api import BitcoinPriceAPI
 
 
 # Listeners that want to follow a wallet scan while it runs. Registered here
@@ -174,6 +174,19 @@ def publish_scan_progress(event: Dict) -> None:
             callback(event)
         except Exception as e:
             print(f"⚠️ Scan progress listener failed: {e}")
+
+
+def _unused_address_info(address: str) -> Dict:
+    """Usage info of an address with no history."""
+    return {
+        'address': address,
+        'current_balance': 0,
+        'total_received': 0,
+        'total_spent': 0,
+        'tx_count': 0,
+        'was_ever_used': False,
+        'is_spent_address': False,
+    }
 
 
 def _net_sats(stats: Optional[Dict]) -> int:
@@ -274,18 +287,13 @@ class WalletBalanceAPI:
         if time.time() - seen > self.address_ignore_interval_hours * 3600:
             self._unused_seen_at.pop(address, None)
             return None
-        return {
-            'address': address,
-            'current_balance': 0,
-            'total_received': 0,
-            'total_spent': 0,
-            'tx_count': 0,
-            'was_ever_used': False,
-            'is_spent_address': False,
-        }
+        return _unused_address_info(address)
 
     def _remember_usage(self, address: str, info: Dict) -> None:
         """Note an address as having no history, or forget that it had none."""
+        # A failed lookup says nothing either way.
+        if info.get('lookup_failed'):
+            return
         never_used = (not info.get('was_ever_used')
                       and not info.get('tx_count')
                       and not info.get('total_received'))
@@ -304,6 +312,9 @@ class WalletBalanceAPI:
             use_async_cache: Whether to use async cache manager (if available)
         """
         self.config = config or {}
+        # Shared with the price block when an ImageRenderer owns this client, so
+        # that one cached response serves both.
+        self.price_api = BitcoinPriceAPI(self.config)
         self._wallet_cache = None
         # -1 = nothing logged yet, so the first result always reports.
         self._last_logged_entry_count = -1
@@ -326,17 +337,6 @@ class WalletBalanceAPI:
         # Tor routing for the mempool host, if enabled. This is the client that
         # queries derived addresses, so it is the one that matters most for privacy.
         self.mempool_proxies = build_mempool_proxies(self.config)
-
-        # Initialize mempool API client
-        self.mempool_api = MempoolAPI(
-            host=mempool_host,
-            port=str(mempool_port),
-            use_https=mempool_use_https,
-            verify_ssl=self.mempool_verify_ssl,
-            username=self.config.get("mempool_username") or None,
-            password=self.config.get("mempool_password") or None,
-            proxies=self.mempool_proxies
-        )
 
         # Initialize requests session with robust retry logic
         self.session = requests.Session()
@@ -437,48 +437,20 @@ class WalletBalanceAPI:
 
     def _convert_to_fiat(self, btc_amount, fiat_currency):
         """
-        Convert BTC amount to fiat using current price from BitcoinPriceAPI.
+        Value of a BTC amount at the current price.
+
         Args:
             btc_amount (float): Amount in BTC
             fiat_currency (str): Fiat currency code (e.g., 'USD', 'EUR')
         Returns:
-            float: Fiat value
+            float: Fiat value, or None when no price is available
         """
-        try:
-            from lib.btc_price_api import BitcoinPriceAPI
-            
-            # Create temporary config with the wallet-specific currency
-            temp_config = dict(self.config)
-            temp_config['btc_price_currency'] = fiat_currency
-            
-            price_api = BitcoinPriceAPI(temp_config)
-            price_data = price_api.fetch_btc_price()
-
-            # Format price_data as human-friendly string
-            if price_data and isinstance(price_data, dict):
-                price_str = (
-                    f"Price: {price_data.get('price_in_selected_currency', 'N/A')} {price_data.get('currency', '')} | "
-                    f"USD: {price_data.get('usd_price', 'N/A')} | "
-                    f"Moscow Time: {price_data.get('moscow_time', 'N/A')}"
-                )
-            else:
-                price_str = str(price_data)
-            if price_data and 'error' not in price_data:
-                price = price_data.get('price_in_selected_currency', 0)
-                if price and price > 0:
-                    result = btc_amount * price
-                    return result
-                else:
-                    print(f"⚠️ Price data issue: received price={price}, unable to calculate conversion")
-                    return 0.0
-            else:
-                error_msg = price_data.get('error', 'Unknown error') if price_data else 'No price data returned'
-                print(f"❌ Price API error: {error_msg}")
-                return 0.0
-        except Exception as e:
-            print(f"❌ Fiat conversion error: {e}")
-            traceback.print_exc()
-            return 0.0
+        price_data = self.price_api.fetch_btc_price(override_currency=fiat_currency) or {}
+        price = price_data.get('price_in_selected_currency')
+        if price_data.get('error') or not price:
+            print(f"❌ No {fiat_currency} price for the wallet: {price_data.get('error', 'empty price data')}")
+            return None
+        return btc_amount * price
     
     def get_watched_addresses(self) -> List[str]:
         """
@@ -866,6 +838,18 @@ class WalletBalanceAPI:
             print(f"⚠️ Failed to save optimized balance cache: {e}")
             return False
     
+    def forget_optimized_balances(self, xpubs) -> bool:
+        """Drop the monitoring state of keys no longer watched. Returns
+        whether there was any."""
+        if not self.use_unified_cache:
+            return False
+        cache = self.unified_cache.get_cache("optimized_balance_cache")
+        stale = {self._get_optimized_balance_cache_key(x) for x in xpubs} & cache.keys()
+        if stale:
+            self.unified_cache.set_cache("optimized_balance_cache",
+                                         {k: v for k, v in cache.items() if k not in stale})
+        return bool(stale)
+
     def get_optimized_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
         """
         get_optimized_xpub_balance, one xpub at a time. A caller that waits on
@@ -1002,6 +986,10 @@ class WalletBalanceAPI:
                         print(f"✅ [EXTENDED] Cached balance valid: {total_balance:.8f} BTC (expires in {cache_days_remaining:.1f} days)")
                         return total_balance
                     else:
+                        # The address paid may be one remembered as unused, and
+                        # answering from that memory would end the gap limit
+                        # scan short of the addresses that follow it.
+                        self._unused_seen_at.clear()
                         if bootstrap_expansion_needed:
                             print(f"⚙️ [EXPANSION] Transaction in last batch detected - triggering bootstrap expansion!")
                             # Clear the address list so the rescan re-derives
@@ -1203,33 +1191,6 @@ class WalletBalanceAPI:
         # Save cache to disk (async would be better, but keeping it simple)
         self._save_address_cache()
     
-    def get_cache_stats(self) -> Dict:
-        """Get address derivation cache statistics."""
-        total_entries = len(self.address_cache)
-        total_addresses = sum(len(entry["addresses"]) for entry in self.address_cache.values())
-        
-        if total_entries > 0:
-            total_derivation_time = sum(entry.get("derivation_time", 0) for entry in self.address_cache.values())
-            avg_derivation_time = total_derivation_time / total_entries
-            
-            # Calculate cache file size
-            cache_size = 0
-            if os.path.exists(self.cache_file):
-                cache_size = os.path.getsize(self.cache_file)
-        else:
-            total_derivation_time = 0
-            avg_derivation_time = 0
-            cache_size = 0
-        
-        return {
-            "total_entries": total_entries,
-            "total_addresses": total_addresses,
-            "total_derivation_time": total_derivation_time,
-            "avg_derivation_time": avg_derivation_time,
-            "cache_file_size": cache_size,
-            "cache_file": self.cache_file
-        }
-
     def detect_address_conflicts(self, wallet_entries: List[str]) -> Optional[Dict[str, Union[str, List]]]:
         """
         Detect conflicts between manually added addresses and XPUB/ZPUB derived addresses.
@@ -1495,131 +1456,88 @@ class WalletBalanceAPI:
             print(f"⚠️ Invalid address format detected: {address} - skipping network request")
             return 0.0
 
+        data = self._fetch_address_stats(address, proxies)
+        if data is None:
+            if strict:
+                raise BalanceFetchError(address)
+            return 0.0
+
+        # Confirmed and unconfirmed together, which is the balance a
+        # wallet app shows: an incoming payment still in the mempool is
+        # already part of what this wallet holds, and a pending spend is
+        # already gone from it.
+        return (_net_sats(data.get('chain_stats'))
+                + _net_sats(data.get('mempool_stats'))) / 1e8
+
+    def _fetch_address_stats(self, address: str, proxies: Optional[Dict] = None) -> Optional[Dict]:
+        """The server's record of one address, or None when it cannot be had."""
         try:
-            url = f"{self.base_url}/address/{address}"
             # Use reasonable timeout (30s) to allow for server load, widened
             # over Tor where reaching the host costs a circuit build first.
             response = self.session.get(
-                url, timeout=mempool_request_timeout(30, self.mempool_proxies),
+                f"{self.base_url}/address/{address}",
+                timeout=mempool_request_timeout(30, self.mempool_proxies),
                 # Per request rather than the session's copy, so a circuit
                 # rotation reaches a session built once at construction.
                 proxies=proxies if proxies is not None else apply_tor_identity(self.mempool_proxies),
                 verify=self.mempool_verify_ssl)
             response.raise_for_status()
-            data = response.json()
-            
-            # Confirmed and unconfirmed together, which is the balance a
-            # wallet app shows: an incoming payment still in the mempool is
-            # already part of what this wallet holds, and a pending spend is
-            # already gone from it.
-            return (_net_sats(data.get('chain_stats'))
-                    + _net_sats(data.get('mempool_stats'))) / 1e8
-        except requests.exceptions.ReadTimeout as e:
-            print(f"⚠️ Timeout fetching balance for {address[:10]}... - skipping")
-            if strict:
-                raise BalanceFetchError(address) from e
-            return 0.0
-        except Exception as e:
-            if isinstance(e, requests.exceptions.HTTPError) and e.response.status_code == 504:
+            return response.json()
+        except requests.exceptions.ReadTimeout:
+            print(f"⚠️ Timeout fetching {address[:10]}... - skipping")
+        except requests.exceptions.HTTPError as e:
+            if e.response.status_code == 504:
                 print(f"🚨 SERVER ERROR 504: Gateway Timeout for {address[:10]}... - Your Mempool server is overloaded or unreachable.")
             else:
-                print(f"⚠️ Error fetching balance for address {address}: {e}")
-            
-            if isinstance(e, requests.exceptions.HTTPError):
-                print(f"   Status Code: {e.response.status_code}")
-                print(f"   Response: {e.response.text[:200]}")
-            if strict:
-                raise BalanceFetchError(address) from e
-            return 0.0
+                print(f"⚠️ Error fetching address {address}: {e}")
+            print(f"   Status Code: {e.response.status_code}")
+            print(f"   Response: {e.response.text[:200]}")
+        except Exception as e:
+            print(f"⚠️ Error fetching address {address}: {e}")
+            if isinstance(e, requests.exceptions.SSLError):
+                print("   🔐 SSL Error: Try setting 'mempool_verify_ssl': false in config.json")
+        return None
 
     def get_address_usage_info(self, address: str, proxies: Optional[Dict] = None) -> Dict:
         """
         Get detailed usage information for a single address.
-        
+
         Args:
             address: Bitcoin address
-            
+
         Returns:
-            Dict with usage information
+            Dict with usage information. An address that could not be looked up
+            reads as unused, marked with 'lookup_failed'.
         """
         # Validate address format before making request
         if not self.address_derivation.validate_address(address):
             print(f"⚠️ Invalid address format detected: {address} - skipping network request")
-            return {
-                'address': address,
-                'current_balance': 0,
-                'total_received': 0,
-                'total_spent': 0,
-                'tx_count': 0,
-                'was_ever_used': False,
-                'is_spent_address': False
-            }
+            return _unused_address_info(address)
 
-        try:
-            url = f"{self.base_url}/address/{address}"
-            # Use reasonable timeout (30s) to allow for server load, widened
-            # over Tor where reaching the host costs a circuit build first.
-            response = self.session.get(
-                url, timeout=mempool_request_timeout(30, self.mempool_proxies),
-                # Per request rather than the session's copy, so a circuit
-                # rotation reaches a session built once at construction.
-                proxies=proxies if proxies is not None else apply_tor_identity(self.mempool_proxies),
-                verify=self.mempool_verify_ssl)
-            response.raise_for_status()
-            data = response.json()
-            
-            chain_stats = data.get('chain_stats') or {}
-            mempool_stats = data.get('mempool_stats') or {}
-            # Unconfirmed activity counts as usage: an address with only a
-            # pending payment on it is in use, and treating it as never used
-            # would let the gap limit stop short of it.
-            total_received = (chain_stats.get('funded_txo_sum', 0)
-                              + mempool_stats.get('funded_txo_sum', 0)) / 1e8
-            total_spent = (chain_stats.get('spent_txo_sum', 0)
-                           + mempool_stats.get('spent_txo_sum', 0)) / 1e8
-            current_balance = total_received - total_spent
-            tx_count = chain_stats.get('tx_count', 0) + mempool_stats.get('tx_count', 0)
-            
-            return {
-                'address': address,
-                'current_balance': current_balance,
-                'total_received': total_received,
-                'total_spent': total_spent,
-                'tx_count': tx_count,
-                'was_ever_used': total_received > 0 or tx_count > 0,
-                'is_spent_address': total_received > 0 and current_balance == 0
-            }
-        except requests.exceptions.ReadTimeout:
-            print(f"⚠️ Timeout fetching usage for {address[:10]}... - skipping (likely invalid/unused)")
-            return {
-                'address': address,
-                'current_balance': 0,
-                'total_received': 0,
-                'total_spent': 0,
-                'tx_count': 0,
-                'was_ever_used': False,
-                'is_spent_address': False
-            }
-        except Exception as e:
-            if isinstance(e, requests.exceptions.HTTPError) and e.response.status_code == 504:
-                print(f"🚨 SERVER ERROR 504: Gateway Timeout for {address[:10]}... - Your Mempool server is overloaded or unreachable.")
-            else:
-                print(f"⚠️ Error fetching usage info for address {address}: {e}")
-            
-            if isinstance(e, requests.exceptions.HTTPError):
-                print(f"   Status Code: {e.response.status_code}")
-                print(f"   Response: {e.response.text[:200]}")
-            elif isinstance(e, requests.exceptions.SSLError):
-                print(f"   🔐 SSL Error: Try setting 'mempool_verify_ssl': false in config.json")
-            return {
-                'address': address,
-                'current_balance': 0,
-                'total_received': 0,
-                'total_spent': 0,
-                'tx_count': 0,
-                'was_ever_used': False,
-                'is_spent_address': False
-            }
+        data = self._fetch_address_stats(address, proxies)
+        if data is None:
+            return dict(_unused_address_info(address), lookup_failed=True)
+
+        chain_stats = data.get('chain_stats') or {}
+        mempool_stats = data.get('mempool_stats') or {}
+        # Unconfirmed activity counts as usage: an address with only a
+        # pending payment on it is in use, and treating it as never used
+        # would let the gap limit stop short of it.
+        total_received = (chain_stats.get('funded_txo_sum', 0)
+                          + mempool_stats.get('funded_txo_sum', 0)) / 1e8
+        total_spent = (chain_stats.get('spent_txo_sum', 0)
+                       + mempool_stats.get('spent_txo_sum', 0)) / 1e8
+        current_balance = total_received - total_spent
+        tx_count = chain_stats.get('tx_count', 0) + mempool_stats.get('tx_count', 0)
+        return {
+            'address': address,
+            'current_balance': current_balance,
+            'total_received': total_received,
+            'total_spent': total_spent,
+            'tx_count': tx_count,
+            'was_ever_used': total_received > 0 or tx_count > 0,
+            'is_spent_address': total_received > 0 and current_balance == 0
+        }
     
     def derive_addresses_with_gap_limit(self, xpub: str) -> Tuple[List[Tuple[str, int]], int]:
         """
@@ -1802,7 +1720,6 @@ class WalletBalanceAPI:
                         addresses_with_indices = new_addresses_batch
                     else:
                         # Subsequent iterations - derive only the additional addresses needed
-                        increment_needed = current_count - last_derived_count
                         new_addresses_batch = self.address_derivation.derive_addresses_range(
                             xpub, last_derived_count, current_count, chain=chain)
                         addresses_with_indices.extend(new_addresses_batch)
@@ -2194,7 +2111,6 @@ class WalletBalanceAPI:
                 return 0.0
             
             # Calculate total balance from all addresses (in parallel for better performance)
-            import concurrent.futures
             total_balance = 0.0
             addresses_with_balance = 0
             
@@ -2239,7 +2155,8 @@ class WalletBalanceAPI:
             print(f"⚠️ Error calculating balance for XPUB/ZPUB {xpub[:20]}...: {e}")
             return 0.0
     
-    def fetch_wallet_balances(self, startup_mode: bool = False, current_block: int = None) -> Optional[Dict[str, Union[str, float, int, List]]]:
+    def fetch_wallet_balances(self, startup_mode: bool = False, current_block: int = None,
+                              force: bool = False) -> Optional[Dict[str, Union[str, float, int, List]]]:
         """
         Fetch wallet balances with deduplication to avoid double-counting addresses.
         Includes conflict detection to prevent manually added addresses that are also
@@ -2248,6 +2165,8 @@ class WalletBalanceAPI:
         Args:
             startup_mode (bool): If True, use cached data only and skip expensive gap limit detection
             current_block (int): Current block height - used to prevent scanning same block multiple times
+            force (bool): Scan even if this block was scanned already, because
+                something other than a new block says the balance may have moved
         
         Returns:
             Dict containing:
@@ -2268,7 +2187,7 @@ class WalletBalanceAPI:
         
         try:
             # Check block-based debouncing (prevent scanning same block multiple times)
-            if current_block and self._last_scanned_block == current_block:
+            if current_block and not force and self._last_scanned_block == current_block:
                 print(f"⏸️ Wallet already scanned for block {current_block}, skipping duplicate scan")
                 return {"error": f"Already scanned block {current_block}"}
             
@@ -2433,12 +2352,8 @@ class WalletBalanceAPI:
             
             if total_btc > 0:
                 total_fiat = self._convert_to_fiat(total_btc, fiat_currency)
-                # if total_fiat:
-                #     print(f"✅ Conversion successful: {total_fiat:.2f} {fiat_currency}")
-                # else:
                 if total_fiat is None:
-                    print(f"❌ Conversion failed for {fiat_currency}")
-                    total_fiat = 0.0  # Set to 0 if conversion fails
+                    total_fiat = 0.0
             else:
                 # Zero balance - show 0.00 in fiat currency
                 total_fiat = 0.0

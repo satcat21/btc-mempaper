@@ -137,28 +137,3 @@ class SecurityConfig:
         SecurityConfig._cached_secret_key = secret_key
         logger.info("Generated new persistent secret key")
         return secret_key
-    
-    @staticmethod
-    def get_security_settings():
-        """
-        Get all security settings as a dictionary.
-        
-        Returns:
-            dict: Dictionary containing all security settings
-        """
-        return {
-            'rate_limit_requests': SecurityConfig.RATE_LIMIT_REQUESTS,
-            'rate_limit_window': SecurityConfig.RATE_LIMIT_WINDOW,
-            'session_timeout': SecurityConfig.SESSION_TIMEOUT,
-            'secret_key': SecurityConfig.get_secret_key_from_env_or_generate()
-        }
-    
-    @staticmethod
-    def log_security_settings():
-        """
-        Log current security settings (without revealing secret key).
-        """
-        logger.info("Security configuration initialized:")
-        logger.info(f"  Rate limit: {SecurityConfig.RATE_LIMIT_REQUESTS} requests per {SecurityConfig.RATE_LIMIT_WINDOW} seconds")
-        logger.info(f"  Session timeout: {SecurityConfig.SESSION_TIMEOUT} seconds ({SecurityConfig.SESSION_TIMEOUT // 3600} hours)")
-        logger.info("  Secret key: Generated/configured (not logged for security)")

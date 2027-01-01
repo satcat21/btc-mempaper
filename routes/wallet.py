@@ -11,6 +11,17 @@ import traceback
 # a circular import at module load time.
 
 
+def _requested_addresses(request_data):
+    """(address strings, None) from a request body, or (None, what is wrong)."""
+    if not request_data or 'addresses' not in request_data:
+        return None, 'No addresses provided'
+    addresses = request_data['addresses']
+    if not isinstance(addresses, list):
+        return None, 'Addresses must be a list'
+    return [a['address'] if isinstance(a, dict) else a for a in addresses
+            if isinstance(a, str) or (isinstance(a, dict) and 'address' in a)], None
+
+
 def register(self):
     """Register the wallet routes."""
     from mempaper_app import _safe_error
@@ -20,22 +31,9 @@ def register(self):
     def refresh_wallet_balances():
         """Refresh wallet balances for the provided addresses."""
         try:
-            request_data = request.json
-            if not request_data or 'addresses' not in request_data:
-                return jsonify({'success': False, 'message': 'No addresses provided'}), 400
-
-            addresses = request_data['addresses']
-            if not isinstance(addresses, list):
-                return jsonify({'success': False, 'message': 'Addresses must be a list'}), 400
-
-            # Extract just the address strings for the wallet API
-            address_list = []
-            for addr_entry in addresses:
-                if isinstance(addr_entry, dict) and 'address' in addr_entry:
-                    address_list.append(addr_entry['address'])
-                elif isinstance(addr_entry, str):
-                    address_list.append(addr_entry)
-
+            address_list, problem = _requested_addresses(request.json)
+            if problem:
+                return jsonify({'success': False, 'message': problem}), 400
             if not address_list:
                 return jsonify({'success': True, 'balances': []})
 
@@ -93,22 +91,9 @@ def register(self):
     def get_cached_wallet_balances():
         """Get cached wallet balances for the provided addresses."""
         try:
-            request_data = request.json
-            if not request_data or 'addresses' not in request_data:
-                return jsonify({'success': False, 'message': 'No addresses provided'}), 400
-
-            addresses = request_data['addresses']
-            if not isinstance(addresses, list):
-                return jsonify({'success': False, 'message': 'Addresses must be a list'}), 400
-
-            # Extract just the address strings for the wallet API
-            address_list = []
-            for addr_entry in addresses:
-                if isinstance(addr_entry, dict) and 'address' in addr_entry:
-                    address_list.append(addr_entry['address'])
-                elif isinstance(addr_entry, str):
-                    address_list.append(addr_entry)
-
+            address_list, problem = _requested_addresses(request.json)
+            if problem:
+                return jsonify({'success': False, 'message': problem}), 400
             if not address_list:
                 return jsonify({'success': True, 'balances': []})
 

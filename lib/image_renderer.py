@@ -24,7 +24,6 @@ import random
 import subprocess
 from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont
-from babel.dates import format_date
 
 from utils.webp_probe_cache import cached_probe
 
@@ -269,10 +268,7 @@ BASE_MEME_SIDE_MARGIN = MEME_SIDE_MARGIN
 BASE_INFO_BLOCK_VERTICAL_ADJUSTMENT = INFO_BLOCK_VERTICAL_ADJUSTMENT
 
 
-# Info-block selection rules, shared by the portrait and landscape renderers.
-# They were previously nested inside the portrait method only, so the landscape
-# path called them out of scope and raised NameError whenever more blocks were
-# enabled than fit on screen.
+# Info-block selection rules
 
 def _is_donation_entry(entry):
     return bool(entry and entry[0].__name__ == 'render_donation_block')
@@ -295,43 +291,58 @@ def _move_donation_to_bottom(entries):
     return [e for e in entries if e is not donation_entry] + [donation_entry]
 
 
-def _sample_blocks_with_rules(candidates, max_blocks):
-    """Random subset, but a guaranteed donation always survives and stays last."""
-    if not candidates or max_blocks <= 0:
+def _fit_entries(candidates, limit_height, height_of):
+    """The candidates, in order, that fit into limit_height with margins between."""
+    fitted = []
+    used = 0
+    for entry in candidates:
+        needed = height_of(entry) + (BLOCK_MARGIN if fitted else 0)
+        if used + needed <= limit_height:
+            fitted.append(entry)
+            used += needed
+    return fitted
+
+
+def _fit_info_blocks(candidates, limit_height, height_of):
+    """Fit info blocks, keeping a guaranteed donation whatever else drops out."""
+    if not candidates or limit_height <= 0:
         return []
 
-    candidates = list(candidates)
     guaranteed_donation = next((e for e in candidates if _is_guaranteed_donation_entry(e)), None)
-
     if guaranteed_donation is None:
-        pick_n = min(len(candidates), int(max_blocks))
-        return _move_donation_to_bottom(random.sample(candidates, pick_n))
+        return _move_donation_to_bottom(_fit_entries(candidates, limit_height, height_of))
 
-    if int(max_blocks) <= 1:
+    donation_h = height_of(guaranteed_donation)
+    if donation_h >= limit_height:
         return [guaranteed_donation]
-
     others = [e for e in candidates if e is not guaranteed_donation]
-    pick_others = min(len(others), int(max_blocks) - 1)
-    picked_others = random.sample(others, pick_others) if pick_others > 0 else []
-    return picked_others + [guaranteed_donation]
+    others_limit = max(0, limit_height - donation_h - (BLOCK_MARGIN if others else 0))
+    return _fit_entries(others, others_limit, height_of) + [guaranteed_donation]
 
 
-def _truncate_blocks_with_rules(candidates, max_blocks):
-    """Same rules as sampling, but keeps the given order instead of shuffling."""
-    if not candidates or max_blocks <= 0:
-        return []
+# Gap between info blocks that are stacked as a group.
+BLOCK_MARGIN = 8
 
-    candidates = list(candidates)
-    guaranteed_donation = next((e for e in candidates if _is_guaranteed_donation_entry(e)), None)
+CURRENCY_SYMBOLS = {
+    "USD": "$", "EUR": "€", "GBP": "£", "CAD": "C$",
+    "CHF": "CHF", "AUD": "A$", "JPY": "¥"
+}
 
-    if guaranteed_donation is None:
-        return _move_donation_to_bottom(candidates[:int(max_blocks)])
-
-    if int(max_blocks) <= 1:
-        return [guaranteed_donation]
-
-    others = [e for e in candidates if e is not guaranteed_donation]
-    return others[:int(max_blocks) - 1] + [guaranteed_donation]
+# Config color setting (without its _light/_dark suffix) -> colors it drives.
+COLOR_OVERRIDES = {
+    "color_date_start": ("hash_start",),
+    "color_date_end": ("hash_end",),
+    "color_holiday_start": ("holiday_start",),
+    "color_holiday_end": ("holiday_end",),
+    "color_btc_price": ("btc_price", "moscow_time"),
+    "color_bitaxe_stats": ("hashrate", "found_blocks"),
+    "color_wallets": ("wallet_balance", "fiat_balance"),
+    "color_donation": ("donation",),
+    "color_countdown": ("countdown",),
+    "color_halving": ("halving",),
+    "color_network": ("network_hashrate", "network_difficulty"),
+    "color_difficulty": ("difficulty_retarget", "difficulty_change"),
+}
 
 
 class LayoutCalculator:
@@ -397,81 +408,12 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         self.color_sets = {k: v.copy() for k, v in COLOR_SETS.items()}
         
         # Override with configured colors
-        # Date / hash-frame gradient (start → end)
-        if "color_date_start_light" in config:
-            self.color_sets["light"]["hash_start"] = config["color_date_start_light"]
-        if "color_date_end_light" in config:
-            self.color_sets["light"]["hash_end"] = config["color_date_end_light"]
-        if "color_date_start_dark" in config:
-            self.color_sets["dark"]["hash_start"] = config["color_date_start_dark"]
-        if "color_date_end_dark" in config:
-            self.color_sets["dark"]["hash_end"] = config["color_date_end_dark"]
-
-        # Holidays (gradient: start → end)
-        if "color_holiday_start_light" in config:
-            self.color_sets["light"]["holiday_start"] = config["color_holiday_start_light"]
-        if "color_holiday_end_light" in config:
-            self.color_sets["light"]["holiday_end"] = config["color_holiday_end_light"]
-        if "color_holiday_start_dark" in config:
-            self.color_sets["dark"]["holiday_start"] = config["color_holiday_start_dark"]
-        if "color_holiday_end_dark" in config:
-            self.color_sets["dark"]["holiday_end"] = config["color_holiday_end_dark"]
-
-        # BTC Price
-        if "color_btc_price_light" in config:
-            self.color_sets["light"]["btc_price"] = config["color_btc_price_light"]
-            self.color_sets["light"]["moscow_time"] = config["color_btc_price_light"]
-        if "color_btc_price_dark" in config:
-            self.color_sets["dark"]["btc_price"] = config["color_btc_price_dark"]
-            self.color_sets["dark"]["moscow_time"] = config["color_btc_price_dark"]
-
-        # Bitaxe
-        if "color_bitaxe_stats_light" in config:
-            self.color_sets["light"]["hashrate"] = config["color_bitaxe_stats_light"]
-            self.color_sets["light"]["found_blocks"] = config["color_bitaxe_stats_light"]
-        if "color_bitaxe_stats_dark" in config:
-            self.color_sets["dark"]["hashrate"] = config["color_bitaxe_stats_dark"]
-            self.color_sets["dark"]["found_blocks"] = config["color_bitaxe_stats_dark"]
-
-        # Wallets
-        if "color_wallets_light" in config:
-            self.color_sets["light"]["wallet_balance"] = config["color_wallets_light"]
-            self.color_sets["light"]["fiat_balance"] = config["color_wallets_light"]
-        if "color_wallets_dark" in config:
-            self.color_sets["dark"]["wallet_balance"] = config["color_wallets_dark"]
-            self.color_sets["dark"]["fiat_balance"] = config["color_wallets_dark"]
-
-        # Donation colors
-        if "color_donation_light" in config:
-            self.color_sets["light"]["donation"] = config["color_donation_light"]
-        if "color_donation_dark" in config:
-            self.color_sets["dark"]["donation"] = config["color_donation_dark"]
-
-        # Countdown colors
-        if "color_countdown_light" in config:
-            self.color_sets["light"]["countdown"] = config["color_countdown_light"]
-        if "color_countdown_dark" in config:
-            self.color_sets["dark"]["countdown"] = config["color_countdown_dark"]
-
-        # Halving colors
-        if "color_halving_light" in config:
-            self.color_sets["light"]["halving"] = config["color_halving_light"]
-        if "color_halving_dark" in config:
-            self.color_sets["dark"]["halving"] = config["color_halving_dark"]
-
-        # Network stats colors
-        if "color_network_light" in config:
-            self.color_sets["light"]["network_hashrate"] = config["color_network_light"]
-            self.color_sets["light"]["network_difficulty"] = config["color_network_light"]
-        if "color_network_dark" in config:
-            self.color_sets["dark"]["network_hashrate"] = config["color_network_dark"]
-            self.color_sets["dark"]["network_difficulty"] = config["color_network_dark"]
-        if "color_difficulty_light" in config:
-            self.color_sets["light"]["difficulty_retarget"] = config["color_difficulty_light"]
-            self.color_sets["light"]["difficulty_change"] = config["color_difficulty_light"]
-        if "color_difficulty_dark" in config:
-            self.color_sets["dark"]["difficulty_retarget"] = config["color_difficulty_dark"]
-            self.color_sets["dark"]["difficulty_change"] = config["color_difficulty_dark"]
+        for setting, names in COLOR_OVERRIDES.items():
+            for mode in ("light", "dark"):
+                color = f"{setting}_{mode}"
+                if color in config:
+                    for name in names:
+                        self.color_sets[mode][name] = config[color]
 
         # Latest Lightning donation data (set from app before each render)
         self._donation_data = None
@@ -572,19 +514,9 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         self.btc_price_api = BitcoinPriceAPI(config)
         self.bitaxe_api = BitaxeAPI(config)
         self.wallet_api = WalletBalanceAPI(config)
-        # Register wallet cache update callback to refresh dashboard
-        if hasattr(self.wallet_api, "register_cache_update_callback"):
-            self.wallet_api.register_cache_update_callback(self._on_wallet_cache_update)
-
-    def _on_wallet_cache_update(self, *args, **kwargs):
-        """
-        Callback triggered when wallet cache updates. Refreshes dashboard images.
-        """
-        print("⚙️ Wallet cache updated, refreshing dashboard images...")
-        # You may want to trigger a dashboard refresh here, e.g. by calling a method or setting a flag
-        # Example:
-        if hasattr(self, "refresh_dashboard"):
-            self.refresh_dashboard()
+        # Every price on the image comes from one client, so that one cached
+        # response answers the price block and the wallet's fiat value alike.
+        self.wallet_api.price_api = self.btc_price_api
 
     def _open_image_robust(self, path: str) -> 'Image.Image':
         """Open an image file, falling back to ImageMagick when PIL lacks codec support.
@@ -883,21 +815,43 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         """
         return self.bitaxe_api.fetch_bitaxe_stats()
 
-    def fetch_wallet_balances(self, startup_mode: bool = False, current_block: int = None):
-        """
-        Fetch deduped wallet balances using the dedicated API client.
-        
-        Args:
-            startup_mode (bool): If True, use cached data only and skip expensive gap limit detection
-            current_block (int): Current block height - used to prevent scanning same block multiple times
-            
-        Returns: dict with balance info or None on failure.
-        """
-        return self.wallet_api.fetch_wallet_balances(startup_mode=startup_mode, current_block=current_block)
-        
     # --- Info Block Renderers ---
+    def _render_stat_block(self, draw, block_y, columns, web_quality):
+        """Draw one info card: a header above a value, in one or two columns.
+
+        columns: a (header, value, color name) tuple per column. All values
+        share the largest font size at which each of them fits its column.
+        Returns the y position below the card.
+        """
+        bounds = self.layout.get_info_block_bounds()
+        draw.rounded_rectangle(
+            [(bounds[0], block_y), (bounds[2], block_y + INFO_BLOCK_HEIGHT)],
+            radius=BLOCK_RADIUS,
+            fill=self.get_color("info_bg", web_quality),
+            outline=self.get_color("info_outline", web_quality),
+            width=4
+        )
+
+        font_header = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
+        font_value = self._shrink_font_to_fit(
+            self.font_bold, [value for _, value, _ in columns],
+            self.layout.get_column_max_text_width(len(columns)), FONT_SIZE_LARGE_VALUE
+        )
+        first_header = font_header.getbbox(columns[0][0])
+        header_y = self.layout.get_label_y(block_y)
+        value_y = self.layout.get_value_y(block_y, first_header[3] - first_header[1])
+
+        for i, (header, value, color) in enumerate(columns):
+            center = self.layout.get_column_center(len(columns), i)
+            x = self.layout.get_text_centered_x(font_header.getbbox(header), center)
+            draw.text((x, header_y), header, font=font_header, fill=self.get_color("info_header", web_quality))
+            x = self.layout.get_text_centered_x(font_value.getbbox(value), center)
+            draw.text((x, value_y), value, font=font_value, fill=self.get_color(color, web_quality))
+
+        return block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+
     def render_btc_price_block(self, draw, info_block_y, font_label, font_value, price_data, web_quality=False):
-        """Render BTC price and Moscow time info block with two-column table layout."""
+        """Render BTC price (left) and Moscow time (right)."""
         if price_data is None or price_data.get("error"):
             return info_block_y
 
@@ -905,165 +859,46 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         price = price_data.get("currency_price", price_data.get("price_in_selected_currency", 0))
         moscow_time = price_data["moscow_time"]
 
-        currency_symbols = {
-            "USD": "$", "EUR": "€", "GBP": "£", "CAD": "C$", 
-            "CHF": "CHF", "AUD": "A$", "JPY": "¥"
-        }
-        fiat_currency_symbol = currency_symbols.get(currency, currency)
-        moscow_time_unit = self.config.get("moscow_time_unit", "sats")
-
-        # Determine header text
-        header_left_text = self.t.get("btc_price", "BTC price")
-        if moscow_time_unit == "hour":
-            header_right_text = self.t.get("moscow_time", "Moscow time")
+        if self.config.get("moscow_time_unit", "sats") == "hour":
+            moscow_header = self.t.get("moscow_time", "Moscow time")
+            moscow_text = f"{moscow_time // 100:02d}:{moscow_time % 100:02d}"
         else:
-            header_right_text = f"1 {currency} ="
+            moscow_header = f"1 {currency} ="
+            moscow_text = f"{self._format_number(moscow_time, 0)} sats"
 
-        # Calculate column centers
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        # Create fonts
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except:
-            font_small_label = font_label
-
-        # Draw block background
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-            (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        # Render labels
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-        
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-        
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        # Render values — compute strings first so font can be sized to fit
-        price_value_text = f"{fiat_currency_symbol} {self._format_number(price, 0)}"
-        if moscow_time_unit == "hour":
-            hours = moscow_time // 100
-            minutes = moscow_time % 100
-            moscow_time_text = f"{hours:02d}:{minutes:02d}"
-        else:
-            moscow_time_text = f"{self._format_number(moscow_time, 0)} sats"
-
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [price_value_text, moscow_time_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
-        bbox_price = font_large_value.getbbox(price_value_text)
-        bbox_moscow = font_large_value.getbbox(moscow_time_text)
-
-        price_x = self.layout.get_text_centered_x(bbox_price, left_col_center)
-        moscow_x = self.layout.get_text_centered_x(bbox_moscow, right_col_center)
-
-        draw.text((price_x, value_y), price_value_text, font=font_large_value, fill=self.get_color("btc_price", web_quality))
-        draw.text((moscow_x, value_y), moscow_time_text, font=font_large_value, fill=self.get_color("moscow_time", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        price_text = f"{CURRENCY_SYMBOLS.get(currency, currency)} {self._format_number(price, 0)}"
+        return self._render_stat_block(draw, info_block_y, [
+            (self.t.get("btc_price", "BTC price"), price_text, "btc_price"),
+            (moscow_header, moscow_text, "moscow_time"),
+        ], web_quality)
 
     def render_bitaxe_block(self, draw, info_block_y, font_label, font_value, bitaxe_data, web_quality=False):
-        """Render Bitaxe hashrate and valid blocks info block with two-column table layout."""
+        """Render Bitaxe hashrate (left) and valid blocks or best difficulty (right)."""
         if bitaxe_data is None or bitaxe_data.get("error"):
             return info_block_y
 
-        total_ths = bitaxe_data.get("total_hashrate_ths", 0)
         online_devices = bitaxe_data.get("miners_online", 0)
         total_devices = bitaxe_data.get("miners_total", 0)
-        valid_blocks = bitaxe_data.get("valid_blocks", 0)
-        best_difficulty = bitaxe_data.get("best_difficulty", 0)
+        hashrate_header = self.t.get("total_hashrate", f"Bitaxe Hashrate ({online_devices}/{total_devices})")
+        hashrate_text = f"{self._format_number(bitaxe_data.get('total_hashrate_ths', 0), 2)} TH/s"
 
-        header_left_text = self.t.get("total_hashrate", f"Bitaxe Hashrate ({online_devices}/{total_devices})")
-        
-        # Determine what to show on the right side based on config
-        display_mode = self.config.get("bitaxe_display_mode", "blocks")
-        
-        if display_mode == "difficulty":
-            header_right_text = self.t.get("best_difficulty", "Best Difficulty")
-            # Format difficulty
-            if best_difficulty >= 1e12:
-                blocks_value_text = f"{self._format_number(best_difficulty / 1e12, 2)}T"
-            elif best_difficulty >= 1e9:
-                blocks_value_text = f"{self._format_number(best_difficulty / 1e9, 2)}G"
-            elif best_difficulty >= 1e6:
-                blocks_value_text = f"{self._format_number(best_difficulty / 1e6, 2)}M"
-            elif best_difficulty >= 1e3:
-                blocks_value_text = f"{self._format_number(best_difficulty / 1e3, 2)}k"
+        if self.config.get("bitaxe_display_mode", "blocks") == "difficulty":
+            right_header = self.t.get("best_difficulty", "Best Difficulty")
+            best = bitaxe_data.get("best_difficulty", 0)
+            for scale, suffix in ((1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
+                if best >= scale:
+                    right_text = f"{self._format_number(best / scale, 2)}{suffix}"
+                    break
             else:
-                blocks_value_text = self._format_number(best_difficulty, 0)
+                right_text = self._format_number(best, 0)
         else:
-            header_right_text = self.t.get("valid_blocks", "Valid blocks found")
-            blocks_value_text = str(valid_blocks)
+            right_header = self.t.get("valid_blocks", "Valid blocks found")
+            right_text = str(bitaxe_data.get("valid_blocks", 0))
 
-        # Calculate column centers
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except:
-            font_small_label = font_label
-
-        # Draw block background
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-            (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-        
-        # Render labels
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        # Render values — compute strings first so font can be sized to fit
-        hashrate_value_text = f"{self._format_number(total_ths, 2)} TH/s"
-
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [hashrate_value_text, blocks_value_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
-        bbox_hashrate = font_large_value.getbbox(hashrate_value_text)
-        bbox_blocks = font_large_value.getbbox(blocks_value_text)
-
-        hashrate_x = self.layout.get_text_centered_x(bbox_hashrate, left_col_center)
-        blocks_x = self.layout.get_text_centered_x(bbox_blocks, right_col_center)
-
-        draw.text((hashrate_x, value_y), hashrate_value_text, font=font_large_value, fill=self.get_color("hashrate", web_quality))
-        draw.text((blocks_x, value_y), blocks_value_text, font=font_large_value, fill=self.get_color("found_blocks", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        return self._render_stat_block(draw, info_block_y, [
+            (hashrate_header, hashrate_text, "hashrate"),
+            (right_header, right_text, "found_blocks"),
+        ], web_quality)
 
     # --- Bitcoin Supply / Halving / Network helpers ---
 
@@ -1215,58 +1050,12 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         if countdown_data is None or countdown_data.get("error"):
             return info_block_y
 
-        remaining_btc = countdown_data.get("remaining_btc", 0)
-        pct_mined = countdown_data.get("pct_mined", 0)
-
-        header_left_text = self.t.get("btc_remaining", "BTC Remaining")
-        header_right_text = self.t.get("pct_mined", "% Mined")
-
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except Exception:
-            font_small_label = font_label
-
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-             (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        remaining_text = f"{self._format_number(remaining_btc, 2)} BTC"
-        pct_text = self._format_pct_mined(pct_mined)
-
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [remaining_text, pct_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
-        bbox_remaining = font_large_value.getbbox(remaining_text)
-        bbox_pct = font_large_value.getbbox(pct_text)
-        remaining_x = self.layout.get_text_centered_x(bbox_remaining, left_col_center)
-        pct_x = self.layout.get_text_centered_x(bbox_pct, right_col_center)
-
-        draw.text((remaining_x, value_y), remaining_text, font=font_large_value, fill=self.get_color("countdown", web_quality))
-        draw.text((pct_x, value_y), pct_text, font=font_large_value, fill=self.get_color("countdown", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        remaining_text = f"{self._format_number(countdown_data.get('remaining_btc', 0), 2)} BTC"
+        return self._render_stat_block(draw, info_block_y, [
+            (self.t.get("btc_remaining", "BTC Remaining"), remaining_text, "countdown"),
+            (self.t.get("pct_mined", "% Mined"),
+             self._format_pct_mined(countdown_data.get("pct_mined", 0)), "countdown"),
+        ], web_quality)
 
     def render_halving_block(self, draw, info_block_y, font_label, font_value, halving_data, web_quality=False):
         """Render next halving block: estimated date (left) and days/hours countdown (right)."""
@@ -1274,144 +1063,37 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
             return info_block_y
 
         estimated_date = halving_data.get("estimated_date")
-        days_remaining = halving_data.get("days_remaining", 0)
-        hours_remaining = halving_data.get("hours_remaining", 0)
-
-        header_left_text = self.t.get("halving_date", "Next Halving")
-        if hours_remaining < 24:
-            header_right_text = self.t.get("halving_hours_left", "Hours Until Halving")
-        else:
-            header_right_text = self.t.get("halving_days_left", "Days Until Halving")
-
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except Exception:
-            font_small_label = font_label
-
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-             (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
-        # Format date matching the top-of-image date style (locale-aware)
+        date_text = "—"
         if estimated_date:
             try:
-                lang = self.config.get("language", "en")
-                if lang == "en":
-                    def ordinal(n):
-                        return "%d%s" % (n, "tsnrhtdd"[(n//10%10!=1)*(n%10<4)*n%10::4])
-                    date_text = f"{estimated_date.strftime('%B')} {ordinal(estimated_date.day)}, {estimated_date.year}"
-                elif lang == "de":
-                    date_text = format_date(estimated_date, format="d. MMMM y", locale="de")
-                elif lang == "es":
-                    date_text = format_date(estimated_date, format="d 'de' MMMM 'de' y", locale="es")
-                elif lang == "fr":
-                    date_text = format_date(estimated_date, format="d MMMM y", locale="fr")
-                elif lang == "it":
-                    date_text = format_date(estimated_date, format="d MMMM y", locale="it")
-                else:
-                    date_text = estimated_date.strftime("%Y-%m-%d")
+                date_text = self.format_localized_date(estimated_date)
             except Exception:
-                date_text = estimated_date.strftime("%d %b %Y") if estimated_date else "—"
-        else:
-            date_text = "—"
+                date_text = estimated_date.strftime("%d %b %Y")
 
+        hours_remaining = halving_data.get("hours_remaining", 0)
         if hours_remaining < 24:
+            countdown_header = self.t.get("halving_hours_left", "Hours Until Halving")
             countdown_text = f"{self._format_number(hours_remaining, 1)}h"
         else:
-            countdown_text = f"{self._format_number(days_remaining, 0)}d"
+            countdown_header = self.t.get("halving_days_left", "Days Until Halving")
+            countdown_text = f"{self._format_number(halving_data.get('days_remaining', 0), 0)}d"
 
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [date_text, countdown_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        bbox_date = font_large_value.getbbox(date_text)
-        bbox_countdown = font_large_value.getbbox(countdown_text)
-        date_x = self.layout.get_text_centered_x(bbox_date, left_col_center)
-        countdown_x = self.layout.get_text_centered_x(bbox_countdown, right_col_center)
-
-        draw.text((date_x, value_y), date_text, font=font_large_value, fill=self.get_color("halving", web_quality))
-        draw.text((countdown_x, value_y), countdown_text, font=font_large_value, fill=self.get_color("halving", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        return self._render_stat_block(draw, info_block_y, [
+            (self.t.get("halving_date", "Next Halving"), date_text, "halving"),
+            (countdown_header, countdown_text, "halving"),
+        ], web_quality)
 
     def render_network_block(self, draw, info_block_y, font_label, font_value, network_data, web_quality=False):
         """Render global network hashrate (left) and current difficulty (right)."""
         if network_data is None or network_data.get("error"):
             return info_block_y
 
-        hashrate = network_data.get("currentHashrate", 0)
-        difficulty = network_data.get("currentDifficulty", 0)
-
-        header_left_text = self.t.get("network_hashrate", "Network Hashrate")
-        header_right_text = self.t.get("network_difficulty", "Difficulty")
-
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except Exception:
-            font_small_label = font_label
-
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-             (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
-        hashrate_text = self._format_hashrate(hashrate)
-        difficulty_text = self._format_difficulty(difficulty)
-
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [hashrate_text, difficulty_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        bbox_hashrate = font_large_value.getbbox(hashrate_text)
-        bbox_diff = font_large_value.getbbox(difficulty_text)
-        hashrate_x = self.layout.get_text_centered_x(bbox_hashrate, left_col_center)
-        diff_x = self.layout.get_text_centered_x(bbox_diff, right_col_center)
-
-        draw.text((hashrate_x, value_y), hashrate_text, font=font_large_value, fill=self.get_color("network_hashrate", web_quality))
-        draw.text((diff_x, value_y), difficulty_text, font=font_large_value, fill=self.get_color("network_difficulty", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        return self._render_stat_block(draw, info_block_y, [
+            (self.t.get("network_hashrate", "Network Hashrate"),
+             self._format_hashrate(network_data.get("currentHashrate", 0)), "network_hashrate"),
+            (self.t.get("network_difficulty", "Difficulty"),
+             self._format_difficulty(network_data.get("currentDifficulty", 0)), "network_difficulty"),
+        ], web_quality)
 
     def render_difficulty_block(self, draw, info_block_y, font_label, font_value, network_data, web_quality=False):
         """Render the difficulty retarget: blocks to go (left) and the change it
@@ -1434,58 +1116,15 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
         if remaining is None and change is None:
             return info_block_y
 
-        header_left_text = self.t.get("difficulty_retarget", "Retarget In")
-        header_right_text = self.t.get("difficulty_change", "Difficulty Change")
-
-        left_col_center = self.layout.get_column_center(2, 0)
-        right_col_center = self.layout.get_column_center(2, 1)
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except Exception:
-            font_small_label = font_label
-
-        block_bounds = self.layout.get_info_block_bounds()
-        draw.rounded_rectangle(
-            [(block_bounds[0], info_block_y),
-             (block_bounds[2], info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        text_y = self.layout.get_label_y(info_block_y)
-        bbox_left = font_small_label.getbbox(header_left_text)
-        bbox_right = font_small_label.getbbox(header_right_text)
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center)
-        right_x = self.layout.get_text_centered_x(bbox_right, right_col_center)
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-        draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        label_height = bbox_left[3] - bbox_left[1]
-        value_y = self.layout.get_value_y(info_block_y, label_height)
-
         blocks_unit = self.t.get("blocks_unit", "blocks")
         remaining_text = (f"{self._format_number(remaining, 0)} {blocks_unit}"
                           if remaining is not None else "—")
         # Always signed: without it a retarget downwards reads as one upwards.
         change_text = f"{change:+.2f}%" if change is not None else "—"
-
-        max_col_w = self.layout.get_column_max_text_width(2)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, [remaining_text, change_text], max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        bbox_remaining = font_large_value.getbbox(remaining_text)
-        bbox_change = font_large_value.getbbox(change_text)
-        remaining_x = self.layout.get_text_centered_x(bbox_remaining, left_col_center)
-        change_x = self.layout.get_text_centered_x(bbox_change, right_col_center)
-
-        draw.text((remaining_x, value_y), remaining_text, font=font_large_value, fill=self.get_color("difficulty_retarget", web_quality))
-        draw.text((change_x, value_y), change_text, font=font_large_value, fill=self.get_color("difficulty_change", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        return self._render_stat_block(draw, info_block_y, [
+            (self.t.get("difficulty_retarget", "Retarget In"), remaining_text, "difficulty_retarget"),
+            (self.t.get("difficulty_change", "Difficulty Change"), change_text, "difficulty_change"),
+        ], web_quality)
 
     def _build_donation_header_text(self, amount_sats: int, timestamp: str, mode: str = None) -> str:
         """Build localized donation header text used for measure + render passes."""
@@ -1805,105 +1444,28 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
 
         return info_block_y + block_height + ELEMENT_MARGIN
 
-    def render_wallet_balances_block(self, draw, info_block_y, font_label, font_value, balance_data, web_quality=False, startup_mode=False):
-        """Render wallet balances info block with two-column table layout.
-        
-        Args:
-            draw: PIL drawing context
-            info_block_y: Y position for info block
-            font_label: Font for labels
-            font_value: Font for values
-            balance_data: Dictionary with balance information
-            web_quality: True for web display, False for e-ink
-            startup_mode: If True, use cached data only and skip expensive gap limit detection
-            
-        Returns:
-            int: Y position after the info block
-        """
+    def render_wallet_balances_block(self, draw, info_block_y, font_label, font_value, balance_data, web_quality=False):
+        """Render the watched balance, with its fiat value beside it when shown."""
         # Defensive: Ensure balance_data is a dict and not a list
-        if balance_data is None or not isinstance(balance_data, dict) or balance_data.get("error"):
+        if not isinstance(balance_data, dict) or balance_data.get("error"):
             return info_block_y
 
-        total_balance_btc = balance_data.get("total_btc", 0)
-        balance_unit = balance_data.get("unit", "BTC")
-        show_fiat = balance_data.get("show_fiat", False)
-        fiat_value = balance_data.get("total_fiat")
-        fiat_currency = balance_data.get("fiat_currency", "USD")
-
-        header_left_text = self.t.get("total_balance", "Total balance") + f" ({balance_unit})"
-        header_right_text = self.t.get("fiat_value", "Fiat value") if show_fiat else ""
-
-        # Use LayoutCalculator for column positioning
-        num_columns = 2 if show_fiat else 1
-        left_col_center_x = self.layout.get_column_center(num_columns, 0)
-        right_col_center_x = self.layout.get_column_center(num_columns, 1) if show_fiat else 0
-
-        try:
-            font_small_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        except Exception:
-            font_small_label = font_label
-
-        draw.rounded_rectangle(
-            [(SECTION_SIDE_PADDING + BLOCK_INNER_MARGIN, info_block_y),
-            (self.width - SECTION_SIDE_PADDING - BLOCK_INNER_MARGIN, info_block_y + INFO_BLOCK_HEIGHT)],
-            radius=BLOCK_RADIUS,
-            fill=self.get_color("info_bg", web_quality),
-            outline=self.get_color("info_outline", web_quality),
-            width=4
-        )
-
-        bbox_left = font_small_label.getbbox(header_left_text)
-        left_x = self.layout.get_text_centered_x(bbox_left, left_col_center_x)
-        text_y = self.layout.get_label_y(info_block_y)
-        draw.text((left_x, text_y), header_left_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        if show_fiat and header_right_text:
-            bbox_right = font_small_label.getbbox(header_right_text)
-            right_x = self.layout.get_text_centered_x(bbox_right, right_col_center_x)
-            draw.text((right_x, text_y), header_right_text, font=font_small_label, fill=self.get_color("info_header", web_quality))
-
-        if balance_unit.lower() == "sats":
-            total_balance_sats = int(total_balance_btc * 1e8)
-            balance_value_text = self._format_number(total_balance_sats, 0)
+        total_btc = balance_data.get("total_btc", 0)
+        unit = balance_data.get("unit", "BTC")
+        if unit.lower() == "sats":
+            balance_text = self._format_number(int(total_btc * 1e8), 0)
         else:
-            balance_value_text = format_decimal_string(
-                f"{total_balance_btc:.8f}", self.number_format)
+            balance_text = format_decimal_string(f"{total_btc:.8f}", self.number_format)
+        columns = [(f"{self.t.get('total_balance', 'Total balance')} ({unit})", balance_text, "wallet_balance")]
 
-        texts_to_fit = [balance_value_text]
-        fiat_value_text = None
-        if show_fiat:
-            currency_symbols = {
-                "USD": "$", "EUR": "€", "GBP": "£", "CAD": "C$",
-                "CHF": "CHF", "AUD": "A$", "JPY": "¥"
-            }
-            fiat_currency_symbol = currency_symbols.get(fiat_currency, fiat_currency)
-            if fiat_value is not None:
-                if fiat_currency == "JPY":
-                    fiat_value_text = f"{fiat_currency_symbol} {self._format_number(fiat_value, 0)}"
-                else:
-                    fiat_value_text = f"{fiat_currency_symbol} {self._format_number(fiat_value, 2)}"
-            else:
-                fiat_value_text = f"{fiat_currency_symbol} {self._format_number(0, 2)}"
-            texts_to_fit.append(fiat_value_text)
+        if balance_data.get("show_fiat", False):
+            currency = balance_data.get("fiat_currency", "USD")
+            fiat_value = balance_data.get("total_fiat")
+            decimals = 0 if currency == "JPY" and fiat_value is not None else 2
+            fiat_text = f"{CURRENCY_SYMBOLS.get(currency, currency)} {self._format_number(fiat_value or 0, decimals)}"
+            columns.append((self.t.get("fiat_value", "Fiat value"), fiat_text, "fiat_balance"))
 
-        max_col_w = self.layout.get_column_max_text_width(num_columns)
-        font_large_value = self._shrink_font_to_fit(
-            self.font_bold, texts_to_fit, max_col_w, FONT_SIZE_LARGE_VALUE
-        )
-
-        bbox_balance = font_large_value.getbbox(balance_value_text)
-        balance_x = self.layout.get_text_centered_x(bbox_balance, left_col_center_x)
-        label_height = bbox_left[3] - bbox_left[1]
-        text_y = self.layout.get_value_y(info_block_y, label_height)
-        draw.text((balance_x, text_y), balance_value_text, font=font_large_value, fill=self.get_color("wallet_balance", web_quality))
-
-        if show_fiat and fiat_value_text is not None:
-            bbox_fiat = font_large_value.getbbox(fiat_value_text)
-            fiat_x = self.layout.get_text_centered_x(bbox_fiat, right_col_center_x)
-            text_y = self.layout.get_value_y(info_block_y, label_height)
-            draw.text((fiat_x, text_y), fiat_value_text, font=font_large_value, fill=self.get_color("fiat_balance", web_quality))
-
-        return info_block_y + INFO_BLOCK_HEIGHT + ELEMENT_MARGIN
+        return self._render_stat_block(draw, info_block_y, columns, web_quality)
 
 
     
@@ -2061,572 +1623,275 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
                 shared_data["meme_path"] = path
         return None
 
+    def _fitted_meme(self, shared_data, max_height):
+        """The meme scaled to the layout with its corners rounded, or None.
+
+        Decoding and LANCZOS scaling are the most expensive steps of a render.
+        The web and e-ink passes lay out the same canvas, so the second pass
+        takes the result of the first from shared_data.
+        """
+        cached = shared_data.get("fitted_meme")
+        if cached and cached[0] == max_height:
+            return cached[1]
+        if not shared_data.get("meme_path"):
+            return None
+        try:
+            meme = self._open_layout_meme(shared_data)
+            if meme is None:
+                raise ValueError("no readable image")
+            aspect_ratio = meme.width / meme.height
+            width = min(self.width - 40, int(max_height * aspect_ratio))
+            height = int(width / aspect_ratio)
+            if height > max_height:
+                height = max_height
+                width = int(height * aspect_ratio)
+            meme = meme.resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
+            meme = self.add_rounded_corners(meme, radius=20)
+        except Exception as e:
+            print(f"⚠️ Error loading meme for scaling: {e}")
+            return None
+        shared_data["fitted_meme"] = (max_height, meme)
+        return meme
+
+    def _paste_gradient_text(self, img, mask, xy, x_range, web_quality):
+        """Color a text mask with the holiday gradient and paste it at xy.
+
+        The gradient runs over absolute x positions, x_range being the start
+        and span covered by the longest line, so that equal positions have the
+        same color on every line.
+        """
+        start = self.get_color("holiday_start", web_quality)
+        end = self.get_color("holiday_end", web_quality)
+        x_min, span = x_range
+        row = Image.new("RGB", (mask.width, 1))
+        row.putdata([
+            self.interpolate_color(start, end, max(0.0, min(1.0, (xy[0] + px - x_min) / span)))
+            for px in range(mask.width)
+        ])
+        gradient = row.resize(mask.size, Image.Resampling.NEAREST)
+        img.paste(gradient, xy, mask)
+
+    def _draw_date(self, draw, date_text, y, web_quality):
+        """Draw the date with its gradient. Returns the y position below it."""
+        font = self._get_font(self.font_bold, self.get_optimal_date_font_size(date_text))
+        start_color = self.get_color("hash_start", web_quality)
+        end_color = self.get_color("hash_end", web_quality)
+        bbox = font.getbbox(date_text)
+        x = (self.width - (bbox[2] - bbox[0])) // 2
+        for i, char in enumerate(date_text):
+            color = self.interpolate_color(start_color, end_color, i / max(len(date_text) - 1, 1))
+            draw.text((x, y), char, font=font, fill=color)
+            char_bbox = font.getbbox(char)
+            x += char_bbox[2] - char_bbox[0]
+        return y + bbox[3] + 5
+
+    def _draw_holiday_date(self, img, date_text, holiday_info, desc_font, desc_lines, y, web_quality):
+        """Draw date and holiday title as one line.
+
+        Returns the y position below it and the x range the gradient spans,
+        which the description drawn underneath has to share.
+        """
+        title = holiday_info.get("title", "")
+        text = f"{date_text}  {title}" if title else date_text
+        # Allow a lower minimum than the plain date so long holiday titles
+        # (e.g. "3. Januar 2009  Bitcoins Geburtstag") don't get clipped.
+        font = self._get_font(self.font_bold, self.get_optimal_date_font_size(text, min_font_size=16))
+        bbox = font.getbbox(text)
+        text_width = bbox[2] - bbox[0]
+
+        widths = [text_width]
+        for line in desc_lines:
+            line_bbox = desc_font.getbbox(line)
+            widths.append(line_bbox[2] - line_bbox[0])
+        x_min = min((self.width - w) // 2 for w in widths)
+        x_max = max((self.width - w) // 2 + w for w in widths)
+        x_range = (x_min, max(x_max - x_min, 1))
+
+        mask = Image.new("L", (text_width, bbox[3] - bbox[1]), 0)
+        ImageDraw.Draw(mask).text((-bbox[0], -bbox[1]), text, font=font, fill=255)
+        self._paste_gradient_text(img, mask, ((self.width - text_width) // 2, y), x_range, web_quality)
+        return y + bbox[3] + 5, x_range
+
+    def _draw_holiday_description(self, img, holiday_info, desc_font, desc_lines, y, x_range, web_quality):
+        """Draw the wrapped holiday description, centered, starting at y."""
+        print(f"🎄 Rendering holiday: {holiday_info.get('title', 'No title')}")
+        # Ascent+descent rather than the visual height, which would clip
+        # descenders (g, p, q, y).
+        ascent, descent = desc_font.getmetrics()
+        line_height = ascent + descent + LINE_SPACING_MULTILINE
+        mask = Image.new("L", (self.width, max(len(desc_lines) * line_height - LINE_SPACING_MULTILINE, 1)), 0)
+        mask_draw = ImageDraw.Draw(mask)
+        for i, line in enumerate(desc_lines):
+            bbox = desc_font.getbbox(line)
+            # Offset by -bbox[0] so the visual left edge lands on the centered x.
+            x = (self.width - (bbox[2] - bbox[0])) // 2 - bbox[0]
+            mask_draw.text((x, i * line_height), line, font=desc_font, fill=255)
+        self._paste_gradient_text(img, mask, (0, y), x_range, web_quality)
+
+    def _draw_info_blocks(self, draw, entries, y, gap, height_of, web_quality):
+        """Draw info blocks downwards from y, with gap between them."""
+        font_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
+        font_value = self._block_value_font()
+        for entry in entries:
+            block_fn, block_data = entry
+            try:
+                block_fn(draw, y, font_label, font_value, block_data, web_quality)
+            except Exception as e:
+                print(f"⚠️ Error rendering info block {block_fn.__name__}: {e}")
+            y += height_of(entry) + gap
+
+    def _block_value_font(self):
+        return self._get_font(self.font_block_height, self._scale_font_size(124, min_value=52))
+
+    def _choose_info_blocks(self, shared_data, space, height_of):
+        """The info blocks for a meme-first layout, in display order.
+
+        The choice is random unless one was made already, and is kept in
+        shared_data so that both passes draw the same blocks.
+        """
+        info_blocks = shared_data["info_blocks"]
+        if space <= 0 or not info_blocks:
+            return []
+        selected = shared_data.get("selected_info_blocks")
+        if selected is not None:
+            candidates = selected
+        elif shared_data.get("preserve_layout", False):
+            candidates = info_blocks
+        else:
+            candidates = random.sample(info_blocks, len(info_blocks))
+        fitted = _fit_info_blocks(_move_donation_to_bottom(candidates), space, height_of)
+        if selected is None:
+            shared_data["selected_info_blocks"] = fitted
+        return fitted
+
     def _render_image_with_shared_data(self, block_height, block_hash, mempool_api,
-                                      shared_data, web_quality=False, startup_mode=False,
-                                      skip_hash_frame=False):
+                                      shared_data, web_quality=False, skip_hash_frame=False):
         """
         Render image using pre-collected shared data to avoid duplicate API calls.
-        
+
         Args:
             block_height (str): Current Bitcoin block height
             block_hash (str): Current Bitcoin block hash
             mempool_api (MempoolAPI, optional): Mempool API instance for formatting
             shared_data (dict): Pre-collected data (holiday, fee, meme, etc.)
             web_quality (bool): True for web display, False for e-ink
-            startup_mode (bool): If True, use cached data only
             skip_hash_frame (bool): If True, skip drawing the decorative hash border
-            
+
         Returns:
             PIL.Image: Rendered dashboard image
         """
-        # Get the date text first to calculate optimal font size
-        date_text = self.get_localized_date(block_height)
-        
-        # Calculate optimal font size for the date
-        optimal_date_font_size = self.get_optimal_date_font_size(date_text)
-        
-        # Load fonts with calculated date font size
-        font_date = self._get_font(self.font_bold, optimal_date_font_size)
-        font_holiday_title = self._get_font(self.font_bold, FONT_SIZE_HOLIDAY_TITLE)
-        font_holiday_desc = self._get_font(self.font_regular, FONT_SIZE_HOLIDAY_DESC)
-        font_block_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
-        font_block_value = self._get_font(self.font_block_height, self._scale_font_size(124, min_value=52))
-        
         holiday_info = shared_data["holiday_info"]
-        configured_fee = shared_data["configured_fee"]
-        precached_fee = shared_data.get("precached_fee")
-        api_block_height = shared_data["api_block_height"]
-        meme_path = shared_data["meme_path"]
-        # btc_price_data = shared_data["btc_price_data"]
-        # bitaxe_data = shared_data["bitaxe_data"]
-        # wallet_data = shared_data["wallet_data"]
-        info_blocks = shared_data["info_blocks"]
+        font_block_label = self._get_font(self.font_regular, FONT_SIZE_SMALL_LABEL)
+        font_block_value = self._block_value_font()
 
-        # Create base image
         img = Image.new('RGB', (self.width, self.height), color=self.get_color("background", web_quality))
         draw = ImageDraw.Draw(img)
 
-        # --- Calculate HOLIDAY_HEIGHT (Used in both Landscape and Vertical layouts) ---
-        BLOCK_MARGIN = 15
-        HOLIDAY_HEIGHT = 0
+        # --- Date, merged with the holiday title when a holiday is active ---
+        date_text = self.get_localized_date(block_height)
+        holiday_height = 0
         if holiday_info:
-            # Calculate exact height needed based on text content
-            title_text = holiday_info.get("title", "Bitcoin Holiday")
-            desc_text = holiday_info.get("description", "")
-            
-            # Title height
-            title_bbox = font_holiday_title.getbbox(title_text)
-            title_height = title_bbox[3] - title_bbox[1]
-            
-            # Description layout (adaptive font and wrapping)
-            holiday_desc_font, desc_lines = self._get_holiday_description_layout(desc_text)
-
-            desc_bbox = holiday_desc_font.getbbox("Ay")
-            line_height = desc_bbox[3] - desc_bbox[1]
-            desc_total_height = len(desc_lines) * line_height + (len(desc_lines) - 1) * LINE_SPACING_MULTILINE
-
-            HOLIDAY_HEIGHT = title_height + HOLIDAY_TITLE_DESC_GAP + desc_total_height + HOLIDAY_PADDING
-
-        # Date (merged with holiday title when a holiday is active)
-        start_color = self.get_color("hash_start", web_quality)
-        end_color = self.get_color("hash_end", web_quality)
-
-        y = 20
-        if holiday_info:
-            # Merge date + holiday title into a single line with holiday gradient
-            holiday_title = holiday_info.get("title", "")
-            combined_text = f"{date_text}  {holiday_title}" if holiday_title else date_text
-            # Find a font size that fits the combined text in one line.
-            # Allow a lower minimum than the plain date so long holiday titles
-            # (e.g. "3. Januar 2009  Bitcoins Geburtstag") don't get clipped.
-            combined_font_size = self.get_optimal_date_font_size(
-                combined_text, min_font_size=16)
-            font_date_combined = self._get_font(self.font_bold, combined_font_size)
-            bbox = font_date_combined.getbbox(combined_text)
-            text_width = bbox[2] - bbox[0]
-            x = (self.width - text_width) // 2
-            date_bottom_y = y + bbox[3] + 5
-            # Horizontal gradient mapped to absolute x positions across all lines.
-            # The longest line (date+title or any desc line) defines the full
-            # gradient range; shorter centered lines use the inner portion.
-            hol_start = self.get_color("holiday_start", web_quality)
-            hol_end = self.get_color("holiday_end", web_quality)
-
-            # Find global x extents across all lines (this line + description)
-            desc_text_tmp = holiday_info.get("description", "")
-            holiday_desc_font_tmp, desc_lines_tmp = self._get_holiday_description_layout(desc_text_tmp)
-            global_x_min = x
-            global_x_max = x + text_width
-            for dl in desc_lines_tmp:
-                dl_bbox = holiday_desc_font_tmp.getbbox(dl)
-                dl_w = dl_bbox[2] - dl_bbox[0]
-                dl_x = (self.width - dl_w) // 2
-                global_x_min = min(global_x_min, dl_x)
-                global_x_max = max(global_x_max, dl_x + dl_w)
-            global_span = max(global_x_max - global_x_min, 1)
-
-            # Render date+title via mask + horizontal gradient
-            title_h = bbox[3] - bbox[1]
-            text_mask = Image.new("L", (text_width, title_h), 0)
-            ImageDraw.Draw(text_mask).text((-bbox[0], -bbox[1]), combined_text,
-                                           font=font_date_combined, fill=255)
-            title_grad = Image.new("RGBA", (text_width, title_h))
-            title_grad_draw = ImageDraw.Draw(title_grad)
-            for px in range(text_width):
-                t = (x + px - global_x_min) / global_span
-                c = tuple(int(hol_start[i] + (hol_end[i] - hol_start[i]) * t) for i in range(3)) + (255,)
-                title_grad_draw.line([(px, 0), (px, title_h)], fill=c)
-            title_grad.putalpha(text_mask)
-            img.paste(title_grad, (x, y), title_grad)
-            # Store for _render_holiday_info to use the same gradient mapping
-            holiday_x_range = (global_x_min, global_span)
+            desc_font, desc_lines = self._get_holiday_description_layout(holiday_info.get("description", ""))
+            sample = desc_font.getbbox("Ay")
+            holiday_height = (len(desc_lines) * (sample[3] - sample[1])
+                              + (len(desc_lines) - 1) * LINE_SPACING_MULTILINE + HOLIDAY_PADDING)
+            content_top_y, holiday_x_range = self._draw_holiday_date(
+                img, date_text, holiday_info, desc_font, desc_lines, 20, web_quality)
         else:
-            bbox = font_date.getbbox(date_text)
-            text_width = bbox[2] - bbox[0]
-            x = (self.width - text_width) // 2
-            date_bottom_y = y + bbox[3] + 5
-            for i, char in enumerate(date_text):
-                t = i / max(len(date_text) - 1, 1)
-                color = self.interpolate_color(start_color, end_color, t)
-                char_bbox = font_date.getbbox(char)
-                char_width = char_bbox[2] - char_bbox[0]
-                draw.text((x, y), char, font=font_date, fill=color)
-                x += char_width
+            content_top_y = self._draw_date(draw, date_text, 20, web_quality)
 
-        # Define constants needed for calculations
-        BLOCK_MARGIN = 8
-        HOLIDAY_HEIGHT = 0
+        # Content may use the space down to where the hash frame visibly starts.
+        # Must stay in sync with the y formula in _render_block_info_with_data.
+        content_bottom_y = self.height - self.block_height_area + 3
+        available_height = content_bottom_y - content_top_y
+
+        # A little more separation when a holiday competes for attention.
+        spacing = 12 if holiday_info else 10
+
+        # Measuring a donation block wraps its message at several font sizes, so
+        # each block is measured once per pass.
+        heights = {}
+
+        def height_of(entry):
+            if id(entry) not in heights:
+                heights[id(entry)] = self._get_info_block_height(*entry, font_block_label, font_block_value)
+            return heights[id(entry)]
+
+        def stacked_height(entries):
+            return sum(map(height_of, entries)) + BLOCK_MARGIN * max(0, len(entries) - 1)
+
+        # The description is pinned right below the date and is not part of the
+        # even distribution of the other elements.
+        y = content_top_y + 5
         if holiday_info:
-            # Title is merged into the date line — only description needs its own block
-            desc_text = holiday_info.get("description", "")
+            self._draw_holiday_description(img, holiday_info, desc_font, desc_lines, y, holiday_x_range, web_quality)
+            y += holiday_height
 
-            # Description layout (adaptive font and wrapping)
-            holiday_desc_font, desc_lines = self._get_holiday_description_layout(desc_text)
-
-            desc_bbox = holiday_desc_font.getbbox("Ay")
-            line_height = desc_bbox[3] - desc_bbox[1]
-            desc_total_height = len(desc_lines) * line_height + (len(desc_lines) - 1) * LINE_SPACING_MULTILINE
-
-            HOLIDAY_HEIGHT = desc_total_height + HOLIDAY_PADDING
-        # Reserve space for hash frame — must stay in sync with y formula in _render_block_info_with_data.
-        # y = self.height - self.block_height_area, hash frame drawn at y+3
-        hash_frame_y_position = self.height - self.block_height_area + 3
-        meme_bottom_y = hash_frame_y_position  # Content can go up to where hash frame visibly starts
-        # Content starts after the date. Holiday is part of the content flow.
-        content_top_y = date_bottom_y
-        min_content_start_y = date_bottom_y + 5  # Keep at least 5px separation below date text.
-        available_content_height = meme_bottom_y - content_top_y
-
-        prioritize_large_meme = self.config.get("prioritize_large_scaled_meme", False)
-
-        # Define standard spacing unit for balanced layout
-        # Increase spacing when holiday is present to ensure visual separation
-        STANDARD_SPACING = 12 if holiday_info else 10  # Reduced by ~50% to maximize meme area
-
-        # Calculate space required for info blocks
-        def calculate_info_blocks_space(config_ref):
-            """Calculate the total height needed for info blocks including margins."""
-            block_count = 0
-            if config_ref.get("show_btc_price_block", True):
-                block_count += 1
-            if config_ref.get("show_countdown_block", True):
-                block_count += 1
-            if config_ref.get("show_halving_block", True):
-                block_count += 1
-            if config_ref.get("show_network_block", True):
-                block_count += 1
-            if config_ref.get("show_difficulty_block", True):
-                block_count += 1
-            if config_ref.get("show_bitaxe_block", True):
-                block_count += 1
-            if config_ref.get("show_wallet_balances_block", True):
-                block_count += 1
-
-            if block_count == 0:
-                return 0
-            # Each block: INFO_BLOCK_HEIGHT + BLOCK_MARGIN, plus one extra BLOCK_MARGIN at top
-            return block_count * (INFO_BLOCK_HEIGHT + BLOCK_MARGIN) + BLOCK_MARGIN
-
-        info_blocks_space = calculate_info_blocks_space(self.config)
-
-        def _block_height(entry):
-            block_fn, block_data = entry
-            return self._get_info_block_height(block_fn, block_data, font_block_label, font_block_value)
-
-        def _blocks_total_height(entries):
-            if not entries:
-                return 0
-            total = 0
-            for idx, entry in enumerate(entries):
-                total += _block_height(entry)
-                if idx < len(entries) - 1:
-                    total += BLOCK_MARGIN
-            return total
-
-        def _fit_blocks_to_height(candidates, limit_height):
-            fitted = []
-            used = 0
-            for entry in candidates:
-                candidate_h = _block_height(entry)
-                add_h = candidate_h if not fitted else BLOCK_MARGIN + candidate_h
-                if used + add_h <= limit_height:
-                    fitted.append(entry)
-                    used += add_h
-            return fitted
-
-        def _fit_blocks_with_donation_priority(candidates, limit_height):
-            if not candidates or limit_height <= 0:
-                return []
-
-            candidates = list(candidates)
-            guaranteed_donation = next((e for e in candidates if _is_guaranteed_donation_entry(e)), None)
-
-            if guaranteed_donation is None:
-                fitted = _fit_blocks_to_height(candidates, limit_height)
-                return _move_donation_to_bottom(fitted)
-
-            # Ensure guaranteed donation is always rendered and pinned to the bottom.
-            donation_h = _block_height(guaranteed_donation)
-            if donation_h >= limit_height:
-                return [guaranteed_donation]
-
-            others = [e for e in candidates if e is not guaranteed_donation]
-            reserve_gap = BLOCK_MARGIN if others else 0
-            others_limit = max(0, limit_height - donation_h - reserve_gap)
-            fitted_others = _fit_blocks_to_height(others, others_limit)
-            return fitted_others + [guaranteed_donation]
-
-        if prioritize_large_meme:
-            # --- PRIORITY ORDER: Holiday (always) + Donation (if guaranteed) > Meme (max remaining) > Other Info Blocks ---
-            # Step 0a: Always reserve space for holiday description block
-            holiday_reserved = 0
+        if self.config.get("prioritize_large_scaled_meme", False):
+            # The meme gets all the space that the holiday and a guaranteed
+            # donation leave it; other info blocks get what remains below it.
+            reserved = 2 * spacing
             if holiday_info:
-                holiday_reserved = HOLIDAY_HEIGHT + 2 * STANDARD_SPACING
+                reserved += holiday_height + 2 * spacing
+            donation = next((e for e in shared_data["info_blocks"] if _is_guaranteed_donation_entry(e)), None)
+            if donation:
+                reserved += height_of(donation) + 2 * spacing
+            max_meme_height = max(available_height - reserved, 0)
+            meme_img = self._fitted_meme(shared_data, max_meme_height)
+            meme_height = meme_img.height if meme_img else 0
 
-            # Step 0b: If donation is guaranteed (within 144 blocks), pre-reserve its space so
-            #         the meme is sized into what is left — guaranteeing the block is shown.
-            _donation_entry = next(
-                (b for b in info_blocks if b[0].__name__ == 'render_donation_block'), None
-            )
-            _donation_guaranteed_render = False
-            if _donation_entry:
-                _d = _donation_entry[1]
-                _donation_guaranteed_render = isinstance(_d, dict) and bool(_d.get('_guaranteed'))
+            # Gaps around the meme and the blocks, and one more below a holiday.
+            min_gaps = (4 if holiday_info else 3) * spacing
+            info_blocks = self._choose_info_blocks(
+                shared_data, available_height - meme_height - holiday_height - min_gaps, height_of)
 
-            donation_reserved = 0
-            if _donation_entry and _donation_guaranteed_render:
-                donation_reserved = _block_height(_donation_entry) + 2 * STANDARD_SPACING
-
-            # Step 1: Size meme to MAXIMUM possible size (minus reserved space)
-            meme_img = None
-            meme_height = 0
-            meme_width = 0
-
-            # Pre-calculate max meme height (needed by fallback even if image load fails)
-            min_gaps = 2 * STANDARD_SPACING  # Top gap + Bottom gap
-            max_meme_height = available_content_height - min_gaps - donation_reserved - holiday_reserved
-            max_meme_height = max(max_meme_height, 0)
-
-            if meme_path:
-                try:
-                    meme_img = self._open_layout_meme(shared_data)
-                    meme_path = shared_data.get("meme_path")
-                    if meme_img is None:
-                        raise ValueError("no readable image")
-                    aspect_ratio = meme_img.width / meme_img.height
-                    max_width = self.width - 40
-
-                    # Scale meme to fit max width and max height
-                    scaled_width = min(max_width, int(max_meme_height * aspect_ratio))
-                    scaled_height = int(scaled_width / aspect_ratio)
-                    if scaled_height > max_meme_height:
-                        scaled_height = max_meme_height
-                        scaled_width = int(scaled_height * aspect_ratio)
-
-                    meme_img = meme_img.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
-                    meme_height = scaled_height
-                    meme_width = scaled_width
-                except Exception as e:
-                    print(f"⚠️ Error loading meme for scaling: {e}")
-
-            # --- Step 2: Calculate remaining space after meme ---
-            space_after_meme = available_content_height - meme_height
-
-            # --- Step 3: Holiday is always shown (space was pre-reserved) ---
-            holiday_space = HOLIDAY_HEIGHT if holiday_info else 0
-            
-            # --- Step 4: Try to fit Info Blocks in remaining space ---
-            remaining_after_holiday = space_after_meme - holiday_space
-            # If we have holiday: need gaps: top, holiday-meme, meme-blocks, blocks-hash = 4 gaps
-            # If no holiday: need gaps: top, meme-blocks, blocks-hash = 3 gaps
-            base_gaps = (4 * STANDARD_SPACING) if holiday_space else (3 * STANDARD_SPACING)
-            space_for_blocks = remaining_after_holiday - base_gaps
-
-            info_blocks_to_render = []
-            if space_for_blocks > 0 and info_blocks:
-                if shared_data.get('selected_info_blocks') is not None:
-                    candidate_order = _move_donation_to_bottom(shared_data['selected_info_blocks'])
-                else:
-                    if shared_data.get('preserve_layout', False):
-                        candidate_order = _move_donation_to_bottom(info_blocks)
-                    else:
-                        # Non-preserved layouts compete randomly.
-                        candidate_order = random.sample(info_blocks, len(info_blocks))
-                        candidate_order = _move_donation_to_bottom(candidate_order)
-
-                info_blocks_to_render = _fit_blocks_with_donation_priority(candidate_order, space_for_blocks)
-                if shared_data.get('selected_info_blocks') is None:
-                    shared_data['selected_info_blocks'] = info_blocks_to_render
-            
-            # --- Step 5: Render holiday description tight against the date, then distribute remaining space ---
-            # Holiday description is pinned right below the date with a small fixed gap
-            HOLIDAY_DATE_GAP = 5  # Small fixed gap between date line and holiday description
-            current_y = content_top_y
-            current_y = max(current_y, min_content_start_y)
-
-            if holiday_space:
-                current_y += HOLIDAY_DATE_GAP
-                self._render_holiday_info(img, draw, holiday_info, font_holiday_title, font_holiday_desc,
-                                        current_y, HOLIDAY_HEIGHT, web_quality, skip_title=True,
-                                        global_x_range=holiday_x_range)
-                # Advance by actual visual height (description is rendered 5px higher)
-                current_y += holiday_space - 5
-
-            # Calculate even gaps for remaining elements (meme + info blocks)
-            remaining_content_top = current_y
-            remaining_available = meme_bottom_y - remaining_content_top
-            remaining_content_height = meme_height
-            if len(info_blocks_to_render):
-                remaining_content_height += _blocks_total_height(info_blocks_to_render)
-
-            if len(info_blocks_to_render) == 0 and not holiday_space:
-                # No holiday, no info blocks — center the meme vertically
-                center_point = content_top_y + (available_content_height // 2)
-                current_y = center_point - (meme_height // 2) if meme_height > 0 else center_point
-                current_y = max(current_y, min_content_start_y)
+            if info_blocks or holiday_info:
+                num_gaps = 3 if info_blocks else 2
+                free = content_bottom_y - y - meme_height - stacked_height(info_blocks)
+                gap = max(spacing, free // num_gaps)
+                y += gap
             else:
-                num_gaps = 2  # top + bottom
-                if len(info_blocks_to_render): num_gaps += 1  # gap between meme and info blocks
-                gap_size = max(STANDARD_SPACING, (remaining_available - remaining_content_height) // num_gaps) if num_gaps > 0 else STANDARD_SPACING
-                current_y = remaining_content_top + gap_size
-
-            # Render meme (centered horizontally)
-            if meme_img:
-                meme_x = (self.width - meme_width) // 2
-                meme_img = meme_img.convert("RGBA")
-                meme_img = self.add_rounded_corners(meme_img, radius=20)  
-                img.paste(meme_img, (meme_x, current_y), meme_img)
-                current_y += meme_height
-            elif not info_blocks_to_render:
-                # No image could be read, even a replacement. Draw a fallback
-                # only into space nothing else was given - drawing it over
-                # info blocks fitted around an empty image is what pushed
-                # them into the hash frame.
-                fallback_h = max(50, max_meme_height) if meme_height == 0 else meme_height
-                self._render_fallback_content(img, draw, current_y, fallback_h,
-                                            font_holiday_title, web_quality)
-                current_y += fallback_h
-            
-            # Add gap before info blocks for even distribution
-            if len(info_blocks_to_render):
-                current_y += gap_size
-                
-            if len(info_blocks_to_render):
-                # Render info blocks without the extra BLOCK_MARGIN wrapper
-                # The first block starts at current_y (already includes gap_size)
-                pass
-
-            for i, (block_fn, block_data) in enumerate(info_blocks_to_render):
-                # Render each info block at current_y position
-                info_vertical_offset = current_y
-                try:
-                    if block_fn == self.render_wallet_balances_block:
-                        info_vertical_offset = block_fn(draw, info_vertical_offset, font_block_label, font_block_value, block_data, web_quality, startup_mode=startup_mode)
-                    else:
-                        info_vertical_offset = block_fn(draw, info_vertical_offset, font_block_label, font_block_value, block_data, web_quality)
-                except Exception as e:
-                    print(f"⚠️ Error rendering info block {block_fn.__name__}: {e}")
-
-                # Move to next block position (dynamic height + margin between blocks)
-                current_y += _block_height((block_fn, block_data))
-                if i < len(info_blocks_to_render) - 1:  # Add margin between blocks, but not after the last one
-                    current_y += BLOCK_MARGIN
-
+                gap = 0
+                y = max(y, content_top_y + available_height // 2 - meme_height // 2)
+            block_gap = BLOCK_MARGIN
+            # Without an image, a fallback is drawn only into space nothing
+            # else was given.
+            fallback_height = 0 if info_blocks else max(50, max_meme_height)
         else:
-            # --- prioritize_large_scaled_meme == False ---
-            # Treat all elements (Holiday, Meme, Info Block 1, Info Block 2, ...) as separate items
-            # and distribute vertical space evenly between them, as well as top and bottom.
-            
-            # 1. Count elements and gaps (holiday is pinned to date, not part of even distribution)
-            num_elements = 1  # Meme is always present (or fallback)
+            # All elements are always shown, with the free space distributed
+            # evenly above, between and below them.
+            info_blocks = shared_data["info_blocks"]
+            blocks_height = stacked_height(info_blocks)
+            num_gaps = len(info_blocks) + 2
+            max_meme_height = max(
+                50, available_height - blocks_height - num_gaps * spacing - holiday_height)
+            meme_img = self._fitted_meme(shared_data, max_meme_height)
+            fallback_height = max_meme_height
+            meme_height = meme_img.height if meme_img else fallback_height
 
-            # Add count of info blocks
-            num_info_blocks = len(info_blocks)
-            num_elements += num_info_blocks
+            gap = max(5, (available_height - blocks_height - meme_height - holiday_height) // num_gaps)
+            y += gap
+            block_gap = gap
 
-            # Gaps = Elements + 1 (Top, between each, Bottom)
-            num_gaps = num_elements + 1
+        if meme_img:
+            img.paste(meme_img, ((self.width - meme_img.width) // 2, y), meme_img)
+            y += meme_img.height
+        elif fallback_height:
+            self._render_fallback_content(img, y, fallback_height, web_quality)
+            y += fallback_height
 
-            # 2. Calculate fixed content height (Info Blocks raw height)
-            # Holiday is rendered tight against the date, not part of the gap distribution
-            fixed_content_height = _blocks_total_height(info_blocks)
-
-            # Account for holiday space consumed above the gap-distributed area
-            # The -5 matches the upward shift applied in _render_holiday_info
-            HOLIDAY_DATE_GAP = 5
-            holiday_pinned_space = (HOLIDAY_HEIGHT + HOLIDAY_DATE_GAP - 5) if holiday_info else 0
-
-            # 3. Calculate Gaps estimate to find available Meme Height
-            # We use STANDARD_SPACING as a minimum/target estimate
-            estimated_total_gaps = num_gaps * STANDARD_SPACING
-
-            # 4. Calculate Max Meme Height
-            max_meme_height = available_content_height - fixed_content_height - estimated_total_gaps - holiday_pinned_space
-            if max_meme_height < 50: 
-                max_meme_height = 50  # Minimum height constraint
-
-            # 5. Determine actual Meme Height
-            meme_img = None
-            meme_height = 0
-            meme_width = 0
-            if meme_path:
-                try:
-                    meme_img = self._open_layout_meme(shared_data)
-                    meme_path = shared_data.get("meme_path")
-                    if meme_img is None:
-                        raise ValueError("no readable image")
-                    aspect_ratio = meme_img.width / meme_img.height
-                    max_width = self.width - 40
-                    
-                    scaled_width = min(max_width, int(max_meme_height * aspect_ratio))
-                    scaled_height = int(scaled_width / aspect_ratio)
-                    if scaled_height > max_meme_height:
-                        scaled_height = max_meme_height
-                        scaled_width = int(scaled_height * aspect_ratio)
-                    meme_img = meme_img.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
-                    meme_height = scaled_height
-                    meme_width = scaled_width
-                except Exception as e:
-                    print(f"⚠️ Error loading meme for scaling: {e}")
-            
-            if not meme_img:
-                # Fallback height if no meme
-                meme_height = max(50, max_meme_height)
-            
-            # 6. Calculate Actual Total Content Height (excluding pinned holiday)
-            total_content_height = fixed_content_height + meme_height
-
-            # 7. Calculate Real Remaining Space and Gap Size
-            remaining_space = available_content_height - total_content_height - holiday_pinned_space
-            
-            # Distribute spacing evenly, ensuring at least STANDARD_SPACING if possible, 
-            # but allow shrinking if space is tight (which shouldn't happen with our meme calc)
-            # If remaining space is large (small meme), this gap will grow to center/distribute everything.
-            gap_size = max(5, remaining_space // num_gaps) if num_gaps > 0 else STANDARD_SPACING
-            
-            # 8. Render Elements Loop
-            # Pin holiday description tight against the date first
-            current_y = content_top_y
-            current_y = max(current_y, min_content_start_y)
-
-            if holiday_info:
-                current_y += HOLIDAY_DATE_GAP
-                self._render_holiday_info(img, draw, holiday_info, font_holiday_title, font_holiday_desc,
-                                        current_y, HOLIDAY_HEIGHT, web_quality, skip_title=True,
-                                        global_x_range=holiday_x_range)
-                current_y += HOLIDAY_HEIGHT - 5
-
-            # Start even distribution after holiday
-            current_y += gap_size
-
-            # Render Meme
-            if meme_img:
-                meme_x = (self.width - meme_width) // 2
-                meme_img = meme_img.convert("RGBA")
-                meme_img = self.add_rounded_corners(meme_img, radius=20)
-                img.paste(meme_img, (meme_x, current_y), meme_img)
-                current_y += meme_height
-            else:
-                self._render_fallback_content(img, draw, current_y, meme_height,
-                                            font_holiday_title, web_quality)
-                current_y += meme_height
-            
-            # Render Info Blocks
-            # No wrapper background for the group is drawn in this mode, as they are distributed elements
-            for i, (block_fn, block_data) in enumerate(info_blocks):
-                # Add gap before each info block (creates uniform spacing with meme and between blocks)
-                current_y += gap_size
-                
-                try:
-                    if block_fn == self.render_wallet_balances_block:
-                        block_fn(draw, current_y, font_block_label, font_block_value, block_data, web_quality, startup_mode=startup_mode)
-                    else:
-                        block_fn(draw, current_y, font_block_label, font_block_value, block_data, web_quality)
-                    
-                    # Move to next position: add dynamic block height only
-                    current_y += _block_height((block_fn, block_data))
-                except Exception as e:
-                    print(f"⚠️ Error rendering info block {block_fn.__name__}: {e}")
-                    # If error, skip this block and continue
-
-            # Calculate remaining space for meme (not needed, meme is already rendered above info blocks)
-            # meme_top_y = blocks_y + BLOCK_MARGIN
-            # meme_area_height = meme_bottom_y - meme_top_y
-            # self._render_content_with_meme(img, draw, meme_top_y, meme_area_height,
-            #                             font_holiday_title, font_holiday_desc, meme_path, web_quality)
+        self._draw_info_blocks(draw, info_blocks, y + gap, block_gap, height_of, web_quality)
 
         # Block info at bottom
         self._render_block_info_with_data(img, draw, block_height, block_hash, font_block_label,
-                                        font_block_value, mempool_api, configured_fee,
-                                        api_block_height, web_quality,
-                                        skip_hash_frame=skip_hash_frame, precached_fee=precached_fee)
+                                        font_block_value, mempool_api, shared_data["configured_fee"],
+                                        shared_data["api_block_height"], web_quality,
+                                        skip_hash_frame=skip_hash_frame,
+                                        precached_fee=shared_data.get("precached_fee"))
 
         return img
-    
-    def _render_content_with_meme(self, img, draw, meme_top_y, available_height,
-                                font_holiday_title, font_holiday_desc, meme_path, web_quality):
-        """
-        Render content using pre-selected meme data to avoid redundant selection.
-        """
-        # Render meme content if path is provided
-        if meme_path:
-            try:
-                # Use the pre-selected meme path directly
-                print(f"⚙️ Using pre-selected meme: {meme_path}")
-                
-                # Open and process the meme image
-                meme_img = self._open_image_robust(meme_path)
-                
-                # Calculate optimal size and position
-                aspect_ratio = meme_img.width / meme_img.height
-                target_width = min(self.width - 40, available_height * aspect_ratio)
-                target_height = target_width / aspect_ratio
-                
-                # Resize if needed
-                if target_width != meme_img.width or target_height != meme_img.height:
-                    meme_img = meme_img.resize((int(target_width), int(target_height)), Image.Resampling.LANCZOS)
-                
-                # Center the meme
-                x = (self.width - meme_img.width) // 2
-                y = meme_top_y + (available_height - meme_img.height) // 2
-                meme_img = meme_img.convert("RGBA")
-                meme_img = self.add_rounded_corners(meme_img, radius=20)  
-                # Paste the meme onto the main image
-                img.paste(meme_img, (x, y), meme_img)
 
-            except Exception as e:
-                print(f"⚠️ Error rendering pre-selected meme {meme_path}: {e}")
-                # Fallback to rendering text if meme fails
-                self._render_fallback_content(img, draw, meme_top_y, available_height, 
-                                            font_holiday_title, web_quality)
-        else:
-            # No meme available, render alternative content
-            self._render_fallback_content(img, draw, meme_top_y, available_height, 
-                                        font_holiday_title, web_quality)
-
-
-    def _render_fallback_content(self, img, draw, meme_top_y, available_height, 
-                               font_holiday_title, web_quality):
+    def _render_fallback_content(self, img, meme_top_y, available_height, web_quality):
         """
         Render fallback content (Twitter or meme) when pre-selected meme fails.
         """
@@ -2665,142 +1930,3 @@ class ImageRenderer(ColorMixin, MemeMixin, HashFrameMixin, TextMixin,
                                print(f"⚠️ Error rendering fallback meme {meme_path}: {e}")
         else:
             print("⚠️ No fallback meme available")
-    
-
-    def _render_holiday_info(self, img, draw, holiday_info, font_title, font_desc,
-                           holiday_box_top_y, holiday_height, web_quality=False,
-                           skip_title=False, global_x_range=None):
-        """Render Bitcoin holiday information with a horizontal gradient.
-
-        The gradient flows left-to-right (holiday_start → holiday_end) mapped
-        to absolute x positions.  The longest line spans the full color range;
-        shorter centered lines use the inner portion so equal x positions
-        always show the same color tone.
-
-        Args:
-            img (Image): Target image to composite onto
-            draw (ImageDraw): Drawing context (used only for layout calculations)
-            holiday_info (dict): Holiday information
-            font_title (ImageFont): Font for holiday title
-            font_desc (ImageFont): Font for holiday description
-            holiday_box_top_y (int): Top Y position of the holiday box
-            holiday_height (int): Reserved height for holiday content
-            web_quality (bool): True for web display, False for e-ink
-            skip_title (bool): If True, only render description (title merged with date)
-            global_x_range (tuple|None): (x_min, span) from the caller so the
-                date+title line and description share the same gradient mapping.
-        """
-        # Get configurable holiday gradient colors
-        hol_start = self.get_color("holiday_start", web_quality)
-        hol_end = self.get_color("holiday_end", web_quality)
-
-        print(f"🎄 Rendering holiday: {holiday_info.get('title', 'No title')}")
-
-        title_text = holiday_info.get("title", "Bitcoin Holiday")
-        desc_text = holiday_info.get("description", "")
-
-        # Calculate description lines with adaptive font and wrapping
-        holiday_desc_font, desc_lines = self._get_holiday_description_layout(desc_text)
-        print(f"   📝 Holiday description wrapped into {len(desc_lines)} line(s)")
-
-        # Calculate total description height
-        desc_bbox = holiday_desc_font.getbbox("Ay")  # Sample text for line height
-        line_height = desc_bbox[3] - desc_bbox[1]
-        desc_total_height = len(desc_lines) * line_height + (len(desc_lines) - 1) * LINE_SPACING_MULTILINE
-
-        if skip_title:
-            # Title already merged with date line — pin description to top of block
-            content_y = holiday_box_top_y - 5
-        else:
-            # Full render: title + description (landscape mode)
-            title_bbox_val = font_title.getbbox(title_text)
-            title_height_val = title_bbox_val[3] - title_bbox_val[1]
-            total_holiday_height = title_height_val + HOLIDAY_TITLE_DESC_GAP + desc_total_height
-            vertical_padding = (holiday_height - total_holiday_height) // 2
-            content_y = holiday_box_top_y + vertical_padding - 5
-
-        # --- Horizontal gradient mapped to absolute x positions ---
-        # The longest line (title or any description line) defines the full
-        # gradient range (x_min → x_max = start_color → end_color).
-        # Shorter centered lines use the inner portion of the gradient,
-        # so equal x positions always have the same color tone.
-
-        img_width = img.size[0]
-
-        # Use caller-provided global x range, or compute from local lines
-        if global_x_range:
-            global_x_min, global_span = global_x_range
-        else:
-            # Collect x extents of all lines to find global min/max
-            # Use visual width and simple centering to match the date+title code
-            line_extents = []  # (x_start, width) for each line
-            for line in desc_lines:
-                lb = holiday_desc_font.getbbox(line)
-                lw = lb[2] - lb[0]
-                lx = (img_width - lw) // 2
-                line_extents.append((lx, lw))
-
-            if not skip_title:
-                title_bbox_full = font_title.getbbox(title_text)
-                title_w = title_bbox_full[2] - title_bbox_full[0]
-                title_h = title_bbox_full[3] - title_bbox_full[1]
-                tx = (img_width - title_w) // 2
-                line_extents.append((tx, title_w))
-
-            global_x_min = min(lx for lx, _ in line_extents) if line_extents else 0
-            global_x_max = max(lx + lw for lx, lw in line_extents) if line_extents else img_width
-            global_span = max(global_x_max - global_x_min, 1)
-
-        # Render title (landscape mode only) using mask + horizontal gradient
-        if not skip_title:
-            if global_x_range:
-                # Ensure title dimensions are available even when extents were not computed
-                title_bbox_full = font_title.getbbox(title_text)
-                title_w = title_bbox_full[2] - title_bbox_full[0]
-                title_h = title_bbox_full[3] - title_bbox_full[1]
-                tx = (img_width - title_w) // 2
-            title_mask = Image.new("L", (title_w, title_h), 0)
-            ImageDraw.Draw(title_mask).text((-title_bbox_full[0], -title_bbox_full[1]),
-                                            title_text, font=font_title, fill=255)
-            title_grad = Image.new("RGBA", (title_w, title_h))
-            tg_draw = ImageDraw.Draw(title_grad)
-            for px in range(title_w):
-                t = (tx + px - global_x_min) / global_span
-                c = tuple(int(hol_start[i] + (hol_end[i] - hol_start[i]) * t) for i in range(3)) + (255,)
-                tg_draw.line([(px, 0), (px, title_h)], fill=c)
-            title_grad.putalpha(title_mask)
-            img.paste(title_grad, (tx, content_y), title_grad)
-
-            content_y += title_height_val + HOLIDAY_TITLE_DESC_GAP
-
-        # Render description lines using mask + horizontal gradient
-        # Use ascent+descent for line height to avoid clipping descenders (g, p, q, y)
-        ascent, descent = holiday_desc_font.getmetrics()
-        full_line_height = ascent + descent
-        desc_canvas_w = img_width
-        desc_canvas_h = max(len(desc_lines) * full_line_height + (len(desc_lines) - 1) * LINE_SPACING_MULTILINE, 1)
-
-        desc_mask = Image.new("L", (desc_canvas_w, desc_canvas_h), 0)
-        desc_mask_draw = ImageDraw.Draw(desc_mask)
-
-        local_y = 0
-        for line in desc_lines:
-            bbox = holiday_desc_font.getbbox(line)
-            text_w = bbox[2] - bbox[0]
-            # Centre using visual width, then offset by -bbox[0] so the visual
-            # left edge lands exactly at the centred x — matching the date+title
-            # gradient coordinate system.
-            lx = (img_width - text_w) // 2
-            desc_mask_draw.text((lx - bbox[0], local_y), line, font=holiday_desc_font, fill=255)
-            local_y += full_line_height + LINE_SPACING_MULTILINE
-
-        # Horizontal gradient across the full canvas width
-        desc_grad = Image.new("RGBA", (desc_canvas_w, desc_canvas_h))
-        dg_draw = ImageDraw.Draw(desc_grad)
-        for px in range(desc_canvas_w):
-            t = (px - global_x_min) / global_span
-            t = max(0.0, min(1.0, t))
-            c = tuple(int(hol_start[i] + (hol_end[i] - hol_start[i]) * t) for i in range(3)) + (255,)
-            dg_draw.line([(px, 0), (px, desc_canvas_h)], fill=c)
-        desc_grad.putalpha(desc_mask)
-        img.paste(desc_grad, (0, content_y), desc_grad)

@@ -491,7 +491,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
             if not wallet_api:
                 return
-            wallet_api.fetch_wallet_balances(current_block=self.current_block_height)
+            wallet_api.fetch_wallet_balances(current_block=self.current_block_height, force=True)
             cached = wallet_api.get_cached_wallet_balances()
             if cached and getattr(self, 'socketio', None):
                 self.socketio.emit('wallet_balance_updated', cached, room='authenticated')
@@ -734,9 +734,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # 🚀 Pre-rendered next-block images (ready before block arrives)
         self._prerendered = {
             'block_height': None,        # Expected next block height
-            'web_base64': None,          # Pre-rendered web image as base64 data URI
             'eink_img': None,            # Pre-rendered e-ink PIL Image
-            'web_img': None,             # Pre-rendered web PIL Image (for disk save)
+            'web_img': None,             # Pre-rendered web PIL Image
             'meme_path': None,           # Meme used in pre-render
             'displayed_blocks': None,    # Info blocks shown
             'mode_signature': None,      # Layout mode signature at pre-render time
@@ -779,7 +778,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # contention on single-core Pi Zero during boot.
 
         # Block tracker for e-ink display race condition prevention
-        self.block_tracker = {}
         
         # Persistent e-ink display worker (avoids ~10s Python startup per block)
         self._display_worker = None           # subprocess.Popen, kept alive
@@ -835,9 +833,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self._setup_instant_startup()
 
         # Register callbacks for configuration changes (done after all components are initialized)
-        # _on_config_change must run BEFORE _on_config_file_changed so it can compare against
-        # self.config (old value) before _on_config_file_changed overwrites it with the new config.
-        self.config_manager.add_change_callback(self._on_config_change)
         self.config_manager.add_change_callback(self._on_config_file_changed)
         # On Windows, force config reload and callback notification after registering callbacks
         if os.name == 'nt':
@@ -992,11 +987,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 print(f'📦 Dependency check: missing apt packages: {", ".join(missing_apt)}')
             if drifted:
                 print(f'📌 Dependency check: pinned to another version: {", ".join(drifted)}')
-            self._reconcile_apt_packages(missing_apt, drifted, _apt_entries)
+            self._reconcile_apt_packages(missing_apt, drifted, _apt_entries, project_dir)
         except Exception as e:
             print(f'⚠️ Dependency check (apt): {e}')
 
-    def _reconcile_apt_packages(self, missing_apt, drifted, apt_entries):
+    def _reconcile_apt_packages(self, missing_apt, drifted, apt_entries, project_dir):
         """Run the scoped apt wrapper, then re-query to confirm it actually converged."""
         from utils.apt_requirements import pinned_versions
 
@@ -1200,284 +1195,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             proxies=mempool_proxies
         )
 
-    def _generate_initial_image(self):
-        """Generate initial dashboard image on startup - optimized for fast start."""
-        
-        # FIRST: Check if wallet monitoring is enabled
-        from managers.config_manager import ConfigManager
-        config_manager = ConfigManager()
-
-        if config_manager.get("show_wallet_balances_block", True):
-            self._maybe_bootstrap_wallet_at_startup(config_manager)
-
-        if self._startup_cache_is_current():
-            return
-
-        self._render_startup_image()
-
-    def _maybe_bootstrap_wallet_at_startup(self, config_manager):
-        """Kick off extended-key bootstrap detection if the address cache can't serve it."""
-        # Check if wallet bootstrap is needed at startup - smart cache-based decision
-        try:
-            # Get wallet addresses from modern table format
-            wallet_addresses = config_manager.get("wallet_balance_addresses_with_comments", [])
-
-            extended_keys = []
-
-            for entry in wallet_addresses:
-                address = entry.get("address", "") if isinstance(entry, dict) else str(entry)
-                # Check if it's an extended key (XPUB/ZPUB are typically 100+ characters)
-                if len(address) > 50 and (address.lower().startswith(('xpub', 'zpub', 'ypub'))):
-                    extended_keys.append(address)
-
-            if not wallet_addresses or not extended_keys:
-                return
-
-            # Extended keys found - check if we have valid cached address derivation
-            print(f"🔑 [STARTUP] Found {len(extended_keys)} extended key(s) - checking cache status...")
-
-            bootstrap_needed = False
-            current_height = 0
-            current_hash = "unknown"
-
-            # Get current block info for cache validation
-            try:
-                current_block_info = self.mempool_api.get_current_block_info()
-                current_height = current_block_info['block_height']
-                current_hash = current_block_info['block_hash']
-            except Exception as e:
-                print(f"⚠️ Could not get current block info: {e}")
-
-            # Check async wallet address cache for each extended key
-            for xpub in extended_keys:
-                cache_status = self._check_async_wallet_cache_status(xpub, current_height)
-
-                if cache_status == "missing":
-                    print(f"🚀 [STARTUP] No cached addresses found for {xpub[:20]}... - bootstrap needed")
-                    bootstrap_needed = True
-                    break
-                elif cache_status == "outdated":
-                    print(f"⚙️ [STARTUP] Cached addresses outdated for {xpub[:20]}... - bootstrap needed")
-                    bootstrap_needed = True
-                    break
-                # elif cache_status == "valid":
-                #     print(f"✅ [STARTUP] Valid cached addresses found for {xpub[:20]}... - bootstrap not needed")
-                # else:
-                elif cache_status != "valid":
-                    print(f"⚠️ [STARTUP] Unknown cache status for {xpub[:20]}... - bootstrap needed as fallback")
-                    bootstrap_needed = True
-                    break
-
-            if bootstrap_needed:
-                print("🚀 [STARTUP] Triggering bootstrap detection for extended keys...")
-                threading.Thread(
-                    target=self._safe_wallet_refresh_thread,
-                    args=(current_height, current_hash, True),  # True for startup_mode
-                    daemon=True
-                ).start()
-                print("✅ [STARTUP] Bootstrap detection started in background")
-            else:
-                print("✅ [STARTUP] All extended keys have valid cached data")
-        except Exception as e:
-            print(f"⚠️ Could not check wallet status: {e}")
-
-    def _startup_cache_is_current(self):
-        """True if the cached image already matches the chain tip, so startup can skip generation."""
-
-        # Get current block info for image cache comparison
-        try:
-            current_block_info = self.mempool_api.get_current_block_info()
-            current_height = current_block_info['block_height']
-            current_hash = current_block_info['block_hash']
-        except Exception as e:
-            print(f"⚠️ Could not get current block info: {e}")
-            # Proceed with generation if we can't get block info
-            current_height = None
-            current_hash = None
-
-        # If we have valid cache metadata and current block info
-        if (self.current_block_height is not None and 
-            self.image_is_current and 
-            os.path.exists(self.current_image_path) and
-            os.path.exists(self.current_eink_image_path) and
-            current_height is not None):
-
-            # Check if cache is for the current block
-            if (self.current_block_height == current_height and
-                self.current_block_hash == current_hash):
-                print(f"💾 Cache is current for block {current_height} - skipping generation")
-                return True
-            else:
-                print(f"👁️ Block changed: {self.current_block_height} → {current_height}")
-                self.image_is_current = False
-
-        # Check for recent cached image as fallback
-        elif os.path.exists(self.current_image_path) and current_height is not None:
-            file_age = time.time() - os.path.getmtime(self.current_image_path)
-            if file_age < 3600:  # Less than 1 hour old
-                # If we don't know what block our cached image is for, mark as outdated
-                # Use string comparison to avoid type mismatches
-                if (self.current_block_height is None or 
-                    str(self.current_block_height) != str(current_height)):
-                    self.image_is_current = False
-                    # Do NOT return here - allow generation to proceed
-                else:
-                    self.current_block_height = current_height
-                    self.current_block_hash = current_hash
-                    self.image_is_current = True
-                    self._save_cache_metadata()
-                    return True
-
-        # Check if we have a recent cached image first
-        if os.path.exists(self.current_image_path):
-            file_age = time.time() - os.path.getmtime(self.current_image_path)
-            if file_age < 3600:  # Less than 1 hour old
-                # Check if the cached image is for the current block
-                try:
-                    block_info = self.mempool_api.get_current_block_info()
-
-                    # If we don't know what block our cached image is for, or it's for a different block
-                    # Use string comparison to avoid type mismatches
-                    if (self.current_block_height is None or 
-                        str(self.current_block_height) != str(block_info['block_height'])):
-                        self.image_is_current = False
-                        # Do NOT return here - allow generation to proceed
-                    else:
-                        self.current_block_height = block_info['block_height']
-                        self.current_block_hash = block_info['block_hash']
-                        self.image_is_current = True  # Mark as current since it's for the right block
-                        # Save metadata to ensure persistence
-                        self._save_cache_metadata()
-                        return True
-                except Exception as e:
-                    print(f"⚠️ Could not verify block info, marking image as potentially outdated: {e}")
-                    self.image_is_current = False
-                    # Allow generation to proceed
-
-        return False
-
-    def _render_startup_image(self):
-        """Render and cache the first dashboard image, then fan out the background startup work."""
-        try:
-            print("⚙️ Generating initial dashboard image with cached data...")
-
-            # Get current block info from mempool API
-            try:
-                block_info = self.mempool_api.get_current_block_info()
-                if block_info.get('block_height') is None:
-                     raise ValueError("Block height is None")
-            except Exception as e:
-                print(f"⚠️ Could not obtain block info ({e}) - using Genesis block defaults")
-                block_info = {
-                     'block_height': 0,
-                     'block_hash': '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
-                }
-
-            # Check for Genesis block to override meme
-            override_meme = None
-            if block_info['block_height'] == 0:
-                 potential_meme = os.path.join("static", "memes", "0.jpg")
-                 if os.path.exists(potential_meme):
-                      override_meme = potential_meme
-
-            # Sync latest donation data to renderer
-            self.image_renderer._donation_data = self._get_active_donation()
-
-            # Render both web and e-ink images using cached data (startup_mode=True)
-            web_img, eink_img, meme_path, displayed_blocks = self.image_renderer.render_dual_images(
-                block_info['block_height'], 
-                block_info['block_hash'],
-                mempool_api=self.mempool_api,
-                startup_mode=True,  # This forces use of cached data only
-                override_content_path=override_meme
-            )
-
-            # Track displayed info blocks
-            self.displayed_info_blocks = displayed_blocks
-
-            # Cache in RAM for instant web serving, save to disk for persistence
-            self._cache_web_image(web_img)
-            self._save_images_to_disk(web_img, eink_img)
-
-            # Update cache state
-            self.current_block_height = block_info['block_height']
-            self.current_block_hash = block_info['block_hash']
-            self.current_meme_path = meme_path  # Cache the selected meme
-            self.image_is_current = True
-
-            # Save persistent cache metadata
-            self._save_cache_metadata()
-
-            print("✅ Initial dashboard image generated and cached")
-
-            # ASYNC WALLET REFRESH: Update wallet balances in background and regenerate if changed
-            if self.config.get("show_wallet_balances_block", True):
-                threading.Thread(
-                    target=self._async_wallet_refresh_and_regenerate,
-                    args=(block_info['block_height'], block_info['block_hash']),
-                    daemon=True
-                ).start()
-
-            # Display on e-Paper in background thread (don't block startup)
-            if self.e_ink_enabled:
-                threading.Thread(
-                    target=self._display_on_epaper_async,
-                    args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
-                    daemon=True
-                ).start()
-
-            # Pre-render next block in background
-            threading.Thread(target=self._prerender_next_block, daemon=True).start()
-
-        except Exception as e:
-            print(f"⚠️ Failed to generate initial image: {e}")
-            print("   Image will be generated on first user request")
-    
-    def _async_wallet_refresh_and_regenerate(self, block_height: int, block_hash: str):
-        """
-        Async method to refresh wallet balances and regenerate image if balance changed.
-        This provides optimal UX by serving cached data immediately, then updating if needed.
-        """
-        try:
-            # Get cached wallet data for comparison
-            cached_wallet_data = self.image_renderer.wallet_api.get_cached_wallet_balances()
-            cached_balance = cached_wallet_data.get('total_btc', 0) if cached_wallet_data else 0
-            
-            # Fetch fresh wallet balances (this might take time for XPUB derivation)
-            fresh_wallet_data = self.image_renderer.wallet_api.fetch_wallet_balances(startup_mode=False, current_block=block_height)
-            
-            if fresh_wallet_data and not fresh_wallet_data.get('error'):
-                fresh_balance = fresh_wallet_data.get('total_btc', 0)
-                
-                # Compare balances (use small epsilon for floating point comparison)
-                balance_changed = abs(fresh_balance - cached_balance) > 0.00000001  # 1 satoshi precision
-                
-                if balance_changed:
-                    print(f"⚙️ [ASYNC-REFRESH] Balance changed: {cached_balance:.8f} → {fresh_balance:.8f} BTC - regenerating")
-                    
-                    # Update cache with fresh data BEFORE regenerating
-                    self.image_renderer.wallet_api.update_cache(fresh_wallet_data)
-                    
-                    # Regenerate image (will use the just-updated cache via startup_mode=True)
-                    self._generate_new_image(
-                        block_height, 
-                        block_hash, 
-                        skip_epaper=False,
-                        use_new_meme=False
-                    )
-                    return
-                
-                # Update cache with fresh timestamp and fiat values even if BTC balance unchanged
-                self.image_renderer.wallet_api.update_cache(fresh_wallet_data)
-                
-            else:
-                error_msg = fresh_wallet_data.get('error', 'Unknown error') if fresh_wallet_data else 'No data returned'
-                print(f"⚠️ [ASYNC-REFRESH] Failed to fetch fresh wallet data: {error_msg}")
-                
-        except Exception as e:
-            print(f"❌ [ASYNC-REFRESH] Error during async wallet refresh: {e}")
-            traceback.print_exc()
-    
     def _catch_up_after_reconnect(self):
         """Ask the chain what it is at, now that the block socket is back.
 
@@ -1495,67 +1212,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         if tip:
             self._check_for_missed_block(tip)
 
-    def _check_async_wallet_cache_status(self, xpub: str, current_block_height: int) -> str:
-        """
-        Check the status of async wallet address cache for an extended key.
-        
-        Args:
-            xpub: Extended public key (xpub/zpub)
-            current_block_height: Current blockchain height
-            
-        Returns:
-            "missing": No cache file exists
-            "outdated": Cache exists but is outdated (>24 hours or different block context)
-            "valid": Cache exists and is current
-            "error": Could not determine status
-        """
-        try:
-            # Check if async cache manager is available
-            if not hasattr(self.image_renderer, 'wallet_api') or not hasattr(self.image_renderer.wallet_api, 'async_cache_manager'):
-                return "missing"
-            
-            cache_manager = self.image_renderer.wallet_api.async_cache_manager
-            cache_file_path = "cache/async_wallet_address_cache.sensitive.json"
-            
-            if not os.path.exists(cache_file_path):
-                return "missing"
-            
-            # Try different cache key patterns
-            test_counts = [20, 40, 60, 80, 100, 120, 140, 160, 180, 200]
-            cached_addresses, final_count = self._find_cached_addresses(cache_manager, xpub, test_counts)
-            
-            if not cached_addresses:
-                return "missing"
-            
-            # Check cache age (consider outdated if >24 hours)
-            cache_age_hours = (time.time() - os.path.getmtime(cache_file_path)) / 3600
-            if cache_age_hours > 24:
-                return "outdated"
-            
-            # Cache exists and is recent
-            print(f"   💾 Found {final_count} cached addresses (age: {cache_age_hours:.1f}h)")
-            return "valid"
-            
-        except Exception as e:
-            print(f"⚠️ Error checking cache status for {xpub[:20]}...: {e}")
-            return "error"
-    
-    def _find_cached_addresses(self, cache_manager, xpub: str, test_counts: list) -> tuple:
-        """Helper method to find cached addresses with different count patterns."""
-        # Try gap limit cache keys first
-        for test_count in test_counts:
-            cache_key = f"{xpub}:gap_limit:{test_count}"
-            if addresses := cache_manager.get_addresses(cache_key):
-                return addresses, test_count
-
-        # Try regular derivation cache keys as fallback
-        for test_count in [20, 40, 60, 80, 100]:
-            cache_key = f"{xpub}:{test_count}"
-            if addresses := cache_manager.get_addresses(cache_key):
-                return addresses, test_count
-
-        return None, 0
-    
     def _warm_up_apis(self):
         """
         Warm up all API clients by fetching initial data to ensure they're ready.
@@ -1706,17 +1362,13 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             draw = ImageDraw.Draw(img)
 
             # Try to use the configured font, fallback to default
-            unicode_fonts = True
             try:
                 font_path = self.config.get("font_bold", "static/fonts/Roboto-Bold.ttf")
-                font = ImageFont.truetype(font_path, 48)
                 medium_font = ImageFont.truetype(font_path, 32)
                 small_font = ImageFont.truetype(font_path, 24)
             except Exception:
-                font = ImageFont.load_default()
                 medium_font = ImageFont.load_default()
                 small_font = ImageFont.load_default()
-                unicode_fonts = False
 
             # Draw main title
             title = "mempaper"
@@ -1753,8 +1405,8 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             draw.text((bottom_x, bottom_y), bottom_msg, fill=bottom_gray, font=small_font)
 
             # Cache placeholder in RAM and save to disk
-            self._cache_web_image(img)
-            self._save_images_to_disk(img, img)
+            self._publish_web_image(img)
+            self._write_eink_image(img)
 
             print("💾 Created informative placeholder images for instant startup")
 
@@ -1922,11 +1574,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # owe the user a refresh push to confirm the device came back
             # up after a reboot or a fresh install.
             print("🔄 Pushing fast e-ink refresh after reboot/install...")
-            threading.Thread(
-                target=self._display_on_epaper_async,
-                args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
-                daemon=True
-            ).start()
+            self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
 
         self._pending_boot_refresh = False  # consumed — one-shot per boot/install
 
@@ -1978,36 +1626,16 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             # 1. Clear async address cache manager
             async_cache_cleared = self._clear_async_wallet_cache(removed_addresses)
 
-            # 2. Clear unified secure cache for XPUBs/ZPUBs and addresses
-            try:
-                from managers.unified_secure_cache import get_unified_cache
-                unified_cache = get_unified_cache()
+            # 2. Drop the monitoring state kept per extended key
+            wallet_api = self.image_renderer.wallet_api
+            monitoring_cleared = wallet_api.forget_optimized_balances(removed_addresses)
 
-                unified_cache_cleared = False
-                for address in removed_addresses:
-                    if self._clear_unified_cache_for_address(address, unified_cache):
-                        unified_cache_cleared = True
-
-                # 3. Force wallet API to refresh derived addresses for any remaining XPUBs/ZPUBs
-                if self._refresh_wallet_api_after_removal(removed_addresses):
-                    unified_cache_cleared = True
-
-                # Report cleanup results
-                cleanup_status = []
-                if async_cache_cleared:
-                    cleanup_status.append("async cache")
-                if unified_cache_cleared:
-                    cleanup_status.append("unified cache")
-
-                if cleanup_status:
-                    print(f"✅ Cache cleanup completed for removed addresses ({', '.join(cleanup_status)} cleared)")
-                else:
-                    print("⚠️ No cache entries found for removed addresses (cache may already be clean)")
-
-            except ImportError:
-                print("   ⚠️ Unified cache not available - skipping unified cache cleanup")
-            except Exception as e:
-                print(f"   ⚠️ Error during unified cache cleanup: {e}")
+            cleared = [name for name, done in (("address cache", async_cache_cleared),
+                                               ("balance monitoring", monitoring_cleared)) if done]
+            if cleared:
+                print(f"✅ Cache cleanup completed for removed addresses ({', '.join(cleared)} cleared)")
+            else:
+                print("⚠️ No cache entries found for removed addresses (cache may already be clean)")
 
         except Exception as e:
             print(f"❌ Failed to cleanup removed wallet caches: {e}")
@@ -2038,80 +1666,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"   ⚠️ Error during async cache cleanup: {e}")
         return cleared
 
-    def _clear_unified_cache_for_address(self, address, unified_cache):
-        """Clear unified-cache entries for one removed address. Returns True if anything was cleared."""
-        if address.startswith(('xpub', 'zpub')) and hasattr(self, 'wallet_api'):
-            return self._clear_unified_cache_for_xpub(address)
-
-        # For regular addresses, clear any cache entries containing the address
-        cleared = False
-        try:
-            # Check all cache types for entries containing this address
-            cache_types = ["address_derivation_cache", "wallet_cache", "balance_cache"]
-            for cache_type in cache_types:
-                try:
-                    if cache_data := unified_cache.get_cache(cache_type):
-                        keys_to_remove = [key for key in cache_data.keys() if address in key]
-                        for key in keys_to_remove:
-                            del cache_data[key]
-                            print(f"      ✅ Cleared {cache_type} entry: {key[:50]}...")
-                            cleared = True
-                        if keys_to_remove:
-                            unified_cache.save_cache(cache_type, cache_data)
-                except Exception as cache_e:
-                    print(f"      ⚠️ Could not clear {cache_type}: {cache_e}")
-
-        except Exception as e:
-            print(f"      ⚠️ Could not clear unified cache for address: {e}")
-        return cleared
-
-    def _clear_unified_cache_for_xpub(self, address):
-        """Clear the three wallet_api caches keyed on an removed XPUB/ZPUB."""
-        cleared = False
-        try:
-            if not hasattr(self.wallet_api, 'unified_cache'):
-                return False
-
-            # Clear optimized balance cache
-            if optimized_cache := self.wallet_api.unified_cache.get_cache("optimized_balance_cache"):
-                cache_key = self.wallet_api._get_optimized_balance_cache_key(address)
-                if cache_key in optimized_cache:
-                    del optimized_cache[cache_key]
-                    self.wallet_api.unified_cache.save_cache("optimized_balance_cache", optimized_cache)
-                    print(f"      ✅ Cleared optimized balance cache for: {address[:20]}...")
-                    cleared = True
-
-            # Clear address derivation cache and general wallet cache for XPUBs/ZPUBs
-            for cache_type, noun in (("address_derivation_cache", "address derivation cache"),
-                                     ("wallet_cache", "wallet cache")):
-                if cache_data := self.wallet_api.unified_cache.get_cache(cache_type):
-                    keys_to_remove = [key for key in cache_data.keys() if address[:20] in key]
-                    for key in keys_to_remove:
-                        del cache_data[key]
-                        print(f"      ✅ Cleared {noun} entry: {key[:50]}...")
-                        cleared = True
-                    if keys_to_remove:
-                        self.wallet_api.unified_cache.save_cache(cache_type, cache_data)
-
-        except Exception as e:
-            print(f"      ⚠️ Could not clear unified cache for XPUB/ZPUB: {e}")
-        return cleared
-
-    def _refresh_wallet_api_after_removal(self, removed_addresses):
-        """Force re-derivation for any remaining XPUBs when an extended key was removed."""
-        try:
-            # Check if any of the removed addresses were XPUBs/ZPUBs
-            if (hasattr(self, 'wallet_api')
-                    and any(addr.startswith(('xpub', 'zpub')) for addr in removed_addresses)):
-                print("   ⚙️ Triggering wallet API refresh for remaining addresses...")
-                # This will force re-derivation of addresses for remaining XPUBs
-                if hasattr(self.wallet_api, '_reinitialize_cache'):
-                    self.wallet_api._reinitialize_cache()
-                    return True
-        except Exception as e:
-            print(f"   ⚠️ Could not trigger wallet API refresh: {e}")
-        return False
-    
     def _reinitialize_after_config_change(self, old_config=None):
         """Reinitialize components after configuration changes."""
         # Update translations
@@ -2161,50 +1715,30 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             threading.Thread(target=_restart_worker, daemon=True).start()
         
-        # Reinitialize image renderer with new config
-        self.image_renderer = ImageRenderer(self.config, self.translations)
-        
-        # Reinitialize API clients
+        # A setting that alters the image has already had its renderer built by
+        # _on_config_change. Building one loads fonts and opens HTTP sessions,
+        # so it is only done for settings that path leaves alone.
+        if self.image_renderer.config != self.config:
+            self.image_renderer = ImageRenderer(self.config, self.translations)
+
         self._init_api_clients()
-        
-        # Only invalidate cached image if the config actually affects image generation
-        # Language changes, layout changes, etc. need image regeneration
-        # But other changes like API settings don't require image invalidation
-        image_affecting_changes = False
-        if old_config and self.config:
-            image_affecting_settings = [
-                'language', 'prioritize_large_scaled_meme',
-                'display_width', 'display_height', 'show_btc_price_block',
-                'btc_price_currency', 'show_bitaxe_block', 'show_wallet_balances_block',
-                'wallet_balance_unit', 'wallet_balance_currency', 'color_mode_dark',
-                'moscow_time_unit', 'show_donation_block'
-            ]
-            
-            for setting in image_affecting_settings:
-                if old_config.get(setting) != self.config.get(setting):
-                    image_affecting_changes = True
-                    print(f"⚙️ Image-affecting setting changed: {setting}")
-                    break
-        
-        if image_affecting_changes:
-            self.image_is_current = False
-    
-    def _on_config_file_changed(self, new_config=None):
+
+    def _on_config_file_changed(self, _new_config=None):
         """Handle configuration file changes (external edits)."""
         print("📝 Configuration file changed externally - reloading...")
         
-        # Store old config for comparison
-        old_config = dict(self.config) if hasattr(self, 'config') else None
-        
-        # Update local config reference
+        # Taken first: _on_config_change adopts the new config, and everything
+        # after it still has to compare against the one being replaced.
+        old_config = dict(self.config)
+        # A snapshot, not the manager's own dict: that one is edited in place, and
+        # a renderer holding it could not be told apart from an up-to-date one.
+        self._on_config_change(self.config_manager.get_current_config())
+
         self.config = self.config_manager.get_current_config()
-        
-        # Update auth manager config
         self.auth_manager.config = self.config
-        
+
         # Clean up cache for removed wallet addresses before reinitializing
-        if old_config:
-            self._cleanup_removed_wallet_caches(old_config, self.config)
+        self._cleanup_removed_wallet_caches(old_config, self.config)
         
         # Reinitialize components
         self._reinitialize_after_config_change(old_config)
@@ -2586,23 +2120,18 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
                 # Generate images with the cached meme
                 self.image_renderer._donation_data = self._get_active_donation()
-                precached_price, precached_bitaxe, precached_fee, _, precached_network = self._get_precached_data()
+                precached = self._get_precached_data()
                 web_img, eink_img, meme_path = self.image_renderer.render_dual_images_with_cached_meme(
                     self.current_block_height,
                     self.current_block_hash,
                     self.current_meme_path,
                     mempool_api=self.mempool_api,
-                    precached_price=precached_price,
-                    precached_bitaxe=precached_bitaxe,
-                    precached_fee=precached_fee,
-                    precached_network=precached_network
+                    **precached
                 )
 
-                # Cache in RAM and save to disk in background
-                self._cache_web_image(web_img)
+                self._publish_web_image(web_img)
                 if eink_img is not None:
                     self._write_eink_image(eink_img)
-                self._save_images_to_disk(web_img, None)  # eink already saved above
 
                 # Update cache metadata (deferred to reduce SD writes)
                 self.image_is_current = True
@@ -2610,11 +2139,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
                 # Display on e-Paper if enabled
                 if self.e_ink_enabled:
-                    threading.Thread(
-                        target=self._display_on_epaper_async,
-                        args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
-                        daemon=True
-                    ).start()
+                    self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
 
                 # Push fresh image to connected web clients from RAM cache
                 try:
@@ -2624,15 +2149,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                     print(f"⚠️ Failed to send image to web clients: {e}")
 
                 # Start async wallet refresh in background
-                if self.config.get("show_wallet_balances_block", True):
-                    try:
-                        threading.Thread(
-                            target=self._safe_wallet_refresh_thread,
-                            args=(self.current_block_height, self.current_block_hash, False),
-                            daemon=True
-                        ).start()
-                    except Exception as proc_e:
-                        print(f"❌ Failed to start wallet refresh thread: {proc_e}")
+                self._start_wallet_refresh(self.current_block_height)
 
                 # Re-build pre-rendered next-block image with updated settings
                 threading.Thread(target=self._prerender_next_block, daemon=True).start()
@@ -2696,11 +2213,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self._write_eink_image(eink_img)
 
             # Display on e-Paper in background thread
-            threading.Thread(
-                target=self._display_on_epaper_async,
-                args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
-                daemon=True
-            ).start()
+            self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
 
             # Rebuild the next-block image for the mode now in force, so the
             # block is served from the cache instead of waiting on a render.
@@ -2833,17 +2346,18 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         return store is not None and store.is_enabled()
 
     def _write_rendered_image(self, pil_image, path, **save_kwargs):
-        """Persist a rendered image, sealed when Tang is on.
+        """Encode a rendered image and persist it, sealed when Tang is on.
 
         Encoding goes through a buffer because a sealed file has to be written
         as bytes; PIL infers the format from the file extension, so callers
         pass it explicitly here.
         """
-        import io
         buffer = io.BytesIO()
         pil_image.save(buffer, **save_kwargs)
-        data = buffer.getvalue()
+        self._write_image_bytes(buffer.getvalue(), path)
 
+    def _write_image_bytes(self, data, path):
+        """Persist encoded image bytes, sealed when Tang is on."""
         if self._sealing_active():
             # Best effort while Tang is down: the image is already in RAM and
             # being served, so a skipped write only costs a re-render after a
@@ -2855,7 +2369,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         else:
             with open(path, 'wb') as f:
                 f.write(data)
-        return data
 
     def _read_rendered_image(self, path):
         """Bytes of a rendered image, opening it if sealed. None when absent."""
@@ -3010,67 +2523,49 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         if blocks:
             self.socketio.emit('found_blocks_updated', {'blocks': blocks}, room='authenticated')
 
-    def _safe_wallet_refresh_thread(self, block_height, block_hash, startup_mode=False):
-        """Safe wallet refresh that runs in thread but uses subprocess for actual work."""
+    def _start_wallet_refresh(self, block_height):
+        """Re-read the watched balances in the background, if they are shown."""
+        if not self.config.get("show_wallet_balances_block", True):
+            return
+        if self.image_renderer.wallet_api.scan_in_progress():
+            return
+        threading.Thread(target=self._refresh_wallet_balances,
+                         args=(block_height,), daemon=True).start()
+
+    def _refresh_wallet_balances(self, block_height):
+        """Scan the watched balances for one block.
+
+        Uses the renderer's own client, which remembers which block it scanned
+        last and holds the lock that keeps two scans from running at once. The
+        client persists a good result itself and returns an error dict for
+        anything else, so there is nothing to store here.
+        """
         try:
-            self._run_wallet_refresh_process(block_height, block_hash, startup_mode)
-        except Exception as e:
-            print(f"❌ [THREAD] Error in safe wallet refresh: {e}")
-            traceback.print_exc()
-
-    def _run_wallet_refresh_process(self, block_height, block_hash, startup_mode=False):
-        """Run wallet refresh in separate process to avoid gunicorn timeouts."""
-        try:
-            from lib.image_renderer import ImageRenderer
-            from utils.translations import translations
-
-            config = self.config_manager.get_current_config()
-            image_renderer = ImageRenderer(config, translations)
-            
-            fresh_wallet_data = image_renderer.wallet_api.fetch_wallet_balances(startup_mode=startup_mode, current_block=block_height)
-
-            # fetch_wallet_balances() already persists the result itself on success
-            # (see update_cache() call at the end of that method) and deliberately
-            # skips persisting when it returns an {"error": ...} dict — e.g. it lost
-            # the non-blocking fetch lock to a concurrent call, or this block was
-            # already scanned. Blindly re-persisting here regardless of outcome used
-            # to overwrite a good cache with that near-empty error dict whenever the
-            # fetch was skipped, which could pin a newly-added wallet's balance at 0
-            # indefinitely if its real scan kept losing that race.
-            if not isinstance(fresh_wallet_data, dict) or fresh_wallet_data.get('error'):
+            wallet_api = self.image_renderer.wallet_api
+            before = (wallet_api.get_cached_wallet_balances() or {}).get("total_btc") or 0
+            fresh = wallet_api.fetch_wallet_balances(current_block=block_height)
+            if not isinstance(fresh, dict) or fresh.get('error'):
                 return
-
-            cached_wallet_data = image_renderer.wallet_api.get_cached_wallet_balances()
-            if not isinstance(cached_wallet_data, dict):
-                cached_wallet_data = {}
-
-            fresh_btc = fresh_wallet_data.get("total_btc", 0)
-            cached_btc = cached_wallet_data.get("total_btc", 0)
-
-            if fresh_btc != cached_btc:
-                print(f"⚙️ Wallet balance changed: {cached_btc:.8f} → {fresh_btc:.8f} BTC")
-
+            after = fresh.get("total_btc") or 0
+            if after != before:
+                print(f"⚙️ Wallet balance changed: {before:.8f} → {after:.8f} BTC")
         except Exception as e:
             print(f"❌ Wallet refresh failed: {e}")
             traceback.print_exc()
 
     def _cache_web_image(self, img):
-        """Cache a PIL web image as a ready-to-emit base64 data URI string."""
-        if img is None:
-            return
-        buf = io.BytesIO()
-        img.save(buf, format='PNG', compress_level=1)
-        self._cached_web_image_base64 = (
-            f'data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}'
-        )
+        """Cache a PIL web image as a ready-to-emit base64 data URI string.
 
-    def _encode_pil_to_base64(self, img):
-        """Encode a PIL image to a base64 data URI string without caching."""
+        Returns the PNG bytes, so that persisting the same image does not have
+        to encode it a second time.
+        """
         if img is None:
             return None
         buf = io.BytesIO()
         img.save(buf, format='PNG', compress_level=1)
-        return f'data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}'
+        png = buf.getvalue()
+        self._cached_web_image_base64 = f'data:image/png;base64,{base64.b64encode(png).decode()}'
+        return png
 
     def _get_web_image_base64(self):
         """Get the web image as base64 data URI, from RAM cache or disk fallback."""
@@ -3085,23 +2580,28 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             return data
         return None
 
-    def _save_images_to_disk(self, web_img, eink_img):
-        """Save images to disk in background for crash recovery persistence."""
-        def _save():
-            try:
-                if web_img is not None:
-                    self._write_rendered_image(web_img, self.current_image_path, format='PNG', compress_level=1)
-                    if _WEBP_ENCODING_OK:
-                        try:
-                            self._write_rendered_image(web_img, self.current_webp_image_path, format='WEBP', quality=82, method=4)
-                        except Exception:
-                            with contextlib.suppress(OSError):
-                                os.remove(self.current_webp_image_path)
-                if eink_img is not None:
-                    self._write_eink_image(eink_img)
-            except Exception as e:
-                print(f"⚠️ Background image save failed: {e}")
-        threading.Thread(target=_save, daemon=True).start()
+    def _write_web_image(self, web_img, png):
+        """Write the web image as PNG, and as WebP where Pillow can encode it."""
+        try:
+            self._write_image_bytes(png, self.current_image_path)
+            if _WEBP_ENCODING_OK:
+                try:
+                    self._write_rendered_image(web_img, self.current_webp_image_path, format='WEBP', quality=82, method=4)
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        os.remove(self.current_webp_image_path)
+        except Exception as e:
+            print(f"⚠️ Background image save failed: {e}")
+
+    def _publish_web_image(self, web_img):
+        """Serve this web image from RAM now and persist it in the background.
+
+        The copy on disk is only there for a restart to come back to.
+        """
+        if web_img is None:
+            return
+        png = self._cache_web_image(web_img)
+        threading.Thread(target=self._write_web_image, args=(web_img, png), daemon=True).start()
 
     def _prerender_next_block(self):
         """Pre-render the dashboard image for the expected next block.
@@ -3127,7 +2627,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             # Skip if already pre-rendered for this height with valid data
             if (self._prerendered['block_height'] == next_height
-                    and self._prerendered['web_base64']
+                    and self._prerendered['web_img'] is not None
                     and self._prerendered.get('mode_signature') == mode_signature):
                 return
 
@@ -3156,7 +2656,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                     self._precache['selected_block_types'] = None
 
             # Gather pre-cached data (filtered to pre-selected types when applicable)
-            precached_price, precached_bitaxe, precached_fee, _, precached_network = self._get_precached_data()
+            precached = self._get_precached_data()
 
             # Use a deterministic placeholder hash for the decorative frame
             placeholder_hash = "0" * 64
@@ -3174,24 +2674,17 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 next_height,
                 placeholder_hash,
                 mempool_api=self.mempool_api,
-                startup_mode=True,
                 override_content_path=precached_meme,
                 # Pass pre-selected types only when the list is non-empty; an empty list or
                 # None lets render_dual_images run _preselect_info_blocks itself.
                 preserve_info_blocks=precached_selected or None,
-                precached_price=precached_price,
-                precached_bitaxe=precached_bitaxe,
-                precached_fee=precached_fee,
-                precached_block_height=next_height,
-                precached_network=precached_network,
-                skip_hash_frame=True
+                skip_hash_frame=True,
+                **precached
             )
 
-            # Encode and store in RAM
-            web_base64 = self._encode_pil_to_base64(web_img)
-
+            # Kept as pixels: the hash frame is still to be drawn, and encoding
+            # before that would be work thrown away.
             self._prerendered['block_height'] = next_height
-            self._prerendered['web_base64'] = web_base64
             self._prerendered['eink_img'] = eink_img
             self._prerendered['web_img'] = web_img
             self._prerendered['meme_path'] = content_path
@@ -3228,7 +2721,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         Returns True if pre-rendered image was used, False otherwise.
         """
         pr = self._prerendered
-        if pr['block_height'] != block_height or not pr['web_base64']:
+        if pr['block_height'] != block_height or pr['web_img'] is None:
             return False
 
         # Do not use pre-rendered images produced under a different layout mode.
@@ -3251,10 +2744,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         print(f"⚡ Using pre-rendered image for block {block_height} (ready {age:.1f}s ago)")
 
         # Patch hash frame onto pre-rendered images (fast ~10ms per image)
-        web_img_patched = pr['web_img'].copy() if pr['web_img'] is not None else None
-        if web_img_patched is not None:
-            self.image_renderer._apply_layout_settings()
-            self.image_renderer.patch_hash_frame_on_image(web_img_patched, block_hash, web_quality=True)
+        web_img_patched = pr['web_img'].copy()
+        self.image_renderer._apply_layout_settings()
+        self.image_renderer.patch_hash_frame_on_image(web_img_patched, block_hash, web_quality=True)
 
         eink_img_patched = None
         if self.e_ink_enabled and pr['eink_img'] is not None:
@@ -3267,10 +2759,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 self.image_renderer.patch_hash_frame_on_image(eink_img_patched, block_hash, web_quality=False)
 
         # Promote to current (with patched hash frame)
-        if web_img_patched is not None:
-            self._cache_web_image(web_img_patched)
-        else:
-            self._cached_web_image_base64 = pr['web_base64']
+        web_png = self._cache_web_image(web_img_patched)
         self.current_meme_path = pr['meme_path']
         self.displayed_info_blocks = pr['displayed_blocks']
 
@@ -3291,46 +2780,23 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # Start e-ink display immediately
         if self.e_ink_enabled and eink_img_patched is not None:
             self._write_eink_image(eink_img_patched)
-            threading.Thread(
-                target=self._display_on_epaper_async,
-                args=(self._eink_worker_path(), block_height, block_hash),
-                daemon=True
-            ).start()
+            self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
 
         # Background: save web image + metadata to disk (non-blocking)
         def _persist():
-            if web_img_patched is not None:
-                try:
-                    self._write_rendered_image(web_img_patched, self.current_image_path, format='PNG', compress_level=1)
-                except Exception as e:
-                    print(f"⚠️ Background web image save failed: {e}")
-                if _WEBP_ENCODING_OK:
-                    try:
-                        self._write_rendered_image(web_img_patched, self.current_webp_image_path, format='WEBP', quality=82, method=4)
-                    except Exception:
-                        with contextlib.suppress(OSError):
-                            os.remove(self.current_webp_image_path)
+            self._write_web_image(web_img_patched, web_png)
             self._deferred_save_cache_metadata()
         threading.Thread(target=_persist, daemon=True).start()
 
         # Clear pre-rendered state
         pr['block_height'] = None
-        pr['web_base64'] = None
         pr['eink_img'] = None
         pr['web_img'] = None
 
         # Background: pre-render next block and wallet refresh
         def _post_block_tasks():
             self._prerender_next_block()
-
-            # Start wallet refresh
-            if self.config.get("show_wallet_balances_block", True):
-                with contextlib.suppress(Exception):
-                    threading.Thread(
-                        target=self._safe_wallet_refresh_thread,
-                        args=(block_height, block_hash, False),
-                        daemon=True
-                    ).start()
+            self._start_wallet_refresh(block_height)
 
         threading.Thread(target=_post_block_tasks, daemon=True).start()
         return True
@@ -3343,7 +2809,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         self.image_renderer._donation_data = self._get_active_donation()
 
         # 🚀 Get pre-cached data for instant image generation
-        precached_price, precached_bitaxe, precached_fee, precached_block_height, precached_network = self._get_precached_data()
+        precached = self._get_precached_data()
         
         # Decide whether to use cached meme or pick a new one
         if use_new_meme or not hasattr(self, 'current_meme_path') or not self.current_meme_path or not os.path.exists(self.current_meme_path):
@@ -3352,20 +2818,14 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 block_height,
                 block_hash,
                 mempool_api=self.mempool_api,
-                startup_mode=True,  # Use cached wallet data for instant response
-                override_content_path=None,
-                precached_price=precached_price,  # Use pre-cached price
-                precached_bitaxe=precached_bitaxe,  # Use pre-cached Bitaxe
-                precached_fee=precached_fee,  # Use pre-cached fee
-                precached_block_height=precached_block_height,  # Use pre-cached block height
-                precached_network=precached_network  # Use pre-cached network stats
+                **precached
             )
             # Cache the selected meme and displayed blocks for this block
             self.current_meme_path = content_path
             self.displayed_info_blocks = displayed_blocks
             # Cache current Bitaxe state if displayed
-            if 'bitaxe' in displayed_blocks and precached_bitaxe:
-                self.displayed_bitaxe_data = precached_bitaxe
+            if 'bitaxe' in displayed_blocks and precached['precached_bitaxe']:
+                self.displayed_bitaxe_data = precached['precached_bitaxe']
         else:
             print(f"🎭 Using cached meme for consistency: {os.path.basename(self.current_meme_path)}")
             web_img, eink_img, content_path = self.image_renderer.render_dual_images_with_cached_meme(
@@ -3373,10 +2833,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 block_hash,
                 self.current_meme_path,
                 mempool_api=self.mempool_api,
-                precached_price=precached_price,
-                precached_bitaxe=precached_bitaxe,
-                precached_fee=precached_fee,
-                precached_network=precached_network
+                **precached
             )
         
         # Save images: cache in RAM instantly, persist to disk in background
@@ -3387,14 +2844,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             return  # Abort - newer block already processed
         
         try:
-            # Cache web image in RAM for instant serving to web clients
-            self._cache_web_image(web_img)
+            self._publish_web_image(web_img)
             # E-ink display subprocess needs file on disk — save synchronously
             if eink_img is not None:
                 self._write_eink_image(eink_img)
-            # Web image only needed on disk for crash recovery — save in background (PNG + WebP)
-            if web_img is not None:
-                self._save_images_to_disk(web_img, None)
             print(f"💾 Images cached for block {block_height}")
         except Exception as e:
             print(f"❌ Failed to save images: {e}")
@@ -3419,31 +2872,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             current_eink_height = getattr(self, 'last_eink_block_height', 0) or 0
             if (int(block_height or 0) != int(current_eink_height) or force_eink
                     or getattr(self, '_display_fault', None)):
-                threading.Thread(
-                    target=self._display_on_epaper_async,
-                    args=(self._eink_worker_path(), block_height, block_hash),
-                    daemon=True
-                ).start()
+                self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
         
-        # Start wallet refresh in background (lower priority)
-        def start_wallet_refresh():
-            """Start wallet refresh in background."""
-            if self.config.get("show_wallet_balances_block", True):
-                # Check if wallet refresh is already in progress (prevent concurrent scans)
-                if (hasattr(self.image_renderer, 'wallet_api')
-                        and hasattr(self.image_renderer.wallet_api, '_fetch_lock')
-                        and self.image_renderer.wallet_api._fetch_lock.locked()):
-                    return
-                
-                threading.Thread(
-                    target=self._safe_wallet_refresh_thread,
-                    args=(block_height, block_hash, False),
-                    daemon=True
-                ).start()
-        
-        # Schedule wallet refresh to run after a short delay to prioritize e-ink
-        threading.Thread(target=start_wallet_refresh, daemon=True).start()
-        
+        self._start_wallet_refresh(block_height)
+
         # Pre-render next block's image in background
         threading.Thread(target=self._prerender_next_block, daemon=True).start()
         
@@ -3678,15 +3110,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             max_retries = 3
             for attempt in range(1, max_retries + 1):
                 try:
-                    # Check if any gap limit detection is currently running
-                    active_bootstrap = False
-                    if hasattr(self, 'wallet_api') and hasattr(self.wallet_api, '_active_gap_limit_detection'):
-                        active_bootstrap = len(self.wallet_api._active_gap_limit_detection) > 0
-
-                    if active_bootstrap:
-                        print(f"⏳ Bootstrap detection running - using cached wallet data (attempt {attempt})")
-
-                    if img := self._generate_new_image(
+                    if self._generate_new_image(
                         block_height, block_hash, use_new_meme=True
                     ):
                         with self.app.app_context():

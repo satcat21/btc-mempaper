@@ -616,14 +616,6 @@ setInterval(() => {
     }
 }, 10000); // Check every 10 seconds
 
-// Manual reconnection button (if connection completely fails)
-function forceReconnect() {
-    socket.disconnect();
-    setTimeout(() => {
-        socket.connect();
-    }, 1000);
-}
-
 // Force refresh current dashboard image
 function refreshCurrentImage() {
     const dashboardImg = document.getElementById("dashboard");

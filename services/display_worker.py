@@ -179,11 +179,8 @@ class DisplayWorkerMixin:
                 if getattr(self, '_pending_eink_refresh', False):
                     self._pending_eink_refresh = False
                     print(f"📌 Executing pending e-ink refresh...")
-                    threading.Thread(
-                        target=self._display_on_epaper_async,
-                        args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
-                        daemon=True
-                    ).start()
+                    self._display_on_epaper_async(self._eink_worker_path(),
+                                                  self.current_block_height, self.current_block_hash)
 
         try:
             threading.Thread(target=display_in_worker, daemon=True).start()

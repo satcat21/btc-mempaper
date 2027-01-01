@@ -209,22 +209,6 @@ class MempoolAPI:
             print(f"Error getting block info, using fallback: {e}")
             return self.fallback_data.copy()
     
-    def format_block_height(self, raw_height):
-        """
-        Format block height for display (add thousand separators).
-        
-        Args:
-            raw_height (str): Raw block height string
-            
-        Returns:
-            str: Formatted block height
-        """
-        try:
-            height_int = int(raw_height)
-            return f"{height_int:,}".replace(",", ".")
-        except (ValueError, TypeError):
-            return str(raw_height)
-    
     def _fetch_fees(self, path):
         """One fee endpoint, decoded. Raises like any other call in here."""
         response = self._get(f"{self.base_url}{path}", 10)

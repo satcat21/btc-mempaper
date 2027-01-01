@@ -3,7 +3,6 @@ and captive-portal DNS, the onboarding e-ink screens, and the recovery
 monitor that brings the radio back after a dropout.
 """
 
-import hashlib
 import json
 import os
 import secrets
@@ -1438,8 +1437,7 @@ class WifiHotspotMixin:
                 web_img, _ = render_connected_screen(access_url, self.config, timeout_seconds=60,
                                                      eink=False, translations=self.translations)
                 if web_img:
-                    self._save_images_to_disk(web_img, None)
-                    self._cache_web_image(web_img)
+                    self._publish_web_image(web_img)
                     print('📺 Connected screen also set as web dashboard image')
             except Exception:
                 pass  # non-fatal — web image is cosmetic

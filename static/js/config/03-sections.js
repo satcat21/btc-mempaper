@@ -3873,9 +3873,6 @@ function _startSystemUpdate(btn, endpoint, heading_) {
         });
 }
 
-// (removed — user management is now inline in the General section)
-function renderUserManagementSection(grid) { /* no-op */ }
-
 // ── Update Available Indicator ───────────────────────────────────────
 function _showUpdateNavIndicator(hasUpdate, latestTag) {
     const pill = document.querySelector('.section-nav-pill[data-target="section-updates"]');

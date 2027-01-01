@@ -6,7 +6,6 @@ from flask import jsonify
 from flask import redirect
 from flask import render_template
 from flask import request
-from flask import session
 from flask import url_for
 from lib.image_renderer import ImageRenderer
 from utils.translations import translations
