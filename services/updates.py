@@ -1,5 +1,6 @@
 """Scheduled software updates and the deferred Pillow rebuild.
 """
+from services.software_update import changed_dependencies
 from utils.apt_run import (PILLOW_NATIVE_DEPS, flag_pillow_rebuild, installed_versions,
                            refresh_root_helpers, remount_for_apt, restore_mounts, run_apt_step)
 from utils.paths import PROJECT_ROOT
@@ -539,28 +540,8 @@ class UpdateSchedulerMixin:
                         else:
                             print(f"🔄 Auto-update: upgrading from {current_tag} to {latest_tag}...")
 
-                            deps_changed = False
-                            apt_deps_changed = False
-                            pillow_changed = False
-                            try:
-                                diff_result = subprocess.run(
-                                    ['git', 'diff', '--name-only', 'HEAD', f'refs/tags/{latest_tag}', '--',
-                                     'requirements.txt', 'apt-requirements.txt'],
-                                    cwd=project_dir, capture_output=True, text=True
-                                )
-                                changed_files = diff_result.stdout.strip()
-                                deps_changed = 'requirements.txt' in changed_files
-                                apt_deps_changed = 'apt-requirements.txt' in changed_files
-                                if deps_changed:
-                                    import re
-                                    diff_content = subprocess.run(
-                                        ['git', 'diff', 'HEAD', f'refs/tags/{latest_tag}', '--', 'requirements.txt'],
-                                        cwd=project_dir, capture_output=True, text=True
-                                    )
-                                    pillow_changed = bool(re.search(r'^\+.*pillow==', diff_content.stdout, re.IGNORECASE | re.MULTILINE))
-                            except Exception:
-                                deps_changed = True
-                                apt_deps_changed = True
+                            deps_changed, apt_deps_changed, pillow_changed = (
+                                changed_dependencies(latest_tag))
 
                             subprocess.run(['git', 'reset', '--hard'], cwd=project_dir, capture_output=True, check=True)
                             subprocess.run(['git', 'checkout', f'refs/tags/{latest_tag}'], cwd=project_dir, capture_output=True, check=True)
