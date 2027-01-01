@@ -806,7 +806,9 @@ function createSoftwareUpdateSection() {
         </div>
     `;
     wrapper.appendChild(sshInfo);
-    wrapper.appendChild(_createUpdateNotice(_fillRebuildNotice));
+    const rebuildNotice = _createUpdateNotice(_fillRebuildNotice);
+    rebuildNotice.id = 'rebuild-notice';
+    wrapper.appendChild(rebuildNotice);
 
     formGroup.appendChild(wrapper);
 
@@ -893,6 +895,8 @@ async function _fillRebuildNotice(box) {
     const t = window.translations || {};
     const status = await _fetchUpdateJson('/api/wheels/rebuild-status');
     const pending = status.pending || [];
+    box.replaceChildren();
+    box.hidden = true;
     if (status.running || !pending.length) return;
 
     _showUpdateNotice(box, (t.wheel_pending_body
@@ -908,12 +912,18 @@ async function _fillRebuildNotice(box) {
     box.appendChild(btn);
 }
 
+/** Offer again what a rebuild that just ended has left over. */
+function _refreshRebuildNotice() {
+    const box = document.getElementById('rebuild-notice');
+    if (box) _fillRebuildNotice(box).catch(() => { /* keep the page as it is */ });
+}
+
 async function _startWheelRebuild(box, btn) {
     const t = window.translations || {};
     const confirmed = await showConfirmModal({
         title: t.wheel_pending_start || 'Rebuild packages',
         message: t.wheel_rebuild_keep_powered
-            || 'Please leave the device powered on. An interruption resumes on the next start, but whichever package was building has to be redone.',
+            || 'Please leave the device powered on. After an interruption you have to start the rebuild again here, and the package that was being built starts over.',
         confirmText: t.wheel_pending_start || 'Rebuild packages',
         cancelText: t.cancel || 'Cancel',
         icon: '/static/icons/update.svg'

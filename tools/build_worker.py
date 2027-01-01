@@ -241,6 +241,8 @@ def _do_rebuild(run, job):
     if ok:
         run.event('wheel_ok', f'{spec}: installed a wheel for this CPU', spec=spec)
         return True
+    if _stopping:
+        return False
 
     run.event('source', f'{spec}: building from source, this can take hours',
               spec=spec)
@@ -256,7 +258,7 @@ def _do_rebuild(run, job):
                   + 'the build produced code this CPU still cannot run')
     if ok:
         run.event('built', f'{spec}: built for this CPU', spec=spec)
-    else:
+    elif not _stopping:
         detail = _tail_lines(output)
         run.event('failed', f'{spec}: could not be built - {detail}',
                   spec=spec, detail=detail)
@@ -335,6 +337,10 @@ HANDLERS = {
 }
 
 
+def _report_stop(run):
+    run.event('stopped', 'stopped on request; the queue is kept for next time')
+
+
 def main():
     queue = _read_json(QUEUE_FILE, {})
     jobs = [j for j in queue.get('jobs', []) if j.get('attempts', 0) < MAX_ATTEMPTS]
@@ -359,8 +365,7 @@ def main():
 
     for position, job in enumerate(jobs, start=1):
         if _stopping:
-            run.event('stopped',
-                      'stopped on request; the queue is kept for next time')
+            _report_stop(run)
             break
 
         label = _job_label(job)
@@ -389,6 +394,13 @@ def main():
         except Exception as exc:
             run.log_line(f'{label}: {exc}')
             ok = False
+
+        if _stopping and not ok:
+            # Stopping it says nothing about whether it can be built.
+            job['attempts'] -= 1
+            run.save_queue()
+            _report_stop(run)
+            break
 
         if ok:
             # A skip leaves the virtualenv exactly as it was, so it clears the

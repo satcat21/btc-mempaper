@@ -1,5 +1,7 @@
 """Scheduled software updates and the deferred Pillow rebuild.
 """
+from services.rebuild_queue import (BUILD_UNIT, FLAG_PATH, QUEUE_PATH, pending_rebuilds,
+                                    save_pending, unit_active)
 from services.software_update import changed_dependencies
 from utils.apt_run import (PILLOW_NATIVE_DEPS, flag_pillow_rebuild, installed_versions,
                            refresh_root_helpers, remount_for_apt, restore_mounts, run_apt_step)
@@ -51,7 +53,7 @@ class UpdateSchedulerMixin:
 
         threading.Thread(target=_rebuild, daemon=True).start()
 
-    def _queue_build_unit(self, wanted, flag_path):
+    def _queue_build_unit(self, wanted):
         """Hand the queue to mempaper-build.service. True if it took it.
 
         The queue file is the whole instruction: the sudoers grant covers
@@ -64,10 +66,9 @@ class UpdateSchedulerMixin:
         if not os.path.exists(unit_file):
             return False
 
-        queue_path = os.path.join(PROJECT_ROOT, 'cache', 'build-queue.json')
         try:
-            os.makedirs(os.path.dirname(queue_path), exist_ok=True)
-            with open(queue_path, 'w') as fh:
+            os.makedirs(os.path.dirname(QUEUE_PATH), exist_ok=True)
+            with open(QUEUE_PATH, 'w') as fh:
                 json.dump({'jobs': [{'kind': 'rebuild', 'spec': f'{n}=={v}',
                                      'attempts': a} for n, v, a in wanted],
                            'restart_when_done': True}, fh)
@@ -77,22 +78,22 @@ class UpdateSchedulerMixin:
 
         try:
             result = subprocess.run(
-                ['sudo', '-n', 'systemctl', 'start', 'mempaper-build.service'],
+                ['sudo', '-n', 'systemctl', 'start', BUILD_UNIT],
                 capture_output=True, text=True, timeout=30)
         except Exception as exc:
             print(f"Could not start the build unit: {exc}")
             return False
 
         if result.returncode != 0:
-            # No grant yet, most likely. Leave the flag alone so the in-process
-            # path still runs, and say why rather than failing silently.
+            # No grant yet, most likely. The caller builds in this process
+            # instead; say why rather than failing silently.
             print(f"Build unit refused to start: "
                   f"{(result.stderr or '').strip() or result.returncode}")
             return False
 
         # The worker owns the queue now; two readers of the same work would
         # rebuild the same package twice against one virtualenv.
-        _remove_quietly(flag_path)
+        _remove_quietly(FLAG_PATH)
         print(f"{len(wanted)} package(s) handed to mempaper-build.service")
         return True
 
@@ -108,36 +109,32 @@ class UpdateSchedulerMixin:
 
         Runs in the background: a source build takes tens of minutes per package
         on this hardware and the dashboard has to stay up meanwhile. A package
-        that fails keeps its place in the flag with its attempt count raised, so
-        a transient failure is retried on the next start while one that cannot
-        build here stops after MAX_ATTEMPTS instead of rebuilding every boot.
+        that fails keeps waiting with its attempt count raised, so it can be
+        tried again, while one that cannot build here is no longer offered after
+        MAX_ATTEMPTS.
         """
-        from utils.wheel_platform import REBUILD_FLAG, parse_flag
-
-        flag_path = os.path.join(PROJECT_ROOT, REBUILD_FLAG)
-        if not os.path.exists(flag_path) or not os.path.exists(VENV_PIP):
-            return
-        try:
-            with open(flag_path) as fh:
-                wanted = parse_flag(fh.read())
-        except OSError:
+        wanted = pending_rebuilds()
+        if not wanted or not os.path.exists(VENV_PIP):
             return
 
-        if not wanted:
-            _remove_quietly(flag_path)
-        elif not start:
-            self._report_pending_wheels(wanted)
+        if not start:
+            # The unit outlives a restart of this service, and what it is
+            # working on is not waiting for anyone.
+            if not unit_active():
+                self._report_pending_wheels(wanted)
         # Hand it to the build unit if this device has one. That unit is a
         # control group of its own, so the restart that ends an update cannot
         # kill a build running inside it. A device whose permissions predate the
         # unit builds in this process instead: the same work, with none of the
         # survival.
-        elif not self._queue_build_unit(wanted, flag_path):
+        elif not self._queue_build_unit(wanted):
             from services.wheel_rebuild import WheelRebuild
+            save_pending(wanted)
             # Kept on the app as well as emitted, because a rebuild outlives any
             # one page view: the browser reconnects after the restart that
             # started it, and the reader may reload or come back hours later.
-            rebuild = WheelRebuild(wanted, flag_path, VENV_PIP, self._tell_signed_in)
+            rebuild = WheelRebuild(wanted, FLAG_PATH, VENV_PIP, self._tell_signed_in)
+            self._wheel_rebuild = rebuild
             self._wheel_rebuild_state = rebuild.state
             threading.Thread(target=rebuild.run, daemon=True).start()
 

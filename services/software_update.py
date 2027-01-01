@@ -13,7 +13,8 @@ from utils.mounts import swap_for_build
 from utils.paths import PROJECT_ROOT
 from utils.service_control import restart_service
 from utils.session_emit import emit_to_sessions
-from utils.wheel_platform import REBUILD_FLAG, build_env, format_flag, incompatible_dists
+from services.rebuild_queue import save_pending
+from utils.wheel_platform import build_env, incompatible_dists
 import os
 import re
 import subprocess
@@ -322,13 +323,12 @@ class SoftwareUpdate:
 
         pip can replace a build install.sh made deliberately, which only shows
         in the compiled code. Rebuilding takes tens of minutes per package, so
-        it is left to startup.
+        it waits to be started from the config page.
         """
         try:
             foreign = incompatible_dists()
+            save_pending([(n, v, 0) for n, v, _ in foreign])
             if foreign:
-                with open(os.path.join(PROJECT_ROOT, REBUILD_FLAG), 'w') as f:
-                    f.write(format_flag([(n, v, 0) for n, v, _ in foreign]))
                 self._say('pip', self._text('wheel_rebuild_scheduled',
                                             'Built for a newer CPU than this device; a rebuild is available')
                           + ': ' + ', '.join(n for n, _, _ in foreign))

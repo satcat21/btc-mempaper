@@ -32,6 +32,7 @@ between those is not the device's decision to make on its owner's behalf.
 import collections
 import os
 import platform
+import signal
 import struct
 import subprocess
 import sysconfig
@@ -367,8 +368,11 @@ def rebuild_argv(pip_path, name, version, source=True):
     return argv + [f'{name}=={version}']
 
 
-def rebuild(pip_path, name, version, timeout=5400, on_line=None, source=True):
+def rebuild(pip_path, name, version, timeout=5400, on_line=None, source=True,
+            on_start=None):
     """Rebuild one distribution from source. Returns (ok, tail).
+
+    `on_start` is given a function that ends the build early.
 
     Output is streamed to `on_line` as it arrives rather than collected at the
     end, because a build here runs for hours and a caller with nothing to show
@@ -384,22 +388,33 @@ def rebuild(pip_path, name, version, timeout=5400, on_line=None, source=True):
     try:
         proc = subprocess.Popen(rebuild_argv(pip_path, name, version, source),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, env=env)
+                                text=True, bufsize=1, env=env,
+                                start_new_session=True)
     except Exception as exc:
         return False, str(exc)
 
     timed_out = threading.Event()
 
+    def _stop():
+        # The whole session: the compilers pip started hold its output open,
+        # so without them gone the read loop below would wait for them.
+        try:
+            if hasattr(os, 'killpg'):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+
     def _kill():
         timed_out.set()
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        _stop()
 
     watchdog = threading.Timer(timeout, _kill)
     watchdog.daemon = True
     watchdog.start()
+    if on_start:
+        on_start(_stop)
     try:
         for line in proc.stdout:
             line = line.rstrip()

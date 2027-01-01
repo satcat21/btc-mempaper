@@ -1,8 +1,8 @@
 """Progress and control of the background wheel rebuild.
 """
 from flask import jsonify
+from services.rebuild_queue import BUILD_UNIT, pending_rebuilds, unit_active
 from utils.paths import PROJECT_ROOT
-from utils.wheel_platform import REBUILD_FLAG, parse_flag
 from utils.errors import safe_error
 from utils.route_group import RouteGroup, signed_in
 import json
@@ -11,15 +11,6 @@ import subprocess
 
 routes = RouteGroup()
 register = routes.register
-
-
-def _pending_rebuilds():
-    """The packages waiting for someone to start their rebuild, as name==version."""
-    try:
-        with open(os.path.join(PROJECT_ROOT, REBUILD_FLAG)) as fh:
-            return [f'{name}=={version}' for name, version, _ in parse_flag(fh.read())]
-    except OSError:
-        return []
 
 
 def _rebuild_progress(self):
@@ -40,13 +31,7 @@ def _rebuild_progress(self):
         # after. systemd knows the truth, and the grant to ask it exists
         # for exactly this.
         if status.get('running'):
-            try:
-                probe = subprocess.run(
-                    ['systemctl', 'is-active', 'mempaper-build.service'],
-                    capture_output=True, text=True, timeout=10)
-                status['running'] = probe.stdout.strip() == 'active'
-            except Exception:
-                pass
+            status['running'] = unit_active() is not False
         status['source'] = 'unit'
         return status
     except (OSError, ValueError):
@@ -65,7 +50,7 @@ def wheel_rebuild_status(self):
     reads instead.
     """
     return jsonify({'success': True, **_rebuild_progress(self),
-                    'pending': _pending_rebuilds()})
+                    'pending': [f'{n}=={v}' for n, v, _ in pending_rebuilds()]})
 
 
 @routes.route('/api/wheels/rebuild-now', methods=['POST'])
@@ -81,7 +66,7 @@ def wheel_rebuild_now(self):
     # Two pip runs at once would corrupt the virtualenv they share.
     if getattr(self, '_update_running', False) or _rebuild_progress(self).get('running'):
         return jsonify({'success': False, 'message': 'An update is already in progress'}), 409
-    if not _pending_rebuilds():
+    if not pending_rebuilds():
         return jsonify({'success': False, 'message': 'No package is waiting for a rebuild'}), 409
     try:
         self._start_wheel_rebuild_if_needed(start=True)
@@ -93,23 +78,21 @@ def wheel_rebuild_now(self):
 @routes.route('/api/wheels/stop', methods=['POST'])
 @signed_in
 def wheel_rebuild_stop(self):
-    """Stop a running build and keep what it has already finished.
+    """Stop a running build. What it has not finished waits to be started again.
 
     Without this the only way out of a rebuild measured in hours is to know
-    the queue file's name and have an SSH session, which is not a state to
-    leave anyone in.
+    the unit's name and have an SSH session, which is not a state to leave
+    anyone in.
     """
+    rebuild = getattr(self, '_wheel_rebuild', None)
+    if rebuild is not None:
+        rebuild.stop()
+    # Longer than the unit's own TimeoutStopSec, after which systemd kills it.
     try:
-        subprocess.run(['sudo', '-n', 'systemctl', 'stop',
-                        'mempaper-build.service'],
-                       capture_output=True, timeout=30)
-    except Exception:
-        pass
-    # The queue is what would restart it on the next boot, so stopping the
-    # unit without clearing it only defers the same run.
-    for name in ('cache/build-queue.json', REBUILD_FLAG):
-        try:
-            os.remove(os.path.join(PROJECT_ROOT, name))
-        except OSError:
-            pass
+        subprocess.run(['sudo', '-n', 'systemctl', 'stop', BUILD_UNIT],
+                       capture_output=True, timeout=45)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not stop the build unit: {exc}")
+    if unit_active():
+        return jsonify({'success': False, 'message': 'The rebuild is still running'}), 500
     return jsonify({'success': True})

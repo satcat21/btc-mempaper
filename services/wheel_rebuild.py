@@ -34,6 +34,8 @@ class WheelRebuild:
         self.target = platform_tag()
         self.queue = queue_order(wanted)
         self.last_output_at = 0.0
+        self.stopping = False
+        self._end_build = None
         self.state = {
             'running': True, 'target': self.target, 'total': len(self.queue), 'index': 0,
             'current': None, 'rebuilt': [], 'failed': [], 'log': [], 'events': [],
@@ -44,15 +46,19 @@ class WheelRebuild:
         ordered = list(self.queue)
         rebuilt, failed = [], []
         self._log(f"Rebuilding {len(ordered)} package(s) for {self.target}. This can take "
-                  f"hours; leave the device powered on. An interruption resumes "
-                  f"on the next start, but the package building at the time has "
-                  f"to be redone.")
+                  f"hours; leave the device powered on. After an interruption "
+                  f"it has to be started again, and the package building at the "
+                  f"time has to be redone.")
         self._emit('wheel_rebuild_started', {
             'total': len(ordered), 'target': self.target,
             'packages': [name for name, _, _ in ordered]})
 
         for index, (name, version, _) in enumerate(ordered, start=1):
-            (rebuilt if self._rebuild_package(index, name, version) else failed).append(name)
+            ok = self._rebuild_package(index, name, version)
+            if self.stopping and not ok:
+                self._finish_stopped(rebuilt, failed)
+                return
+            (rebuilt if ok else failed).append(name)
 
         self._log(f"Wheel rebuild finished for {self.target}: "
                   f"{len(rebuilt)} rebuilt, {len(failed)} failed")
@@ -71,8 +77,27 @@ class WheelRebuild:
             except Exception as e:
                 self._log(f"Service restart failed: {e}")
 
+    def stop(self):
+        """End the build in progress. What is left stays in the queue."""
+        self.stopping = True
+        if self._end_build:
+            self._end_build()
+
+    def _build_started(self, end_build):
+        self._end_build = end_build
+        if self.stopping:
+            end_build()
+
+    def _finish_stopped(self, rebuilt, failed):
+        self._log("Stopped on request; what is left is kept for next time")
+        self._emit('stopped', {})
+        self.state.update({'running': False, 'current': None,
+                           'rebuilt': rebuilt, 'failed': failed})
+
     def _rebuild_package(self, index, name, version):
         """Rebuild one package unless that happened already. True if it now suits."""
+        if self.stopping:
+            return False
         progress = {'name': name, 'index': index, 'total': self.state['total']}
         # Rebuilding one package rebuilds its dependencies too, so a package
         # queued earlier may already be correct by the time its turn comes.
@@ -95,6 +120,11 @@ class WheelRebuild:
         self._save_queue()
 
         ok = self._install(name, version, progress)
+        if self.stopping and not ok:
+            # Stopping it says nothing about whether it can be built.
+            self.queue = [(n, v, tries - (n == name)) for n, v, tries in self.queue]
+            self._save_queue()
+            return False
         # Saved after every package, so a restart mid-run keeps the hours spent.
         # A failed one goes to the back of the queue: a restart should spend its
         # time on the packages that can build here.
@@ -120,20 +150,24 @@ class WheelRebuild:
                 self._emit('wheel_rebuild_output', {**progress, 'line': line})
 
         ok, _ = rebuild(self.pip, name, version, source=False,
-                        timeout=WHEEL_FETCH_TIMEOUT, on_line=on_line)
+                        timeout=WHEEL_FETCH_TIMEOUT, on_line=on_line,
+                        on_start=self._build_started)
         if ok and not _is_incompatible(name):
             self._log(f"{name}=={version} now built for {self.target} (published wheel)")
             return True
+        if self.stopping:
+            return False
         if ok:
             self._log(f"The published wheel for {name} still holds code this CPU cannot run")
 
         self._log(f"Building {name}=={version} from source for {self.target} "
                   f"(this can take hours)...")
         ok, output = rebuild(self.pip, name, version, source=True,
-                             timeout=SOURCE_BUILD_TIMEOUT, on_line=on_line)
+                             timeout=SOURCE_BUILD_TIMEOUT, on_line=on_line,
+                             on_start=self._build_started)
         if ok:
             self._log(f"{name}=={version} now built for {self.target} (built here)")
-        else:
+        elif not self.stopping:
             self._log(f"Could not rebuild {name}=={version}: "
                       f"{output.strip()[-300:] or 'no output captured'}")
         return ok
@@ -147,7 +181,7 @@ class WheelRebuild:
         self._save_queue()
 
     def _save_queue(self):
-        """Persist what is left, so an interruption resumes rather than restarts."""
+        """Persist what is left, so that an interruption loses only the current build."""
         try:
             if self.queue:
                 with open(self.flag_path, 'w') as fh:

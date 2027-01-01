@@ -352,6 +352,7 @@ btc-mempaper/
 |   |-- recovery.py              Power-cycle detection and factory reset
 |   |-- display_worker.py        The persistent e-ink worker subprocess
 |   |-- caching.py               Cached images, precache loop, prerendering
+|   |-- rebuild_queue.py         Packages waiting for a rebuild (no mixin)
 |   |-- updates.py               Scheduled updates, deferred Pillow rebuild
 |   |-- wheel_rebuild.py         Rebuilding packages for this CPU (no mixin)
 |   |-- mempool_check.py         The mempool connection test (no mixin)

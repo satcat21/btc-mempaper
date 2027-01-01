@@ -371,7 +371,7 @@ When automatic updates are enabled, mempaper checks for new releases at the conf
 
 This section also shows two notices when there is something to report:
 
-- **Packages built for a newer processor.** mempaper lists them and waits. **Rebuild packages** starts the rebuild, which can take hours.
+- **Packages built for a newer processor.** mempaper lists them and waits. **Rebuild packages** starts the rebuild, which can take hours. After **Stop rebuilding** or a power cut, the unfinished packages are listed again.
 - **Failed startup check.** The firewall (`nft`) or DHCP (`dnsmasq`) program rejects what mempaper passes it, so the Wi-Fi setup hotspot may not work.
 
 ---

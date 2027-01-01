@@ -592,7 +592,7 @@ function setupConfigSocketHandlers() {
         const warnLine = document.createElement('div');
         warnLine.style.cssText = 'margin-top:6px;font-weight:600;';
         warnLine.textContent = t.wheel_rebuild_keep_powered
-            || 'Please leave the device powered on. An interruption resumes on the next start, but whichever package was building has to be redone.';
+            || 'Please leave the device powered on. After an interruption you have to start the rebuild again here, and the package that was being built starts over.';
 
         const details = document.createElement('button');
         details.type = 'button';
@@ -690,6 +690,7 @@ function setupConfigSocketHandlers() {
     // still describes the run before it.
     const WHEEL_START_GRACE_MS = 60000;
     let _wheelStartDeadline = 0;
+    let _wheelRunWatched = false;
 
     async function _fetchWheelStatus() {
         try {
@@ -722,6 +723,7 @@ function setupConfigSocketHandlers() {
             current: d.current,
         };
         if (d.running) {
+            _wheelRunWatched = true;
             if (!_wheelToast) _showWheelToast(d.total || 0);
             if (d.current) _setWheelProgressLine(d.current, d.index, d.total);
         } else {
@@ -738,6 +740,8 @@ function setupConfigSocketHandlers() {
         _wheelToast = null;
         clearInterval(_wheelPollTimer);
         _wheelPollTimer = null;
+        if (_wheelRunWatched) _refreshRebuildNotice();
+        _wheelRunWatched = false;
     }
 
     function _startWheelPolling() {
@@ -750,6 +754,7 @@ function setupConfigSocketHandlers() {
         _wheelSeen = 0;
         _wheelLog = [];
         _wheelProgress = { index: 0, total: 0, current: null };
+        _wheelRunWatched = true;
         _wheelStartDeadline = Date.now() + WHEEL_START_GRACE_MS;
         openWheelRebuildModal();
         _startWheelPolling();
@@ -764,9 +769,12 @@ function setupConfigSocketHandlers() {
         const t = window.translations || {};
         btn.disabled = true;
         try {
-            await fetch('/api/wheels/stop', { method: 'POST' });
             _appendWheelLog(t.wheel_rebuild_stopping || 'Stopping...');
+            const resp = await fetch('/api/wheels/stop', { method: 'POST' });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            _wheelStartDeadline = 0;
         } catch (e) {
+            _appendWheelLog(`${t.wheel_stop_failed || 'Could not stop the rebuild'}: ${e.message}`);
             btn.disabled = false;
         }
         _pollWheelStatus();
