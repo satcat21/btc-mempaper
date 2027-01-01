@@ -247,6 +247,12 @@ class CachingMixin:
     # Last reachability answer, so only changes reach the log.
     _tang_reachable = None
 
+    def tang_server_lost(self):
+        """True while sealed data is open but the server that unseals it is away."""
+        store = getattr(self, 'tang_store', None)
+        return (self._tang_reachable is False and store is not None
+                and store.is_enabled() and store.is_ready())
+
     def _check_tang_reachable(self):
         """Warn while the Tang server is away but the store is still open.
 
@@ -266,6 +272,7 @@ class CachingMixin:
         """
         store = getattr(self, 'tang_store', None)
         if store is None or not store.is_enabled() or not store.is_ready():
+            self._tang_reachable = None
             return
 
         try:

@@ -806,6 +806,7 @@ function createSoftwareUpdateSection() {
         </div>
     `;
     wrapper.appendChild(sshInfo);
+    wrapper.appendChild(_createUpdateNotice(_fillRebuildNotice));
 
     formGroup.appendChild(wrapper);
 
@@ -863,6 +864,82 @@ function createSoftwareUpdateSection() {
     });
 
     return formGroup;
+}
+
+/** A box that stays hidden until `fill(box)` finds something to report. */
+function _createUpdateNotice(fill) {
+    const box = document.createElement('div');
+    box.className = 'form-info-box update-notice';
+    box.hidden = true;
+    fill(box).catch(() => { /* nothing known, so nothing to report */ });
+    return box;
+}
+
+function _showUpdateNotice(box, text, items) {
+    const message = document.createElement('div');
+    message.textContent = text;
+    const list = document.createElement('ul');
+    items.forEach(item => {
+        const row = document.createElement('li');
+        row.textContent = item;
+        list.appendChild(row);
+    });
+    box.append(message, list);
+    box.hidden = false;
+}
+
+/** Packages built for a newer processor, with the button that rebuilds them. */
+async function _fillRebuildNotice(box) {
+    const t = window.translations || {};
+    const status = await _fetchUpdateJson('/api/wheels/rebuild-status');
+    const pending = status.pending || [];
+    if (status.running || !pending.length) return;
+
+    _showUpdateNotice(box, (t.wheel_pending_body
+        || '{count} package(s) were built for a newer processor than this device has. mempaper may run with them, but it can also crash without a message. Rebuilding them on this device fixes that and can take hours.')
+        .replace('{count}', pending.length), pending);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'update-install-btn';
+    btn.textContent = t.wheel_pending_start || 'Rebuild packages';
+    btn.addEventListener('click', () => _startWheelRebuild(box, btn));
+    _registerUpdateLockable(btn);
+    box.appendChild(btn);
+}
+
+async function _startWheelRebuild(box, btn) {
+    const t = window.translations || {};
+    const confirmed = await showConfirmModal({
+        title: t.wheel_pending_start || 'Rebuild packages',
+        message: t.wheel_rebuild_keep_powered
+            || 'Please leave the device powered on. An interruption resumes on the next start, but whichever package was building has to be redone.',
+        confirmText: t.wheel_pending_start || 'Rebuild packages',
+        cancelText: t.cancel || 'Cancel',
+        icon: '/static/icons/update.svg'
+    });
+    if (!confirmed) return;
+
+    btn.disabled = true;
+    try {
+        const resp = await fetch('/api/wheels/rebuild-now', { method: 'POST' });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+        box.hidden = true;
+        window.watchStartedRebuild?.();
+    } catch (e) {
+        btn.disabled = false;
+        window.showNotification(`${t.wheel_pending_failed || 'Could not start the rebuild'}: ${e.message}`, 'error');
+    }
+}
+
+/** System programs that reject what the setup hotspot passes them. */
+async function _fillDependencyNotice(box) {
+    const { issues = [] } = await _fetchUpdateJson('/api/system/dependency-status');
+    if (!issues.length) return;
+    _showUpdateNotice(box, window.translations?.system_deps_warning
+        || 'A check at startup failed, so the Wi-Fi setup hotspot may not work:',
+        issues.map(issue => `${issue.name}: ${issue.detail}`));
 }
 
 // Whether pressing Install would change anything, and saying so before it is
@@ -1707,6 +1784,7 @@ function _initTangToggleWatch() {
             if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
             if (window.currentConfig) window.currentConfig.tang_enabled = false;
+            _showTangWarning(false);
             const summary = data.deleted
                 ? `${data.deleted} sealed file(s) deleted.`
                 : `${data.unsealed || 0} file(s) decrypted and kept.`;
@@ -1826,7 +1904,7 @@ function createSystemUpdateSection() {
 
     fullRow.appendChild(fullHint);
     fullRow.appendChild(fullBtn);
-    wrapper.appendChild(fullRow);
+    wrapper.append(fullRow, _createUpdateNotice(_fillDependencyNotice));
 
     // Every package the simulation named, grouped by what happens to it and
     // folded away behind a summary. The counts answer "how much"; this answers

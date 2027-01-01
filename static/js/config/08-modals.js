@@ -348,9 +348,27 @@ function connectConfigSocket() {
     setupConfigSocketHandlers();
 }
 
+/** The warning above the settings while the Tang server is away. */
+function _showTangWarning(show) {
+    const box = document.getElementById('tang-warning');
+    if (box) box.hidden = !show;
+}
+
+async function _loadTangWarning() {
+    try {
+        const resp = await fetch('/api/tang/status', { cache: 'no-store' });
+        if (resp.ok) _showTangWarning((await resp.json()).reachable === false);
+    } catch (e) {
+        // Offline or restarting; the next connect asks again.
+    }
+}
+
 function setupConfigSocketHandlers() {
+    configSocket.on('tang_status', (data) => _showTangWarning(data?.reachable === false));
+
     configSocket.on('connect', () => {
         reconnectingConfig = false;
+        _loadTangWarning();
         registerPageForNotifications('config');
         subscribeToBlockNotifications();
         // Re-sync preview cards (price/network/countdown/halving/bitaxe/wallet/donation).
@@ -668,6 +686,10 @@ function setupConfigSocketHandlers() {
     let _wheelPollTimer = null;
     let _wheelSeen = 0;
     let _wheelTarget = null;
+    // A rebuild just asked for takes a while to report. Until then the status
+    // still describes the run before it.
+    const WHEEL_START_GRACE_MS = 60000;
+    let _wheelStartDeadline = 0;
 
     async function _fetchWheelStatus() {
         try {
@@ -682,6 +704,8 @@ function setupConfigSocketHandlers() {
     async function _pollWheelStatus() {
         const d = await _fetchWheelStatus();
         if (!d) return;
+        if (d.running) _wheelStartDeadline = 0;
+        else if (Date.now() < _wheelStartDeadline) return;
 
         const events = d.events || [];
         if (events.length < _wheelSeen) _wheelSeen = 0;   // a new run started
@@ -721,7 +745,15 @@ function setupConfigSocketHandlers() {
         _pollWheelStatus();
         _wheelPollTimer = setInterval(_pollWheelStatus, 5000);
     }
-    window._startWheelPolling = _startWheelPolling;
+
+    window.watchStartedRebuild = () => {
+        _wheelSeen = 0;
+        _wheelLog = [];
+        _wheelProgress = { index: 0, total: 0, current: null };
+        _wheelStartDeadline = Date.now() + WHEEL_START_GRACE_MS;
+        openWheelRebuildModal();
+        _startWheelPolling();
+    };
 
     function _setWheelStopEnabled(on) {
         const btn = document.querySelector('#wheel-rebuild-modal .wheel-stop-btn');

@@ -472,6 +472,26 @@ body.dark-mode .section-nav-pill:not(.active) .section-nav-icon {
     color: var(--text-secondary);
 }
 
+.form-info-box--danger {
+    background: rgba(229, 62, 62, 0.10);
+    border-left-color: var(--danger);
+    color: var(--text-primary);
+}
+
+#tang-warning {
+    margin-bottom: 16px;
+}
+
+.update-notice ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    overflow-wrap: anywhere;
+}
+
+.update-notice .update-install-btn {
+    margin-top: 10px;
+}
+
 .info-copyable {
     display: inline-block;
     background: rgba(255,255,255,0.06);

@@ -369,6 +369,11 @@ Displays the latest (or largest) Lightning donation received via a LNbits webhoo
 
 When automatic updates are enabled, mempaper checks for new releases at the configured time on the selected days. If a newer release is available, it is installed automatically and the service restarts. The restart is delayed if the e-ink display is currently refreshing to prevent display corruption.
 
+This section also shows two notices when there is something to report:
+
+- **Packages built for a newer processor.** mempaper lists them and waits. **Rebuild packages** starts the rebuild, which can take hours.
+- **Failed startup check.** The firewall (`nft`) or DHCP (`dnsmasq`) program rejects what mempaper passes it, so the Wi-Fi setup hotspot may not work.
+
 ---
 
 ## Nostr posts
@@ -510,6 +515,10 @@ network there is nothing to guess. Requires the `clevis` package, which
 > flash blocks, so sealing later cannot reach xpubs already written to the card in
 > clear text. See
 > [Self-Hosting Guide → Tang](SELF_HOSTING_GUIDE.md#part-8--tang-network-bound-encryption-for-wallet-data-optional).
+
+> **Warning while the server is away.** mempaper checks the server at every data
+> refresh. If it stops answering, the config page shows a warning at the top: the
+> data is still open, but a restart would lock it until the server is back.
 
 > **Turning it off needs the server.** Disabling rewrites every sealed file in the
 > clear, which requires the key. If the Tang server is gone for good the web UI

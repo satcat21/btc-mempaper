@@ -85,6 +85,16 @@ def validate_tang_connection(self):
     return jsonify({'checks': checks, 'suggested_thumbprint': suggested})
 
 
+@routes.route('/api/tang/status', methods=['GET'])
+@signed_in
+def get_tang_status(self):
+    """Whether the Tang server was away at the last check while sealed data is open.
+
+    For a page opened after the `tang_status` event announced the change.
+    """
+    return jsonify({'reachable': not self.tang_server_lost()})
+
+
 @routes.route('/api/tang/disable-preview', methods=['GET'])
 @signed_in
 def preview_tang_disable(self):

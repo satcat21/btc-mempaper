@@ -2,7 +2,7 @@
 """
 from flask import jsonify
 from utils.paths import PROJECT_ROOT
-from utils.wheel_platform import REBUILD_FLAG
+from utils.wheel_platform import REBUILD_FLAG, parse_flag
 from utils.errors import safe_error
 from utils.route_group import RouteGroup, signed_in
 import json
@@ -13,20 +13,23 @@ routes = RouteGroup()
 register = routes.register
 
 
-@routes.route('/api/wheels/rebuild-status', methods=['GET'])
-@signed_in
-def wheel_rebuild_status(self):
-    """Where a background wheel rebuild has got to.
+def _pending_rebuilds():
+    """The packages waiting for someone to start their rebuild, as name==version."""
+    try:
+        with open(os.path.join(PROJECT_ROOT, REBUILD_FLAG)) as fh:
+            return [f'{name}=={version}' for name, version, _ in parse_flag(fh.read())]
+    except OSError:
+        return []
 
-    The rebuild outlives the page that triggered it - it starts after the
-    restart that ends an update and then runs for hours - so a page opened
-    or reloaded meanwhile has no events to replay. This is what it reads
-    instead.
-    """
+
+def _rebuild_progress(self):
+    """Where the current or last rebuild has got to."""
+    state = getattr(self, '_wheel_rebuild_state', None) or {}
+    if state.get('running'):
+        return {'source': 'app', **state}
+
     # The build unit is a separate process, so its progress arrives as a
-    # file rather than as events. It is read first: when both exist the unit
-    # is the one doing the work, and the in-process state is left over from
-    # a device that had no unit at the time.
+    # file rather than as events.
     status_path = os.path.join(PROJECT_ROOT, 'cache', 'build-status.json')
     try:
         with open(status_path) as fh:
@@ -45,14 +48,24 @@ def wheel_rebuild_status(self):
             except Exception:
                 pass
         status['source'] = 'unit'
-        return jsonify({'success': True, **status})
+        return status
     except (OSError, ValueError):
         pass
 
-    state = getattr(self, '_wheel_rebuild_state', None)
-    if not state:
-        return jsonify({'success': True, 'running': False, 'log': []})
-    return jsonify({'success': True, 'source': 'app', **state})
+    return {'source': 'app', 'running': False, 'log': [], **state}
+
+
+@routes.route('/api/wheels/rebuild-status', methods=['GET'])
+@signed_in
+def wheel_rebuild_status(self):
+    """Progress of the background wheel rebuild, and what waits for one.
+
+    The rebuild outlives the page that triggered it - it runs for hours - so a
+    page opened or reloaded meanwhile has no events to replay. This is what it
+    reads instead.
+    """
+    return jsonify({'success': True, **_rebuild_progress(self),
+                    'pending': _pending_rebuilds()})
 
 
 @routes.route('/api/wheels/rebuild-now', methods=['POST'])
@@ -65,11 +78,16 @@ def wheel_rebuild_now(self):
     already suits the CPU is usually the better answer. This is the other
     choice, taken deliberately.
     """
+    # Two pip runs at once would corrupt the virtualenv they share.
+    if getattr(self, '_update_running', False) or _rebuild_progress(self).get('running'):
+        return jsonify({'success': False, 'message': 'An update is already in progress'}), 409
+    if not _pending_rebuilds():
+        return jsonify({'success': False, 'message': 'No package is waiting for a rebuild'}), 409
     try:
         self._start_wheel_rebuild_if_needed(start=True)
         return jsonify({'success': True})
     except Exception as exc:
-        return jsonify({'success': False, 'error': safe_error(exc, 'Could not start')}), 500
+        return jsonify({'success': False, 'message': safe_error(exc, 'Could not start')}), 500
 
 
 @routes.route('/api/wheels/stop', methods=['POST'])
