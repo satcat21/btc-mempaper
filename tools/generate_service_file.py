@@ -63,7 +63,7 @@ def generate_service_file():
     # the SSH admin key works regardless of which shell user is used to log in.
     pi_ssh = '/home/pi/.ssh'
 
-    # crontab writes temp files to /var/spool/cron when scheduling meme sync.
+    # crontab writes temp files here when the app removes a retired entry.
     cron_spool = '/var/spool/cron'
 
     # Build ReadWritePaths lines; deduplicate in case service runs as pi.

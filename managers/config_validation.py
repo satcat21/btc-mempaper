@@ -37,8 +37,6 @@ BOOL_SETTINGS = (
     "public_dashboard",
     "auto_update_enabled",
     "tang_enabled",
-    "meme_sync_enabled",
-    "tor_meme_downloads",
     "memes_enabled",
     "nostr_enabled",
     "nostr_use_tor",
@@ -290,22 +288,12 @@ def _apply_nostr(config, validated):
 
 
 def _apply_schedules(config, stored, validated):
-    """When updates and meme syncs run."""
+    """When updates run."""
     time_of_day = config.get("auto_update_time")
     if isinstance(time_of_day, str) and re.match(r'^([01]\d|2[0-3]):([0-5]\d)$', time_of_day.strip()):
         validated["auto_update_time"] = time_of_day.strip()
     if isinstance(config.get("auto_update_days"), list):
         validated["auto_update_days"] = [day for day in config["auto_update_days"] if day in _WEEKDAYS]
-
-    # Internal fields with no form control, so the payload never carries them.
-    # install.sh randomises the schedule per device so that the world's mempapers
-    # do not reach the meme host in the same minute, and the marker keeps a later
-    # install run from choosing again; a save must not reset either.
-    for setting, kind in (("meme_sync_day", str), ("meme_sync_hour", str),
-                          ("meme_sync_minute", str), ("meme_sync_schedule_randomised", bool)):
-        source = config if setting in config else stored
-        if setting in source:
-            validated[setting] = kind(source[setting])
 
 
 def _hash_password(password):

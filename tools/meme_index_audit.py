@@ -6,32 +6,25 @@ carrying something to match on. An image without a record is invisible to
 holiday and tag selection however good the picture is - it sits on the card and
 is never chosen.
 
-That happens when a meme arrives by a route that saves the file and not the
-metadata. Run this to find out how many are in that state before deciding
-whether a full re-crawl is worth the hours it costs.
+That is the normal state of a meme that was uploaded or copied in. Tags set for
+it under Meme Management in the web UI make it selectable.
 
 It also reports the opposite drift: one meme sitting in the directory as two
-files, a .webp from the API and a .jpg or .png converted from it. The renderer
+files, a .webp and a .jpg or .png converted from it. The renderer
 picks from the directory, so a meme with two files comes up twice as often as
 every other one.
 
     python tools/meme_index_audit.py
     python tools/meme_index_audit.py --list          # every affected filename
     python tools/meme_index_audit.py --list --csv    # to pipe somewhere
-    python tools/meme_index_audit.py --repair        # refetch the missing records
 
-Read-only unless --repair is given, which appends to index.jsonl and touches
-nothing else.
+Read-only.
 """
 
 import argparse
 import json
 import os
-import re
 import sys
-import time
-import urllib.error
-import urllib.request
 
 # What the renderer treats as matchable text, from lib/render/memes.py. Kept in
 # the same order so the two read the same way; a record with a record but none
@@ -41,77 +34,13 @@ TEXT_FIELDS = ('description_en', 'description_de', 'ocr_text',
 
 IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
-# A file named as a uuid came from the API, so a record for it exists upstream
-# and can be recovered. Anything else was put in the directory by hand - the
-# folder is group-writable for exactly that - and no crawl will ever describe
-# it. The two need different answers, so they are counted apart.
-UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-'
-                     r'[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
-
-SITE = 'https://einundzwanzig-memes.space'
-API = SITE + '/api/v1'
-
-
-def fetch_record(meme_id, timeout=30):
-    """One meme's metadata from /memes/<uuid>, or None.
-
-    The response has been seen bare and wrapped depending on endpoint, so the
-    record is taken from whichever shape arrives rather than assumed.
-    """
-    req = urllib.request.Request(f'{API}/memes/{meme_id}',
-                                 headers={'User-Agent': 'mempaper-index-repair/1.0'})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            data = json.load(response)
-    except (urllib.error.URLError, json.JSONDecodeError, OSError):
-        return None
-    if isinstance(data, dict):
-        if data.get('id'):
-            return data
-        for key in ('meme', 'result', 'data'):
-            inner = data.get(key)
-            if isinstance(inner, dict) and inner.get('id'):
-                return inner
-    return None
-
-
-def repair(memes_dir, names, delay):
-    """Fetch a record for each file and append it to index.jsonl.
-
-    Appends rather than rewrites: index.jsonl already describes four thousand
-    memes this run knows nothing about, and rebuilding it from what is in hand
-    would discard them.
-    """
-    index_path = os.path.join(memes_dir, 'index.jsonl')
-    added = failed = 0
-    with open(index_path, 'a', encoding='utf-8') as out:
-        for n, name in enumerate(names, 1):
-            uid = os.path.splitext(name)[0]
-            record = fetch_record(uid)
-            if record is None:
-                failed += 1
-                print(f'  [{n}/{len(names)}] {uid}  no record returned')
-            else:
-                record['image_url'] = f'{SITE}/images/medium/{uid}.webp'
-                out.write(json.dumps(record, ensure_ascii=False) + '\n')
-                out.flush()
-                added += 1
-                tags = record.get('tags') or []
-                print(f'  [{n}/{len(names)}] {uid}  {len(tags)} tag(s)')
-            # The same courtesy the downloader extends: this is somebody else's
-            # server and there are hundreds of these.
-            time.sleep(delay)
-    return added, failed
 INDEX_FILES = ('index.jsonl', '_state_memes.jsonl')
 
 
-def load_renames(memes_dir):
-    """{current_stem: original_uuid} - a renamed file is still indexed by uuid."""
-    path = os.path.join(memes_dir, '_renames.json')
-    if not os.path.exists(path):
-        return {}
+def load_sidecar(memes_dir, name):
+    """One of the JSON files the app keeps beside the memes, {} if unusable."""
     try:
-        with open(path, encoding='utf-8') as fh:
+        with open(os.path.join(memes_dir, name), encoding='utf-8') as fh:
             return json.load(fh)
     except (OSError, json.JSONDecodeError):
         return {}
@@ -163,6 +92,97 @@ def dupe_key(name, renames):
     return stem.lower()
 
 
+def unmatchable_files(files, records, renames, user_tags):
+    """(files without a record, files whose record says nothing)."""
+    no_record, no_text = [], []
+    for name in files:
+        stem = os.path.splitext(name)[0]
+        # A renamed file is indexed under the id it arrived with, and a
+        # converted copy under the name it had before the conversion. Both are
+        # what dupe_key resolves, so a .jpg made from a .webp is judged on the
+        # record that describes the picture rather than counted as a stray.
+        record = records.get(dupe_key(name, renames)) or records.get(stem)
+        if user_tags.get(stem):
+            continue
+        if record is None:
+            no_record.append(name)
+        elif not matchable(record):
+            no_text.append(name)
+    return no_record, no_text
+
+
+def duplicate_groups(files, renames):
+    """[(key, filenames)] for every meme that is there as several files.
+
+    The renderer draws whatever is in the directory, so a .jpg converted from a
+    .webp that was left in place beside it is a second chance for that one meme
+    every time a card is filled.
+    """
+    groups = {}
+    for name in files:
+        groups.setdefault(dupe_key(name, renames), []).append(name)
+    return sorted((key, sorted(names)) for key, names in groups.items() if len(names) > 1)
+
+
+def print_csv(no_record, no_text, duplicates):
+    for name in no_record:
+        print(f'{name},no-record')
+    for name in no_text:
+        print(f'{name},no-tags')
+    for key, names in duplicates:
+        for name in names:
+            print(f'{name},duplicate-of-{key}')
+
+
+def _sample(items, show_all, size):
+    """The items to print, and the line that says how many were left out."""
+    if show_all or len(items) <= size:
+        return items, None
+    return items[:size], f'  ... and {len(items) - size} more (--list for all)'
+
+
+def print_unmatchable(no_record, no_text, total, show_all):
+    affected = ([(name, 'no record') for name in no_record]
+                + [(name, 'no tags or text') for name in no_text])
+    print()
+    if not affected:
+        print('Every meme on disk can be matched.')
+        return
+    shown, rest = _sample(affected, show_all, 15)
+    for name, why in shown:
+        print(f'  {name}  -  {why}')
+    if rest:
+        print(rest)
+    print(f'\n{len(affected)} of {total} cannot be matched by the renderer.')
+    print('They still appear in the ordinary rotation; only holiday and tag')
+    print('matching needs what they lack. Tags can be set in the settings page.')
+
+
+def _file_size(path):
+    try:
+        return f'{os.path.getsize(path) / 1024:8.0f} KB'
+    except OSError:
+        return '           ?'
+
+
+def print_duplicates(memes_dir, duplicates, show_all):
+    print()
+    print('Same meme, more than one file:')
+    shown, rest = _sample(duplicates, show_all, 10)
+    for key, names in shown:
+        print(f'  {key}')
+        for name in names:
+            print(f'    {_file_size(os.path.join(memes_dir, name))}  {name}')
+    if rest:
+        print(rest)
+    extra = sum(len(names) - 1 for _, names in duplicates)
+    print()
+    print(f'{extra} extra file(s) across {len(duplicates)} meme(s). Each of those')
+    print('memes can be drawn more than once, and each extra file is disk the')
+    print('card did not need. Where a group holds a .webp, that is usually the')
+    print('original and the copy in another format is the one to remove.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--memes-dir', default='static/memes')
@@ -171,12 +191,6 @@ def main():
                              'duplicate group, not just a sample')
     parser.add_argument('--csv', action='store_true',
                         help='filename,problem - one per line, no headings')
-    parser.add_argument('--repair', action='store_true',
-                        help='fetch the missing records from the API and append '
-                             'them to index.jsonl')
-    parser.add_argument('--delay', type=float, default=0.5,
-                        help='seconds between API calls when repairing '
-                             '(default: 0.5)')
     args = parser.parse_args()
 
     memes_dir = args.memes_dir
@@ -188,135 +202,38 @@ def main():
         f for f in os.listdir(memes_dir)
         if f.lower().endswith(IMAGE_SUFFIXES) and not f.startswith('_')
     )
-    renames = load_renames(memes_dir)
+    # A renamed file is still indexed by the id it arrived with.
+    renames = load_sidecar(memes_dir, '_renames.json')
     records = load_records(memes_dir)
-
-    no_record, local_only, no_text, fine = [], [], [], 0
-    for name in files:
-        stem = os.path.splitext(name)[0]
-        # A renamed file is indexed under the uuid it arrived with, and a
-        # converted copy under the name it had before the conversion. Both are
-        # what dupe_key resolves, so a .jpg made from a .webp is judged on the
-        # record that describes the picture rather than counted as a stray.
-        key = dupe_key(name, renames)
-        record = records.get(key) or records.get(stem)
-        if record is None:
-            (no_record if UUID_RE.match(key) else local_only).append(name)
-        elif not matchable(record):
-            no_text.append(name)
-        else:
-            fine += 1
-
-    # The same meme as several files. The renderer draws whatever is in the
-    # directory, so a .jpg converted from a .webp that was left in place beside
-    # it is a second chance for that one meme every time a card is filled.
-    groups = {}
-    for name in files:
-        groups.setdefault(dupe_key(name, renames), []).append(name)
-    duplicates = sorted((k, sorted(v)) for k, v in groups.items() if len(v) > 1)
-    dupe_extra = sum(len(v) - 1 for _, v in duplicates)
+    no_record, no_text = unmatchable_files(
+        files, records, renames, load_sidecar(memes_dir, '_user_tags.json'))
+    duplicates = duplicate_groups(files, renames)
+    if args.csv:
+        print_csv(no_record, no_text, duplicates)
+        return 0
 
     # Records with no image left. Harmless to the renderer, but a sign the
     # directory and the index have drifted apart.
-    stems = {os.path.splitext(f)[0] for f in files}
-    keyed = stems | {dupe_key(f, renames) for f in files}
-    orphans = sorted(mid for mid in records if mid not in keyed)
-
-    if args.csv:
-        for name in no_record:
-            print(f'{name},no-record')
-        for name in local_only:
-            print(f'{name},not-from-api')
-        for name in no_text:
-            print(f'{name},no-tags')
-        for key, names in duplicates:
-            for name in names:
-                print(f'{name},duplicate-of-{key}')
-        return 0
+    keyed = {os.path.splitext(f)[0] for f in files} | {dupe_key(f, renames) for f in files}
+    orphans = sum(1 for meme_id in records if meme_id not in keyed)
 
     print(f'memes directory : {os.path.abspath(memes_dir)}')
     print(f'image files     : {len(files)}')
-    print(f'index records   : {len(records)}'
-          f"  (from {', '.join(n for n in INDEX_FILES if os.path.exists(os.path.join(memes_dir, n))) or 'nothing'})")
+    print(f'index records   : {len(records)}')
     if renames:
         print(f'renamed files   : {len(renames)}')
     print()
-    print(f'  matchable                       {fine}')
-    print(f'  from the API, no record         {len(no_record)}   <- recoverable')
-    print(f'  added by hand, no record        {len(local_only)}   <- never had one')
+    print(f'  matchable                       {len(files) - len(no_record) - len(no_text)}')
+    print(f'  no record                       {len(no_record)}')
     print(f'  record, nothing to match on     {len(no_text)}')
     if duplicates:
-        print(f'  same meme, several files        {dupe_extra}'
-              f'   <- {len(duplicates)} group(s)')
+        print(f'  same meme, several files        {len(duplicates)} group(s)')
     if orphans:
-        print(f'  index entries with no image     {len(orphans)}')
+        print(f'  index entries with no image     {orphans}')
 
-    affected = no_record + local_only + no_text
-
-    if args.repair:
-        if not no_record:
-            print()
-            print('Nothing to repair - every meme from the API already has a '
-                  'record.')
-            print('Files added by hand have none to fetch.')
-            return 0
-        print()
-        print(f'Fetching {len(no_record)} record(s) from {API}/memes/<id> ...')
-        added, failed = repair(memes_dir, no_record, args.delay)
-        print()
-        print(f'Appended {added} record(s) to index.jsonl'
-              + (f', {failed} could not be fetched' if failed else ''))
-        if added:
-            print('Restart mempaper, or wait for the meme cache to expire, for '
-                  'the display to pick them up.')
-        return 0
-    if not affected:
-        print('\nEvery meme on disk can be matched.')
-    else:
-        print()
-        shown = affected if args.list else affected[:15]
-        for name in shown:
-            if name in set(no_record):
-                why = 'no record (recoverable)'
-            elif name in set(local_only):
-                why = 'not from the API'
-            else:
-                why = 'no tags or text'
-            print(f'  {name}  -  {why}')
-        if not args.list and len(affected) > len(shown):
-            print(f'  ... and {len(affected) - len(shown)} more (--list for all)')
-
-        print(f'\n{len(affected)} of {len(files)} cannot be matched by the renderer.')
-        if no_record:
-            print(f'{len(no_record)} came from the API and can get their records back:')
-            print('  python tools/meme_index_audit.py --repair')
-        if local_only:
-            print(f'{len(local_only)} were added to the directory by hand and have no')
-            print('upstream record at all. They still appear in the ordinary rotation;')
-            print('only holiday and tag matching needs what they lack, and tags can be')
-            print('set for them in the settings page.')
-
+    print_unmatchable(no_record, no_text, len(files), args.list)
     if duplicates:
-        print()
-        print('Same meme, more than one file:')
-        shown = duplicates if args.list else duplicates[:10]
-        for key, names in shown:
-            print(f'  {key}')
-            for name in names:
-                try:
-                    kb = os.path.getsize(os.path.join(memes_dir, name)) / 1024
-                    size = f'{kb:8.0f} KB'
-                except OSError:
-                    size = '           ?'
-                print(f'    {size}  {name}')
-        if not args.list and len(duplicates) > len(shown):
-            print(f'  ... and {len(duplicates) - len(shown)} more (--list for all)')
-        print()
-        print(f'{dupe_extra} extra file(s) across {len(duplicates)} meme(s). Each of those')
-        print('memes can be drawn more than once, and each extra file is disk the')
-        print('card did not need. Where a group holds a .webp, that is the file the')
-        print('API served and the one index.jsonl names by image_url; the copy in')
-        print('another format was made on this device and is the one to remove.')
+        print_duplicates(memes_dir, duplicates, args.list)
     return 0
 
 

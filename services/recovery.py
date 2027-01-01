@@ -268,8 +268,8 @@ class RecoveryMixin:
 
         The sidecars go with the images: _user_tags.json and _renames.json
         are the operator's own edits, and index.jsonl / _state_memes.jsonl
-        are the sync's record of what has already been downloaded - left
-        behind, they would tell the next sync there was nothing to fetch.
+        hold the tags and descriptions of memes that came from an online
+        collection.
 
         Everything except the delivery meme, which the next step needs.
         """

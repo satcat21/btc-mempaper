@@ -85,8 +85,8 @@ is enough.
 
 **Out of scope:**
 
-- Vulnerabilities in mempool.space, einundzwanzig-memes.space, Tor, or any other
-  third-party service — report those to the people who run them
+- Vulnerabilities in mempool.space, Tor, or any other third-party service —
+  report those to the people who run them
 - Issues that need physical access to the device. Anyone holding the Pi can read
   its SD card; mempaper does not defend against that and does not claim to
 - Operator misconfiguration, such as forwarding port 5000 straight to the

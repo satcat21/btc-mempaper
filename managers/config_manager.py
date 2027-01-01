@@ -463,28 +463,14 @@ class ConfigManager:
             "tang_thumbprint": "",
 
             "opsec_mode_enabled": False,
-            # --- Meme sync schedule ---
-            # install.sh randomises day, hour and minute per device, so the
-            # world's mempapers do not all hit the meme host in the same
-            # Thursday hour — nor all on the stroke of it, which is what a fixed
-            # minute of 0 amounted to once the hour was spread out.
-            "meme_sync_enabled": False,
-            "meme_sync_day": "4",
-            "meme_sync_hour": "13",
-            "meme_sync_minute": "0",
-            # On by default: the download reveals to the meme host that this IP
-            # runs a mempaper and when it syncs. Tor costs a slower download on
-            # a job that runs weekly and unattended, which is a much smaller
-            # price than the default leaking that.
-            "tor_meme_downloads": True,
             # Turn the meme library off to show only Nostr images.
             "memes_enabled": True,
             # --- Nostr images ---
             "nostr_enabled": False,
             "nostr_accounts": [],
             "nostr_relays": [],
-            # On by default for the same reason as tor_meme_downloads: the
-            # relays would otherwise learn which accounts this IP follows.
+            # On by default: the relays would otherwise learn which accounts
+            # this IP follows.
             "nostr_use_tor": True,
             "nostr_card_theme": "light",
             "nostr_pool_minutes": 60,

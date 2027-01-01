@@ -14,7 +14,6 @@
   "tor_socks_port": 9050,
   "tor_auto_restart": true,
   "eink_auto_reboot": true,
-  "tor_meme_downloads": true,
   "mempool_use_https_clearnet": true,
   "mempool_rest_port_clearnet": 443,
   "mempool_ws_port_clearnet": 443,
@@ -91,9 +90,5 @@
     "mon",
     "wed",
     "fri"
-  ],
-  "meme_sync_enabled": false,
-  "meme_sync_day": "4",
-  "meme_sync_hour": "13",
-  "meme_sync_minute": "0"
+  ]
 }

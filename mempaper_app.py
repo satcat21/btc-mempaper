@@ -40,7 +40,7 @@ from managers.config_manager import ConfigManager
 from utils.technical_config import (TechnicalConfig, build_mempool_api_url,
                                     build_mempool_proxies)
 from utils.tor_recovery import tor_recovery
-from utils.meme_sync_cron import apply_meme_sync_crontab, ensure_device_schedule
+from utils.retired_cron import remove_retired_entries
 from utils.security_config import SecurityConfig
 from managers.auth_manager import AuthManager
 from managers.auth_manager import SchemeAwareSessionInterface
@@ -453,19 +453,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self.config_manager.save_config()
             print("✅ Generated donation webhook token")
 
-        # Pick this device's own sync schedule before writing the entry that
-        # uses it. install.sh does this too, but it is not a path every device
-        # takes: a web update never re-runs it, so devices that updated into the
-        # feature kept the shipped Thursday 13:00 and would have hit the meme
-        # host together. No-op once a schedule has been recorded.
-        try:
-            ensure_device_schedule(self.config_manager)
-        except Exception as e:
-            print(f"⚠️ Could not choose a meme sync schedule: {e}")
-
-        # Sync meme-sync crontab entry with current config (no-op when disabled)
-        self._apply_meme_sync_crontab()
-        
         # Note: Cache sync and monitoring start moved to _run_background_startup for faster website availability
         print("⚙️ Block monitor initialized (sync and monitoring will start in background)")
         
@@ -1292,6 +1279,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self._start_webhook_site_listener()
             self._start_precache_updater()
             self._start_nostr_fetcher()
+            remove_retired_entries()
 
             # Check block height now (moved from __init__ to avoid 10s+ timeout when offline)
             needs_post_connectivity_recheck = self._reconcile_block_height_at_startup()
@@ -1735,12 +1723,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         if hasattr(self, '_reschedule_auto_update'):
             self._reschedule_auto_update()
 
-        # Update meme sync crontab if any of its settings changed.
-        _meme_sync_keys = {'meme_sync_enabled', 'meme_sync_day', 'meme_sync_hour',
-                           'meme_sync_minute', 'tor_meme_downloads'}
-        if any(old_config.get(k) != new_config.get(k) for k in _meme_sync_keys):
-            self._apply_meme_sync_crontab(new_config)
-
         if any(old_config.get(k) != new_config.get(k) for k in NOSTR_FETCH_KEYS):
             self.trigger_nostr_fetch()
 
@@ -1992,22 +1974,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"❌ Error regenerating image with cached meme: {e}")
             # Fall back to normal generation
             self._generate_new_image(self.current_block_height, self.current_block_hash, skip_epaper=False, use_new_meme=False)
-
-    def _apply_meme_sync_crontab(self, config=None):
-        """Keep the meme-sync cron entry in step with the current settings.
-
-        The entry format lives in utils.meme_sync_cron because install.sh writes
-        the same block before this app has ever run — see that module for why it
-        is one implementation rather than two.
-
-        Uses the standard crontab command — no sudo needed because the app runs
-        as the mempaper user and manages only its own crontab.
-        """
-        if config is None:
-            config = self.config
-
-        project_dir = os.path.dirname(os.path.abspath(__file__))
-        apply_meme_sync_crontab(config, project_dir)
 
     def _refresh_eink_for_opsec_toggle(self, opsec_enabled):
         """
@@ -2981,11 +2947,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         """Register every route. Groups live in the routes package."""
         from routes import (setup, static_assets, pages, auth, config_api, media,
                             nostr, wallet, bitaxe, system, packages, updates,
-                            display, meme_sync, wheels, sockets)
+                            display, wheels, sockets)
 
         for _group in (setup, static_assets, pages, auth, config_api, media,
                        nostr, wallet, bitaxe, system, packages, updates,
-                       display, meme_sync, wheels, sockets):
+                       display, wheels, sockets):
             _group.register(self)
     
     def _flush_pending_caches_on_shutdown(self):

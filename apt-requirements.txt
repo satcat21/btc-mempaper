@@ -43,7 +43,7 @@ nftables  # NetworkManager on trixie calls nft directly
 # GPIO (Raspberry Pi)
 python3-gpiozero
 
-# Tor: .onion mempool instances and the optional meme sync over Tor
+# Tor: .onion mempool instances and the Nostr images over Tor
 tor
 
 # Tang network-bound encryption client; inert unless enabled in settings

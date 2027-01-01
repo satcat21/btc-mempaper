@@ -74,5 +74,5 @@ mempaper.service
 tools/einundzwanzig_memes.py
 tools/download_all_memes.py
 
-# Cron job logs (weekly meme sync); the directory is created by the installer
+# Job logs
 logs/

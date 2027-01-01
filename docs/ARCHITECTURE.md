@@ -37,7 +37,6 @@ LAN-local or optional and off by default:
 | Bitaxe miners | miner stats over private LAN IPs — never routable off your network | off |
 | your webhook relay | inbound Lightning donation events | off |
 | `api.github.com` | update check against the release list, default `satcat21/btc-mempaper` | off — falls back to local git tags |
-| `einundzwanzig-memes.space` | weekly meme sync | off |
 
 Worth separating those first two rows: the calls that carry anything about *you*
 are the opt-in ones. A stock install queries public chain data only. Address
@@ -106,8 +105,8 @@ onion service, so the operator sees a Tor circuit instead of your IP.
 
 ![Topology D: mempool.space over Tor](diagrams/topology-tor.svg)
 
-Tor covers the mempool traffic, and meme downloads can be routed over it too
-(`sync_memes.py --tor`). LAN destinations such as Bitaxe miners are not
+Tor covers the mempool traffic, and fetching Nostr posts can be routed over it
+too. LAN destinations such as Bitaxe miners are not
 proxied.
 
 #### E — Self-hosted, with storage sealed to a Tang server
@@ -271,7 +270,6 @@ points at.
 | `GET /api/system/info` | Bitaxe miner (LAN) | nothing | 5 min |
 | `WSS {relay}` | webhook relay | listens only | persistent, opt-in |
 | `GET /repos/{repo}/releases` | api.github.com | repo path, token if set | on demand, opt-in |
-| meme sync | einundzwanzig-memes.space | nothing | weekly, opt-in |
 
 Two things worth knowing:
 
@@ -343,7 +341,6 @@ btc-mempaper/
 |   |-- packages.py              System update, full upgrade, dependency status
 |   |-- updates.py               Current version, release list, software update
 |   |-- display.py               Display driver installation and status
-|   |-- meme_sync.py             Start, stop and watch the meme download
 |   |-- wheels.py                Progress and control of wheel rebuilds
 |   +-- sockets.py               SocketIO event handlers
 |
@@ -405,6 +402,7 @@ btc-mempaper/
 |   |-- technical_config.py      Technical constants & defaults
 |   |-- apt_run.py               Running apt steps and the root-owned helpers
 |   |-- route_group.py           Declaring route handlers and their guards
+|   |-- retired_cron.py          Removing crontab entries of dropped features
 |   |-- errors.py                Error messages that are safe to show in a browser
 |   |-- reboot_window.py         The nightly OS reboot, and the time to avoid
 |   |-- service_control.py       Restarting the service from inside it
@@ -415,7 +413,6 @@ btc-mempaper/
 |   |-- configure_display.py     Display configuration wizard
 |   |-- setup_user.py            Create / update / delete admin users
 |   |-- delivery_state.py        Prepare device for delivery
-|   |-- sync_memes.py            Meme sync: API client, downloader and CLI
 |   |-- meme_index_audit.py      Which memes the renderer cannot match, and why
 |   |-- diagnose_mempool_api.py  Mempool API diagnostics
 |   |-- generate_service_file.py Generate systemd service config
@@ -486,7 +483,6 @@ any further blocks arriving in that window collapse into it.
 | Secure cache flush | 30 min | Debounced; immediate on graceful shutdown |
 | Session idle timeout | 30 min | Sliding — any authenticated request resets it |
 | WebSocket reconnect | 30 s | Fixed backoff after a disconnect |
-| Meme sync | weekly | Cron, opt-in |
 
 Data blocks the current layout will not draw are skipped entirely, so the
 pre-cache pass does not fetch what nothing is about to show.

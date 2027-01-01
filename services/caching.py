@@ -545,7 +545,7 @@ class CachingMixin:
         # Only when nothing is queued: this runs more often than blocks arrive,
         # and every pick consumes a slot in the recent-meme window and the
         # no-repeat cycle. The render path clears next_meme_path once it has
-        # consumed it. A file can vanish meanwhile (meme sync/delete).
+        # consumed it. A file can vanish meanwhile (deleted or renamed).
         pending = self._precache.get('next_meme_path')
         if pending and os.path.exists(pending):
             return

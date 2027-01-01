@@ -429,25 +429,6 @@ Reading the onion address from `utils.technical_config` rather than pasting a
 literal matters: a v3 onion address is a public key, so a single wrong character
 fails closed with no useful error, and the address can change between releases.
 
-**Randomise the weekly meme sync.** Every install otherwise inherits the same
-default (Thu 13:00), which would have every mempaper in the world hit
-einundzwanzig-memes.space in the same hour:
-
-```bash
-sudo -u mempaper python3 - <<'EOF'
-import json, random
-from pathlib import Path
-p = Path("config/config.json")
-cfg = json.loads(p.read_text())
-if not cfg.get("meme_sync_schedule_randomised"):
-    cfg["meme_sync_day"]  = str(random.randint(0, 6))   # cron: 0=Sun
-    cfg["meme_sync_hour"] = str(random.randint(0, 23))
-    cfg["meme_sync_schedule_randomised"] = True
-    p.write_text(json.dumps(cfg, indent=2))
-    print(f"weekly sync: day {cfg['meme_sync_day']} hour {cfg['meme_sync_hour']}")
-EOF
-```
-
 **Secure the config** — it holds password hashes and API keys. Group-readable so
 the `mempaper` CLI works for the `pi` user, but closed to everyone else:
 

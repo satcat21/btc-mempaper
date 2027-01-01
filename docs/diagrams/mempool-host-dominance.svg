@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-label="Every mempool call resolves to one configurable destination, the mempool host. Bitaxe miners are LAN-only and never routable. Three further destinations are optional and off by default: a webhook relay, api.github.com for update checks, and einundzwanzig-memes.space for meme sync. Choosing where the mempool host points therefore decides almost the entire privacy posture in one setting.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-label="Every mempool call resolves to one configurable destination, the mempool host. Bitaxe miners are LAN-only and never routable. Two further destinations are optional and off by default: a webhook relay, and api.github.com for update checks. Choosing where the mempool host points therefore decides almost the entire privacy posture in one setting.">
 <style>
   svg { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
 
@@ -78,11 +78,10 @@
           <text x="210" y="512" class="t-xxs mid f-t2">private IP, never routable</text>
           <text x="210" y="534" class="t-xxs mid f-lan">stays on the LAN by definition</text>
 
-          <rect x="60" y="568" width="300" height="122" rx="9" class="bx-2"/>
+          <rect x="60" y="568" width="300" height="100" rx="9" class="bx-2"/>
           <text x="210" y="600" class="t-sm mid f-t2">3 · optional</text>
           <text x="210" y="624" class="t-xxs mid f-t3">your webhook relay</text>
           <text x="210" y="646" class="t-xxs mid f-t3">api.github.com</text>
-          <text x="210" y="668" class="t-xxs mid f-t3">einundzwanzig-memes.space</text>
 
           <!-- one setting, three possible destinations -->
           <line x1="360" y1="353" x2="440" y2="353" class="ln-mut"/>

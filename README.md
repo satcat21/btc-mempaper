@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>A Bitcoin block clock for E-Ink displays.</strong><br/>
-  Real-time network data, miner stats, and curated memes from the <a href="https://einundzwanzig.space/">Einundzwanzig community</a> in one framed screen.
+  Real-time network data, miner stats, and your favourite Bitcoin memes in one framed screen.
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ## WHAT IS THIS?
 
-**mempaper** is a Bitcoin block clock on E-Ink - but with style! Instead of boring blockchain monitoring, it shows the best Bitcoin memes from the Einundzwanzig community alongside real-time network data, miner stats, and wallet balances.
+**mempaper** is a Bitcoin block clock on E-Ink - but with style! Instead of boring blockchain monitoring, it shows your favourite Bitcoin memes alongside real-time network data, miner stats, and wallet balances.
 
 It connects to your local (or public) mempool instance to visualize the Bitcoin network status, mine data from your Bitaxe, and display Bitcoin memes on a beautiful e-Paper display mounted in a picture frame.
 
@@ -39,9 +39,9 @@ It connects to your local (or public) mempool instance to visualize the Bitcoin 
 
 <br/>
 
-## EINUNDZWANZIG MEMES - THE SOURCE OF FUN
+## MEMES - THE SOURCE OF FUN
 
-The memes on this display come from **[einundzwanzig-memes.space](https://einundzwanzig-memes.space)** - a community project collecting the best Bitcoin memes from the German-speaking Bitcoin scene, and a big shoutout and thank you to them for building and maintaining this awesome project. The broader **[Einundzwanzig community](https://einundzwanzig.space/)** is a major inspiration.
+The display shows the memes you upload in the web UI or copy to the device, and, if you like, image posts from the Nostr accounts you follow. The **[Einundzwanzig community](https://einundzwanzig.space/)** is a major inspiration for this project.
 
 **Disclaimer:** This mempaper app is an independent project and has no connection or affiliation with the Einundzwanzig association.
 
@@ -99,7 +99,7 @@ The memes on this display come from **[einundzwanzig-memes.space](https://einund
 - **Wallet Monitoring** - Track on-chain balances for addresses, XPUBs, and ZPUBs with automatic address derivation
 - **Block Reward Monitoring** - Track mining pool payouts and solo mining rewards for specific addresses
 - **Lightning Donations** - Display incoming Lightning tips via LNbits webhook relay
-- **Meme Rotation** - Curated Bitcoin memes from the Einundzwanzig community, with custom upload support
+- **Meme Rotation** - Your own uploaded memes, with tags that match them to Bitcoin holidays, and optional image posts from Nostr
 - **OPSec Mode** - One-click toggle to show a random cover image on the e-ink display instead of Bitcoin data
 - **Privacy Controls** - Public mempool warnings, wallet cache wipe, User-Agent stripping
 - **Security** - Argon2id password hashing, rate limiting, encrypted configuration, and basic auth for mempool
@@ -807,7 +807,7 @@ scp -r ~/memes/* pi@<pi-ip>:/home/mempaper/btc-mempaper/static/memes/
 
 #### Meme Library Health
 
-A meme is reachable by holiday and tag matching only when the image is in `static/memes/` **and** a record for it exists in `index.jsonl` or `_state_memes.jsonl` carrying tags or descriptive text. A meme without one still appears in the ordinary rotation, but is never chosen for a holiday or a keyword — and nothing on the device says so. The audit reports the state of every file in the directory:
+A meme is reachable by holiday and tag matching only when the image is in `static/memes/` **and** it has tags set in the web UI, or a record in `index.jsonl` or `_state_memes.jsonl` carrying tags or descriptive text. A meme without them still appears in the ordinary rotation, but is never chosen for a holiday or a keyword — and nothing on the device says so. The audit reports the state of every file in the directory:
 
 ```bash
 cd /home/mempaper/btc-mempaper
@@ -816,19 +816,18 @@ sudo -u mempaper .venv/bin/python tools/meme_index_audit.py --list   # every fil
 sudo -u mempaper .venv/bin/python tools/meme_index_audit.py --csv    # to pipe somewhere
 ```
 
-Three cases are counted apart, because each has a different answer:
+Two cases are counted apart:
 
 | Reported as | What it means | What to do |
 | :--- | :--- | :--- |
-| **from the API, no record** | A uuid-named file whose metadata never got written | `--repair` fetches the records back from einundzwanzig-memes.space and appends them |
-| **added by hand, no record** | Uploaded or copied in, so nothing exists upstream to fetch | Tag it under **Meme Management**, or leave it in the ordinary rotation |
+| **no record** | Uploaded or copied in, and not tagged yet | Tag it under **Meme Management**, or leave it in the ordinary rotation |
 | **record, nothing to match on** | Indexed, but carries neither tags nor text | Tag it under **Meme Management** |
 
-It also finds one meme sitting in the directory as several files — the `.webp` the API served plus a `.jpg` or `.png` converted from it. The renderer draws whatever is in the directory, so a meme with two files comes up twice as often as every other one.
+It also finds one meme sitting in the directory as several files — a `.webp` plus a `.jpg` or `.png` converted from it. The renderer draws whatever is in the directory, so a meme with two files comes up twice as often as every other one.
 
 To find the untagged ones from the web UI instead, tick **Only memes without tags** above the gallery in **Meme Management**.
 
-The audit is read-only unless `--repair` is given, which appends to `index.jsonl` and touches nothing else.
+The audit is read-only.
 
 #### Private Repositories
 

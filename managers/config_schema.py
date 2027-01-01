@@ -873,19 +873,6 @@ def get_config_schema(self, translations: Dict[str, str] = None) -> Dict[str, An
             "advanced": True,
             "order": 11
         },
-        # --- Meme sync ---
-        # meme_sync_enabled and tor_meme_downloads are deliberately absent from
-        # this schema. They are rendered by createMemeSyncSection() as a single
-        # row under the meme grid rather than as two standalone fields, so the
-        # generic field renderer must not also emit them. They still travel in
-        # the config and are still validated - see the bool_settings list in
-        # config_validation.py, which is what makes them persist.
-        #
-        # meme_sync_day / _hour / _minute have no schema entry either, and no
-        # form control at all: install.sh randomises them per device so every
-        # mempaper does not reach the meme host in the same minute, and letting
-        # the page edit them invites undoing that by hand. The row shows them
-        # read-only. validate_config carries them across a save.
         # --- Donation block ---
         "show_donation_block": {
             "type": "boolean",

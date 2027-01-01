@@ -371,79 +371,6 @@ When automatic updates are enabled, mempaper checks for new releases at the conf
 
 ---
 
-## Meme sync
-
-Fetches new memes from einundzwanzig-memes.space on a weekly schedule, via a
-cron entry for the `mempaper` user that mempaper writes and keeps in step with
-these settings.
-
-| Web Label | Config Key | Type | Description | Allowed Values / Examples |
-| :--- | :--- | :--- | :--- | :--- |
-| **Automatic download** | `meme_sync_enabled` | Switch | Enable the weekly scheduled download | `true`, `false` (default) |
-| **Route via Tor** | `tor_meme_downloads` | Switch | Append `--tor` so the download uses the Tor SOCKS proxy, keeping your IP off the meme host | `true` (default), `false` |
-
-These two switches and a **Sync now** button sit on one line under
-**Meme Management → Advanced**, below the meme grid — not in a section of their
-own. Tor is on by default: the download otherwise tells the meme host which IP
-runs a mempaper and when it syncs, and a weekly unattended job is exactly the
-case where a slower transport costs least.
-
-`meme_sync_day`, `meme_sync_hour` and `meme_sync_minute` have **no form
-control**. They are shown as read-only text beside the switches, because "is
-this scheduled, and when" is worth answering while editing them by hand is not:
-the installer randomises them per device for a reason (below), and a control
-over them is an invitation to undo it. `validate_config` carries all three
-across a save, along with `meme_sync_schedule_randomised`.
-
-**`install.sh` randomises the day, hour and minute per device** at install time
-and sets `meme_sync_schedule_randomised` so it never does so again. Without
-that, every mempaper in the world would inherit the same Thursday 13:00 default
-and hit einundzwanzig-memes.space in the same hour. The minute
-(`meme_sync_minute`) is randomised separately and has no web UI field — with the
-hour spread but the minute fixed at `0`, every device sharing an hour still
-fired on the stroke of it. Changing the schedule in the web UI overrides the day
-and hour and is never overwritten by a later install run.
-
-The cron entry itself is written by `utils/meme_sync_cron.py`, which both
-`install.sh` and the app call so the line has exactly one definition. **The
-installer writes the entry even when the feature is disabled**, commented out,
-so `crontab -l` shows the schedule the device would use rather than nothing at
-all. Enabling the toggle in the web UI rewrites the block live — there is no
-need to uncomment it by hand, and edits made that way are overwritten on the
-next config change.
-
-Any hand-written cron line invoking `tools/sync_memes.py` or
-`tools/download_all_memes.py` is removed when the block is written. Entries
-predating this module carry no marker comment, so without that sweep a device
-would end up running two downloaders against the same directory.
-
-**`tools/sync_memes.py` holds the whole implementation in one file** — a client
-for the site's API and the downloader built on it — because it is deployed as one
-thing: the crontab entry names this path, and the **Download new memes** button in
-the web UI runs the same command. Its command line is what the cron entry and the
-web route depend on:
-
-| Flag | Effect |
-| :--- | :--- |
-| `--update` | Download whatever is missing, streaming one progress line at a time. A non-zero exit is reported as a failed sync. |
-| `--deep` | With `--update`: enumerate the whole catalogue by tag instead of reading `/newest`, which only ever returns the latest fifty. |
-| `--status` | Print exactly one word as the last line — `idle`, `running`, `paused` or `done`. Anything but `idle` makes the web UI show a sync in progress. |
-| `--stop` | Ask a running sync to stop after the current page. |
-| `--tor` | Route everything through the local SOCKS proxy. This is what `tor_meme_downloads` selects. |
-
-Unknown flags are accepted and ignored, so a crontab written by an older or newer
-release does not become a weekly failure email. Output is plain ASCII on purpose:
-this runs from cron, where the locale is whatever the system defaults to, and a
-non-ASCII character raises `UnicodeEncodeError` there rather than printing a wrong
-glyph.
-
-> A sync writes the image **and** its metadata record. An image saved without one
-> is invisible to holiday and tag matching, so it appears in the ordinary rotation
-> and nowhere else. `tools/meme_index_audit.py` reports how many files are in that
-> state and, for memes that came from the API, fetches the missing records back.
-
----
-
 ## Nostr posts
 
 Shows image posts from Nostr accounts you follow, live, as a post card in place
@@ -640,7 +567,6 @@ made while the service is running can be overwritten without warning.
 | `font_regular` | String | `static/fonts/Roboto-Regular.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to regular font file |
 | `font_bold` | String | `static/fonts/Roboto-Bold.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to bold font file |
 | `eink_auto_reboot` | Boolean | `true` | `true`, `false` | Last rung of the e-ink recovery ladder. A refresh that runs beyond 300 s has not reached the panel, and neither a service restart nor a fresh driver process clears that state — only a reboot does. Rate-limited to once every 6 hours and never triggered by a merely slow refresh, so a device with a healthy panel never reaches it. Set to `false` to be told in the log instead. See [Display states and recovery](#display-states-and-recovery) |
-| `meme_sync_schedule_randomised` | Boolean | *(set by `install.sh`)* | `true`, `false` | Marks that the installer has already picked a random day and hour for this device, so a later install run leaves your schedule alone. See [Meme sync](#meme-sync) |
 
 A value outside its accepted range is **discarded, not clamped**: the range-checked
 keys are dropped by validation and the timing keys fall back inside the pre-cache
