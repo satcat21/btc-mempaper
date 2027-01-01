@@ -450,8 +450,6 @@ async function fetchAndUpdateBalances(tbody, walletEntries) {
         // Update table with entries including balances
         await updateWalletTableWithEntries(tbody, walletEntries);
     } else {
-        const errorText = await response.text();
-    
         // Still update table with entries (without balances)
         await updateWalletTableWithEntries(tbody, walletEntries);
     }
@@ -595,7 +593,6 @@ function setupConfigSocketHandlers() {
         const label = modal.querySelector('.wheel-progress-label');
         if (fill) fill.style.width = pct + '%';
         if (label) {
-            const t = window.translations || {};
             label.textContent = `${index} / ${total} (${pct}%)`
                 + (current ? ' \u2014 ' + current : '');
         }

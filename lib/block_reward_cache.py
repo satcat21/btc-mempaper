@@ -143,7 +143,7 @@ class BlockRewardCache:
                 if cache_data and self._validate_cache_structure(cache_data):
                     self.cache_data = cache_data
                 else:
-                    print(f"📁 No secure cache data, initializing new cache")
+                    print("📁 No secure cache data, initializing new cache")
                     self._save_cache()
             else:
                 # Fallback to individual file
@@ -161,10 +161,10 @@ class BlockRewardCache:
                     if self._validate_cache_structure(loaded_data):
                         self.cache_data = loaded_data
                     else:
-                        print(f"⚠️ Invalid cache structure, initializing new cache")
+                        print("⚠️ Invalid cache structure, initializing new cache")
                         self._save_cache()
                 else:
-                    print(f"📁 No existing cache file, creating new one")
+                    print("📁 No existing cache file, creating new one")
                     self._save_cache()
                 
         except Exception as e:
@@ -203,7 +203,7 @@ class BlockRewardCache:
             print(f"❌ Error saving cache: {e}")
             # If secure cache fails, try fallback to file
             if self.use_secure_cache:
-                print(f"⚙️ Falling back to individual cache file")
+                print("⚙️ Falling back to individual cache file")
                 self.use_secure_cache = False
                 self._save_cache()
     
@@ -256,7 +256,7 @@ class BlockRewardCache:
             # Initialize address entry
             current_height = self.get_current_block_height()
             if current_height is None:
-                print(f"❌ Cannot get current block height, cannot add address")
+                print("❌ Cannot get current block height, cannot add address")
                 return False
             
             # Set minimum height for filtering (default to block 1 for complete history)

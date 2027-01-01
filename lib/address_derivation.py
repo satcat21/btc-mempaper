@@ -434,9 +434,6 @@ class AddressDerivation:
             
             # Parse components
             version = struct.unpack('>I', payload[:4])[0]
-            depth = payload[4]
-            fingerprint = payload[5:9]
-            child_number = struct.unpack('>I', payload[9:13])[0]
             chain_code = payload[13:45]
             public_key = payload[45:78]
             

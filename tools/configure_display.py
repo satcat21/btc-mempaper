@@ -112,7 +112,7 @@ def load_config():
         with open(config_path) as f:
             return json.load(f)
     except FileNotFoundError:
-        print(f"❌ config/config.json not found")
+        print("❌ config/config.json not found")
         return None
     except json.JSONDecodeError as e:
         print(f"❌ Invalid JSON in config/config.json: {e}")
@@ -138,7 +138,7 @@ def show_current_device(config):
     width = config.get("display_width", 800)
     height = config.get("display_height", 480)
 
-    print(f"\nCurrent Display Configuration:")
+    print("\nCurrent Display Configuration:")
     print(f"  Device: {device_name}")
     if device_name in DEVICE_CONFIGS:
         info = DEVICE_CONFIGS[device_name]
@@ -251,7 +251,7 @@ def install_drivers(device_id, max_retries=5, retry_delay=10):
 
     missing = _drivers_missing(device_id)
     if not missing:
-        print(f"   Drivers already installed.")
+        print("   Drivers already installed.")
         return True
 
     dl = DRIVER_DOWNLOADS[device_id]
@@ -359,13 +359,13 @@ def set_device(config, device_id, offline=False):
         missing = _drivers_missing(device_id)
         if missing:
             if offline:
-                print(f"   Skipping driver download (offline mode) — fetch via web GUI when online.")
+                print("   Skipping driver download (offline mode) — fetch via web GUI when online.")
             else:
                 print(f"\nInstalling drivers for {info['name']}...")
                 if not install_drivers(device_id):
-                    print(f"   Continuing with config update anyway.")
+                    print("   Continuing with config update anyway.")
         else:
-            print(f"   Drivers already present.")
+            print("   Drivers already present.")
 
     config["omni_device_name"] = device_id
     # Config stores LANDSCAPE dimensions (width >= height) - the convention shared

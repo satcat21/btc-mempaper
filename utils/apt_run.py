@@ -5,6 +5,7 @@ check. Progress is reported through a say(line, header=False) callback, so
 nothing here knows about sockets or requests.
 """
 from utils.apt_requirements import package_names, parse_apt_requirements
+from utils.errors import safe_error
 from utils.mounts import remount_readonly
 from utils.paths import PROJECT_ROOT
 import os
@@ -136,60 +137,93 @@ def run_apt_step(step, say=None):
         return _run_apt_direct(step, say)
 
     unit = f'mempaper-apt@{step}.service'
-    log_path = os.path.join(APT_STATE_DIR, f'{step}.log')
-    status_path = os.path.join(APT_STATE_DIR, f'{step}.status')
-
     if _apt_unit_active(step):
         say(f'{unit} is already running; following it', header=True)
     else:
         # A second of slack for filesystems that store whole-second mtimes.
         started = time.time() - 1
-        try:
-            proc = subprocess.run(['sudo', 'systemctl', 'start', unit],
-                                  capture_output=True, text=True, timeout=60)
-        except (subprocess.SubprocessError, OSError) as exc:
-            proc = None
-            print(f'⚠️ Could not start {unit}: {exc}')
-        if proc is None or proc.returncode != 0:
-            # Most likely a device whose sudoers predates the grant.
-            if proc is not None:
-                print(f'⚠️ Could not start {unit}: {(proc.stderr or "").strip()}')
+        if not _start_apt_unit(unit):
             return _run_apt_direct(step, say)
-        # Wait for this run's status, so a stale exit=N from the last run of
-        # the same step is never mistaken for the result of this one.
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            try:
-                if os.path.getmtime(status_path) >= started:
-                    break
-            except OSError:
-                pass
-            time.sleep(0.5)
-        else:
+        if not _apt_reported_since(step, started):
             say(f'{unit} did not report in; see journalctl -u {unit}', header=True)
             return 1
+    return _follow_apt_step(step, unit, say)
 
-    pos, partial, last_check, gone_checks = 0, '', time.time(), 0
-    while True:
-        status = _read_text(status_path)
+
+def _start_apt_unit(unit):
+    """Start the unit. False most likely on a device whose sudoers predates the grant."""
+    try:
+        proc = subprocess.run(['sudo', 'systemctl', 'start', unit],
+                              capture_output=True, text=True, timeout=60)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f'⚠️ Could not start {unit}: {exc}')
+        return False
+    if proc.returncode != 0:
+        print(f'⚠️ Could not start {unit}: {(proc.stderr or "").strip()}')
+    return proc.returncode == 0
+
+
+def _apt_status_path(step):
+    return os.path.join(APT_STATE_DIR, f'{step}.status')
+
+
+def _apt_reported_since(step, started):
+    """Wait for this run's status file, for up to 30 s.
+
+    Otherwise a stale exit=N from the last run of the same step could be
+    mistaken for the result of this one.
+    """
+    deadline = time.time() + 30
+    while time.time() < deadline:
         try:
-            with open(log_path, errors='replace') as f:
-                f.seek(0, os.SEEK_END)
-                if f.tell() < pos:
-                    pos, partial = 0, ''
-                f.seek(pos)
-                chunk = f.read()
-                pos = f.tell()
+            if os.path.getmtime(_apt_status_path(step)) >= started:
+                return True
         except OSError:
-            chunk = ''
-        if chunk:
-            lines = (partial + chunk).split('\n')
-            partial = lines.pop()
-            for line in lines:
-                say(clean_line(line))
+            pass
+        time.sleep(0.5)
+    return False
+
+
+class _LogFollower:
+    """Passes on the lines that are appended to a log file."""
+
+    def __init__(self, path, say):
+        self.path = path
+        self.say = say
+        self.position = 0
+        self.partial = ''
+
+    def read(self):
+        try:
+            with open(self.path, errors='replace') as f:
+                f.seek(0, os.SEEK_END)
+                if f.tell() < self.position:  # started over
+                    self.position, self.partial = 0, ''
+                f.seek(self.position)
+                chunk = f.read()
+                self.position = f.tell()
+        except OSError:
+            return
+        *lines, self.partial = (self.partial + chunk).split('\n')
+        for line in lines:
+            self.say(clean_line(line))
+
+    def finish(self):
+        """Pass on a last line that has no line end."""
+        if self.partial:
+            self.say(clean_line(self.partial))
+
+
+def _follow_apt_step(step, unit, say):
+    """Report a running step's output until it ends; returns its exit code."""
+    log = _LogFollower(os.path.join(APT_STATE_DIR, f'{step}.log'), say)
+    last_check, gone_checks = time.time(), 0
+    while True:
+        # Before the log, so that everything a finished step wrote is read.
+        status = _read_text(_apt_status_path(step))
+        log.read()
         if status.startswith('exit='):
-            if partial:
-                say(clean_line(partial))
+            log.finish()
             try:
                 return int(status.split('=', 1)[1])
             except ValueError:
@@ -200,15 +234,12 @@ def run_apt_step(step, say=None):
         # still running is worse than waiting half a minute longer.
         if time.time() - last_check >= 10:
             last_check = time.time()
-            if _apt_step_alive(step) or _read_text(status_path).startswith('exit='):
-                gone_checks = 0
-            else:
-                gone_checks += 1
-                if gone_checks >= 3:
-                    if partial:
-                        say(clean_line(partial))
-                    say(f'{unit} stopped without reporting a result', header=True)
-                    return 1
+            alive = _apt_step_alive(step) or _read_text(_apt_status_path(step)).startswith('exit=')
+            gone_checks = 0 if alive else gone_checks + 1
+            if gone_checks >= 3:
+                log.finish()
+                say(f'{unit} stopped without reporting a result', header=True)
+                return 1
         time.sleep(1)
 
 # Packages a source-built Pillow links against. Pillow is compiled on this
@@ -292,14 +323,13 @@ def simulate_dist_upgrade_detailed():
     "upgrade" needs. apt's own stderr below is kept, being the diagnostic the
     operator actually came for and not a view into the process.
     """
-    from mempaper_app import _safe_error
     try:
         proc = subprocess.run(
             ['apt-get', '-s', 'dist-upgrade'],
             capture_output=True, text=True, timeout=180
         )
     except (subprocess.SubprocessError, OSError) as exc:
-        return [], [], [], _safe_error(exc, 'apt-get -s dist-upgrade could not be run')
+        return [], [], [], safe_error(exc, 'apt-get -s dist-upgrade could not be run')
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or '').strip().splitlines()
         return [], [], [], '; '.join(tail[-3:]) or f'apt-get -s exited {proc.returncode}'

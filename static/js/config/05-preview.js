@@ -118,8 +118,6 @@ function _buildSectionPreview(categoryId, sectionEl) {
         }
 
         const bd  = window._previewData.bitaxe;
-        const onl = bd?.miners_online ?? '?';
-        const tot = bd?.miners_total  ?? '?';
         const ll  = t.total_hashrate || 'Bitaxe Hashrate';
         const lv  = fmtHashrate(bd?.hashrate_ths);
         const rv  = fmtRight(mode === 'difficulty' ? bd?.best_difficulty : bd?.valid_blocks);
@@ -563,7 +561,7 @@ function createHolidayColorGroup() {
     const darkEnd    = cfg['color_holiday_end_dark'] || '#FF6F6F';
 
     const _hLang = (window.currentConfig || {})['language'] || 'en';
-    const { dateStr: _hDateStr, title: _hTitle, isToday: _todayIsHoliday } = _getHolidayPreview(_hLang);
+    const { dateStr: _hDateStr, title: _hTitle } = _getHolidayPreview(_hLang);
     const previewText = `${_hDateStr}  ${_hTitle}`;
 
     // Genesis block hash — fallback when no live block hash is available yet

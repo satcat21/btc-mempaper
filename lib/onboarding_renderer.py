@@ -309,7 +309,6 @@ def stamp_qr_codes_on_image(base_img, ssid, password, portal_url, config,
     BG     = (0, 0, 0) if dark else (255, 255, 255)
     FG     = (255, 255, 255) if dark else (30, 30, 30)
     MUTED  = (180, 180, 180) if dark else (100, 100, 100)
-    ORANGE = (247, 147, 26)
 
     # Scale font sizes relative to display — slightly larger so text below QRs is readable
     base = min(W, H)

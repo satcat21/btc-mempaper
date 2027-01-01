@@ -328,8 +328,9 @@ btc-mempaper/
 |   +-- gunicorn.conf.py         Production server configuration
 |
 |-- routes/                      HTTP surface, one module per area
-|   |                            Each exposes register(self); MempaperApp calls
-|   |                            them all from _setup_routes
+|   |                            Each lists its handlers in a RouteGroup (see
+|   |                            utils/route_group.py) and exposes register(self);
+|   |                            MempaperApp calls them all from _setup_routes
 |   |-- setup.py                 Onboarding: hotspot, captive portal, /api/setup/*
 |   |-- static_assets.py         Static serving, cache headers, dist/ fallback
 |   |-- pages.py                 Dashboard, config and login pages, /image
@@ -355,6 +356,9 @@ btc-mempaper/
 |   |-- display_worker.py        The persistent e-ink worker subprocess
 |   |-- caching.py               Cached images, precache loop, prerendering
 |   |-- updates.py               Scheduled updates, deferred Pillow rebuild
+|   |-- wheel_rebuild.py         Rebuilding packages for this CPU (no mixin)
+|   |-- mempool_check.py         The mempool connection test (no mixin)
+|   |-- config_preview.py        Live figures for the config page cards (no mixin)
 |   |-- software_update.py       Installing a release, step by step (no mixin)
 |   |-- system_upgrade.py        The apt runs behind the settings page (no mixin)
 |   |-- installed_version.py     The checked-out release, kept in cache/ (no mixin)
@@ -400,6 +404,9 @@ btc-mempaper/
 |   |-- security_config.py       Security constants & settings
 |   |-- technical_config.py      Technical constants & defaults
 |   |-- apt_run.py               Running apt steps and the root-owned helpers
+|   |-- route_group.py           Declaring route handlers and their guards
+|   |-- errors.py                Error messages that are safe to show in a browser
+|   |-- reboot_window.py         The nightly OS reboot, and the time to avoid
 |   |-- service_control.py       Restarting the service from inside it
 |   +-- session_emit.py          Socket events for signed-in pages
 |

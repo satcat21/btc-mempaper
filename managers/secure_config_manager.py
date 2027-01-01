@@ -715,7 +715,7 @@ class SecureConfigManager:
 
             self._invalidate_secure_cache()
 
-            print(f"🔒 Saved secure configuration:")
+            print("🔒 Saved secure configuration:")
             print(f"   📄 Public data: {self.config_file}")
             print(f"   🔐 Encrypted data: {self.encrypted_config_file}")
             return True
@@ -823,12 +823,12 @@ class SecureConfigManager:
             success = self.save_secure_config(config)
             
             if success:
-                print(f"✅ Migration completed successfully!")
+                print("✅ Migration completed successfully!")
                 print(f"   📄 Backup saved: {backup_file}")
                 print(f"   🔒 Secure config created: {self.encrypted_config_file}")
                 return True
             else:
-                print(f"❌ Migration failed")
+                print("❌ Migration failed")
                 return False
                 
         except Exception as e:
@@ -856,7 +856,7 @@ class SecureConfigManager:
                 sensitive_in_public = [key for key in config.keys() if key in self.sensitive_fields]
                 if sensitive_in_public:
                     status['recommendations'].append(f"Migrate sensitive fields to encrypted storage: {', '.join(sensitive_in_public)}")
-            except:
+            except Exception:
                 pass
         
         # Check file permissions
@@ -877,19 +877,19 @@ def main():
     
     # Show security status
     status = secure_manager.get_security_status()
-    print(f"\n💾 Security Status:")
+    print("\n💾 Security Status:")
     for key, value in status.items():
         if key != 'recommendations':
             print(f"   {key}: {value}")
     
     if status['recommendations']:
-        print(f"\n💡 Recommendations:")
+        print("\n💡 Recommendations:")
         for rec in status['recommendations']:
             print(f"   • {rec}")
     
     # Test migration if plain config exists
     if os.path.exists('config/config.json') and not status['encryption_enabled']:
-        print(f"\n⚙️ Testing migration from plain config...")
+        print("\n⚙️ Testing migration from plain config...")
         success = secure_manager.migrate_from_plain_config()
         if success:
             print("✅ Migration test successful")

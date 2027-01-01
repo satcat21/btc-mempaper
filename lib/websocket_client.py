@@ -13,7 +13,6 @@ import threading
 import websocket
 import time
 import ssl
-from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -113,7 +112,6 @@ class MempoolWebSocket:
             if block_data:
                 block_height = block_data.get("height")
                 block_hash = block_data.get("id")
-                timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 
                 # Call the callback function if provided
                 if self.on_new_block_callback:
@@ -150,7 +148,7 @@ class MempoolWebSocket:
             # Only log the first DNS error with explanation
             if self.dns_error_count == 1:
                 print(f"⚠️ WebSocket error: {error}")
-                print(f"   Network not ready yet — will retry with longer backoff")
+                print("   Network not ready yet — will retry with longer backoff")
             # Silently count other DNS errors
         else:
             # Reset DNS counter for non-DNS errors
@@ -183,7 +181,7 @@ class MempoolWebSocket:
         
         # Only log close message if not in DNS error mode
         if self.last_error_type != 'dns':
-            print(f"📶 WebSocket connection closed")
+            print("📶 WebSocket connection closed")
             if close_msg:
                 print(f"   Reason: {close_msg} (Code: {close_status_code})")
         

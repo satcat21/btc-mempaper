@@ -21,7 +21,18 @@ import time
 import os
 import threading
 import random
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Union, Tuple, Set
+
+
+def _last_batch_start(count):
+    """Index of the first address in the last derived batch of 20."""
+    return max(0, ((count - 1) // 20) * 20)
+
+
+def _was_used(info):
+    """Whether an address has any history, from its usage info."""
+    return info.get('was_ever_used', False) or info.get('total_received', 0) > 0
 
 
 def _count(n, singular, plural=None):
@@ -153,6 +164,12 @@ from lib.btc_price_api import BitcoinPriceAPI
 # How many addresses a chain opens its gap limit search with. The search grows
 # the window from here, so this is only ever a floor on the work.
 INITIAL_CHAIN_DERIVATION = 20
+
+# How long a full scan's result is trusted while none of its addresses change.
+FULL_SCAN_MAX_AGE_DAYS = 50
+
+# Where the search of one chain stops when bootstrap expansion is off.
+STANDARD_SCAN_LIMIT = 500
 
 _scan_progress_listeners: List = []
 _scan_progress_lock = threading.Lock()
@@ -324,7 +341,7 @@ class WalletBalanceAPI:
             self.secure_config_manager = SecureConfigManager()
         else:
             self.secure_config_manager = None
-            print(f"⚠️ Secure configuration unavailable - using fallback mode")
+            print("⚠️ Secure configuration unavailable - using fallback mode")
         
         # Get mempool configuration with HTTPS support
         mempool_host = self.config.get("mempool_host", "127.0.0.1")
@@ -428,7 +445,7 @@ class WalletBalanceAPI:
                 self.secure_cache_manager = SecureCacheManager(self.cache_file)
                 self.address_cache = self.secure_cache_manager.load_cache()
             else:
-                print(f"❌ Secure cache unavailable - using empty cache")
+                print("❌ Secure cache unavailable - using empty cache")
                 self.address_cache = {}
         else:
             # Initialize empty fallback cache for compatibility
@@ -793,7 +810,7 @@ class WalletBalanceAPI:
                 return optimized_cache.get(cache_key)
             else:
                 # Fallback to individual file
-                cache_file = f"cache/optimized_balance_cache.json"
+                cache_file = "cache/optimized_balance_cache.json"
                 if os.path.exists(cache_file):
                     with open(cache_file, 'r') as f:
                         cache_data = json.load(f)
@@ -815,7 +832,7 @@ class WalletBalanceAPI:
                 self.unified_cache.set_cache("optimized_balance_cache", optimized_cache)
             else:
                 # Fallback to individual file
-                cache_file = f"cache/optimized_balance_cache.json"
+                cache_file = "cache/optimized_balance_cache.json"
                 
                 # Ensure cache directory exists
                 os.makedirs(os.path.dirname(cache_file), exist_ok=True)
@@ -861,288 +878,181 @@ class WalletBalanceAPI:
     def _get_optimized_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
         """
         Get XPUB balance using optimized monitoring strategy:
-        - Full scan cached for configurable days (default: 50 days)
-        - During cache validity: only monitor funded addresses + next N addresses (default: 5)
-        - Trigger full rescan if any monitored address balance changes
-        - Reset cache timer after successful full rescan
-        
+        - A full scan is kept for FULL_SCAN_MAX_AGE_DAYS
+        - Until then only the monitored addresses are checked
+        - A changed balance on one of them triggers a full rescan
+
         Args:
             xpub: Extended public key (xpub/zpub)
             startup_mode: If True, use cached data only
-            
+
         Returns:
             Balance in BTC
         """
         try:
-            # Check if optimized monitoring is enabled
-            # if not self.config.get('enable_optimized_balance_monitoring', True):
-            #     print(f"⚙️ [STANDARD] Optimized monitoring disabled - using standard method")
-            #     return self.get_xpub_balance(xpub, startup_mode)
-            
-            
-            # Get configuration values
-            cache_days = 50
-            buffer_addresses = 5
-            
-            # Load optimized cache
-            cache_data = self._load_optimized_balance_cache(xpub)
-            current_time = time.time()
-            cache_valid_seconds = cache_days * 24 * 60 * 60  # Convert days to seconds
-            
-            # Initialize fresh_addresses_found flag
-            fresh_addresses_found = False
-            
-            # Check if we have a valid full scan cache
-            if cache_data and (current_time - cache_data.get('last_full_scan', 0)) < cache_valid_seconds:
-                # cache_age_days = (current_time - cache_data['last_full_scan']) / (24 * 60 * 60)
-                
-                # Check if we have fresh address data from gap limit that might invalidate balance cache
-                # This check should happen BEFORE monitoring, regardless of startup_mode
-                total_balance = cache_data.get('total_balance', 0.0)
-                cached_address_count = cache_data.get('final_address_count', 0)
-                
-                # A newer address list than the balance was summed over means
-                # the balance predates addresses the scan now covers.
-                cached_addresses = self._get_cached_address_list(xpub)
-                if cached_addresses:
-                    scanned = len(cached_addresses)
-                    if scanned > cached_address_count:
-                        fresh_addresses_found = True
-                        print(f"⚙️ [BALANCE] Fresh gap limit data found ({_count(scanned, 'address', 'addresses')} vs {cached_address_count} in balance cache) - full rescan needed")
-                    # A 0 BTC cache built over a different address range
-                    # than the current gap limit scan is stale: an empty
-                    # wallet's bootstrap search derives far more addresses
-                    # than the scan that follows its first deposit.
-                    elif total_balance == 0.0 and scanned != cached_address_count:
-                        fresh_addresses_found = True
-                        print(f"⚙️ [BALANCE] Balance cache shows 0 BTC over {cached_address_count} addresses, gap limit now covers {_count(scanned, 'address', 'addresses')} - full rescan needed")
-                
-                # In startup mode, check if cache is still valid for balance calculation
-                if startup_mode:
-                    # Only use cached balance if NO fresh address data found AND balance > 0
-                    if not fresh_addresses_found and total_balance > 0.0:
-                        print(f"🚀 [STARTUP] Using cached balance for {xpub[:20]}...: {total_balance:.8f} BTC")
-                        return total_balance
-                    # Fall through to full scan section
-                
-                # Get monitoring addresses (funded + next N) and cached balances
-                monitoring_addresses = cache_data.get('monitoring_addresses', [])
-                cached_balances = cache_data.get('address_balances', {})
-                
-                # Only do optimized monitoring if NO fresh addresses found (regardless of startup_mode)
-                if not fresh_addresses_found and monitoring_addresses:
-                    
-                    # Check if any monitored address balance has changed
-                    balance_changed = False
-                    bootstrap_expansion_needed = False
-                    current_monitored_balances = {}
-                    
-                    # Get the current address range info for expansion detection
-                    total_derived = cache_data.get('final_address_count', len(monitoring_addresses))
-                    last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
-                    
-                    # The lookups may come back in any order, so an address's
-                    # place in the derived list has to be looked up, not counted.
-                    position = {addr: i for i, addr in enumerate(monitoring_addresses)}
-                    to_check, next_cursor = self._poll_slice(
-                        monitoring_addresses,
-                        [a for a, b in cached_balances.items() if b and b > 0],
-                        int(cache_data.get('monitor_cursor', 0) or 0))
-                    for addr, current_balance in self._iter_address_balances(
-                            to_check, strict=True):
-                        if current_balance is None:
-                            # Unreachable is not 0 BTC: keep the cached total and
-                            # check again on the next scan.
-                            total_balance = cache_data.get('total_balance', 0.0)
-                            print(f"⚠️ [EXTENDED] Could not check monitored addresses - keeping cached balance {total_balance:.8f} BTC")
-                            return total_balance
-                        current_monitored_balances[addr] = current_balance
-                        cached_balance = cached_balances.get(addr, 0.0)
-                        
-                        if abs(current_balance - cached_balance) > 0.00000001:  # 1 satoshi precision
-                            print(f"⚙️ [EXTENDED] Balance change detected on {addr[:10]}...{addr[-10:]}: {cached_balance:.8f} → {current_balance:.8f} BTC")
-                            balance_changed = True
-                            
-                            # Check if this address is in the last batch (trigger bootstrap expansion)
-                            address_index = position.get(addr, 0)
-                            if address_index >= last_batch_start:
-                                print(f"🚀 [EXPANSION] Transaction detected in last batch (index ~{address_index}) - bootstrap expansion needed!")
-                                bootstrap_expansion_needed = True
-                            break
-                    
-                    if not balance_changed:
-                        # All monitored addresses unchanged - return cached total
-                        total_balance = cache_data.get('total_balance', 0.0)
-                        # Remember what the rotation has covered, and the
-                        # balances it saw, so the next block carries on from
-                        # here instead of re-checking the same addresses.
-                        if next_cursor != cache_data.get('monitor_cursor'):
-                            cache_data['monitor_cursor'] = next_cursor
-                            merged = dict(cached_balances)
-                            merged.update(current_monitored_balances)
-                            cache_data['address_balances'] = merged
-                            self._save_optimized_balance_cache(xpub, cache_data)
-                        cache_days_remaining = ((cache_valid_seconds - (current_time - cache_data['last_full_scan'])) / (24 * 60 * 60))
-                        print(f"✅ [EXTENDED] Cached balance valid: {total_balance:.8f} BTC (expires in {cache_days_remaining:.1f} days)")
-                        return total_balance
-                    else:
-                        # The address paid may be one remembered as unused, and
-                        # answering from that memory would end the gap limit
-                        # scan short of the addresses that follow it.
-                        self._unused_seen_at.clear()
-                        if bootstrap_expansion_needed:
-                            print(f"⚙️ [EXPANSION] Transaction in last batch detected - triggering bootstrap expansion!")
-                            # Clear the address list so the rescan re-derives
-                            # with an extended range instead of reusing it.
-                            self._invalidate_cached_addresses(xpub)
-                            print(f"🗑️ [EXPANSION] Cleared cached addresses to trigger bootstrap expansion")
-                        print(f"⚙️ [EXTENDED] Balance change detected - triggering full rescan")
-            
-            # If in startup mode and no valid cache AND no fresh addresses, return 0 to avoid blocking startup
-            if startup_mode and not fresh_addresses_found:
+            cache = self._load_optimized_balance_cache(xpub)
+            outdated = False
+            if cache and time.time() - cache.get('last_full_scan', 0) < FULL_SCAN_MAX_AGE_DAYS * 86400:
+                outdated = self._scan_covers_more_addresses(xpub, cache)
+                if not outdated:
+                    balance = self._balance_without_full_scan(xpub, cache, startup_mode)
+                    if balance is not None:
+                        return balance
+
+            if startup_mode and not outdated:
                 print(f"🚀 [STARTUP] No cached balance available for {xpub[:20]}... - returning 0 to avoid blocking startup")
                 return 0.0
-                
-            # Perform full scan (either first run, cache expired, or balance change detected)
-            
-            # Get all addresses using gap limit detection - force gap limit for comprehensive scanning
-            if self.enable_gap_limit:
-                print(f"👁️ [BALANCE] Using gap limit detection for comprehensive balance scan...")
-                start_time = time.time()
-                addresses = self.get_xpub_addresses(xpub, startup_mode=False)
-                scan_time = time.time() - start_time
-                print(f"👁️ [BALANCE] Gap limit scan completed in {scan_time:.1f}s → {_count(len(addresses), 'address', 'addresses')}")
-                
-            else:
-                addresses = self.get_xpub_addresses(xpub, startup_mode=False)
-            if not addresses:
-                print(f"⚠️ No addresses derived for {xpub[:20]}...")
-                return 0.0
-            
-            # Calculate balances for all addresses
-            address_balances = {}
-            funded_addresses = []
-            failed_addresses = []
-            total_balance = 0.0
-            previous_total = cache_data.get('total_balance') if cache_data else None
+            return self._full_balance_scan(xpub, cache)
 
-            print(f"🚀 [BALANCE] Scanning {_count(len(addresses), 'address', 'addresses')} for XPUB balance calculation...")
-
-            scanned = 0
-            self._report_scan_progress(xpub, 0.0, 0, 0, False, total=len(addresses))
-            for address, balance in self._iter_address_balances(addresses, strict=True):
-                scanned += 1
-                if balance is None:
-                    failed_addresses.append(address)
-                    continue
-                address_balances[address] = balance
-                try:
-                    balance_float = float(balance)
-                except (ValueError, TypeError):
-                    print(f"⚠️ Non-numeric balance for address {address}: {balance}")
-                    balance_float = 0.0
-                if balance_float > 0:
-                    print(f"💰 [BALANCE] Found balance: {address[:10]}...{address[-10:]} = {balance_float:.8f} BTC")
-                    funded_addresses.append(address)
-                    total_balance += balance_float
-                    # Every find moves the figure, so every find is reported.
-                    self._report_scan_progress(xpub, total_balance, scanned,
-                                               len(funded_addresses), False,
-                                               total=len(addresses))
-                elif scanned % 10 == 0:
-                    # Otherwise often enough that the row shows progress.
-                    self._report_scan_progress(xpub, total_balance, scanned,
-                                               len(funded_addresses), False,
-                                               total=len(addresses))
-
-            if failed_addresses:
-                # A partial sum would be cached as the balance for 50 days.
-                # Cache nothing and let the next scan try again.
-                print(f"⚠️ [BALANCE] {_count(len(failed_addresses), 'address', 'addresses')} could not be checked - balance cache left unchanged, retrying next scan")
-                if previous_total is not None:
-                    print(f"   Keeping previous balance {previous_total:.8f} BTC")
-                    self._report_scan_progress(xpub, previous_total, scanned,
-                                               len(funded_addresses), True,
-                                               total=len(addresses))
-                    return previous_total
-                print(f"   No previous balance - showing partial result {total_balance:.8f} BTC")
-                self._report_scan_progress(xpub, total_balance, scanned,
-                                           len(funded_addresses), True,
-                                           total=len(addresses))
-                return total_balance
-
-            # Sort addresses by derivation index to determine monitoring range
-            address_list = self._addresses_in_derivation_order(xpub, addresses)
-            
-            # Monitoring watches every derived address of a funded wallet,
-            # whatever each one's history. An address used before and empty now
-            # can be paid again - a payer reusing an old invoice, or the owner
-            # handing the same address out twice - and between full scans this
-            # watch is the only thing that would notice.
-            #
-            # Which addresses those are is decided from the balances the scan
-            # just fetched. Asking the server again, per address, to sort them
-            # into used and never-used bought nothing that changes the outcome
-            # and doubled both the time a scan takes and the number of times
-            # the wallet's addresses are named to whoever answers.
-            monitoring_addresses = []
-            total_derived = len(address_list)
-            last_batch_start = max(0, ((total_derived - 1) // 20) * 20)  # Start of last batch
-            funded_count = sum(1 for a in address_list if address_balances.get(a, 0.0) > 0)
-
-            if funded_count and total_derived:
-                monitoring_addresses = list(address_list)
-                print(f"📍 Monitoring {_count(len(monitoring_addresses), 'address', 'addresses')}")
-                print(f"   💰 Funded: {funded_count}")
-                print(f"   ⭕ Empty: {total_derived - funded_count} (watched for incoming payments)")
-                print(f"   🎯 Last batch: indices {last_batch_start}-{total_derived-1} (monitoring for new transactions)")
-            else:
-                # Nothing funded to follow: watch where a first payment would
-                # land instead of every address the bootstrap search covered.
-                monitoring_addresses = self._first_batch_of_each_chain(xpub, address_list)
-                print(f"📍 No funded addresses - monitoring {_count(len(monitoring_addresses), 'address', 'addresses')} from the head of each chain")
-            
-            # Save optimized cache with extended monitoring info
-            cache_data = {
-                'last_full_scan': current_time,
-                'total_balance': total_balance,
-                'monitoring_addresses': monitoring_addresses,
-                'monitor_cursor': 0,
-                'address_balances': address_balances,
-                'scan_address_count': len(addresses),
-                'funded_address_count': len(funded_addresses),
-                'cache_days': cache_days,
-                'buffer_addresses': buffer_addresses,
-                'final_address_count': len(addresses),  # Total derived addresses from bootstrap
-                'extended_monitoring': True,  # Flag indicating extended monitoring is active
-                'monitoring_strategy': 'extended_with_last_batch'  # Strategy description
-            }
-            
-            self._save_optimized_balance_cache(xpub, cache_data)
-            
-            # The gap limit has been satisfied, so this figure is the wallet's
-            # balance rather than a running total: the page can stop waiting.
-            self._report_scan_progress(xpub, total_balance, len(addresses),
-                                       len(funded_addresses), True,
-                                       total=len(addresses))
-            print(f"✅ [BALANCE] Final balance calculation complete for {xpub[:20]}...")
-            print(f"   💾 Total addresses scanned: {len(addresses)}")
-            print(f"   💰 Addresses with balance: {len(funded_addresses)}")
-            print(f"   💾 Total balance found: {total_balance:.8f} BTC")
-            if funded_addresses:
-                print(f"   🏆 Funded addresses:")
-                for addr in funded_addresses[:5]:  # Show first 5
-                    balance = address_balances.get(addr, 0)
-                    print(f"      {addr[:10]}...{addr[-10:]} = {balance:.8f} BTC")
-                if len(funded_addresses) > 5:
-                    print(f"      ... and {len(funded_addresses) - 5} more")
-            
-            return total_balance
-            
         except Exception as e:
             print(f"⚠️ Error in optimized balance calculation: {e}")
             # Fallback to regular balance calculation
             return self.get_xpub_balance(xpub, startup_mode)
+
+    def _scan_covers_more_addresses(self, xpub: str, cache: Dict) -> bool:
+        """Whether the address list has moved on since the balance was summed.
+
+        A longer list means the balance predates addresses the scan now covers.
+        A balance of 0 BTC over any other range is stale too: an empty wallet's
+        bootstrap search derives far more addresses than the scan that follows
+        its first deposit.
+        """
+        scanned = len(self._get_cached_address_list(xpub) or ())
+        summed = cache.get('final_address_count', 0)
+        if not scanned:
+            return False
+        if scanned > summed or (cache.get('total_balance', 0.0) == 0.0 and scanned != summed):
+            print(f"⚙️ [BALANCE] Gap limit now covers {_count(scanned, 'address', 'addresses')}, "
+                  f"balance cache {summed} - full rescan needed")
+            return True
+        return False
+
+    def _balance_without_full_scan(self, xpub: str, cache: Dict, startup_mode: bool) -> Optional[float]:
+        """The cached balance if it still holds, or None when a full scan is due."""
+        total = cache.get('total_balance', 0.0)
+        if startup_mode and total > 0.0:
+            print(f"🚀 [STARTUP] Using cached balance for {xpub[:20]}...: {total:.8f} BTC")
+            return total
+
+        monitored = cache.get('monitoring_addresses', [])
+        if not monitored:
+            return None
+        known = cache.get('address_balances', {})
+        to_check, next_cursor = self._poll_slice(
+            monitored,
+            [a for a, b in known.items() if b and b > 0],
+            int(cache.get('monitor_cursor', 0) or 0))
+        seen = {}
+        for address, balance in self._iter_address_balances(to_check, strict=True):
+            if balance is None:
+                # Unreachable is not 0 BTC: keep the cached total and check
+                # again on the next scan.
+                print(f"⚠️ [EXTENDED] Could not check monitored addresses - keeping cached balance {total:.8f} BTC")
+                return total
+            seen[address] = balance
+            before = known.get(address, 0.0)
+            if abs(balance - before) > 0.00000001:  # 1 satoshi precision
+                print(f"⚙️ [EXTENDED] Balance change detected on {address[:10]}...{address[-10:]}: {before:.8f} → {balance:.8f} BTC")
+                self._prepare_rescan(xpub, cache, address)
+                return None
+
+        # Remember what the rotation has covered, and the balances it saw, so
+        # the next block carries on from here.
+        if next_cursor != cache.get('monitor_cursor'):
+            cache['monitor_cursor'] = next_cursor
+            cache['address_balances'] = {**known, **seen}
+            self._save_optimized_balance_cache(xpub, cache)
+        days_left = FULL_SCAN_MAX_AGE_DAYS - (time.time() - cache['last_full_scan']) / 86400
+        print(f"✅ [EXTENDED] Cached balance valid: {total:.8f} BTC (expires in {days_left:.1f} days)")
+        return total
+
+    def _prepare_rescan(self, xpub: str, cache: Dict, changed_address: str) -> None:
+        """Drop what would make a rescan miss the addresses after the changed one."""
+        # The address paid may be one remembered as unused, and answering from
+        # that memory would end the gap limit scan too early.
+        self._unused_seen_at.clear()
+        monitored = cache['monitoring_addresses']
+        index = monitored.index(changed_address) if changed_address in monitored else 0
+        if index >= _last_batch_start(cache.get('final_address_count', len(monitored))):
+            print(f"🚀 [EXPANSION] Transaction in last batch (index ~{index}) - extending the address range")
+            # Without the address list, the rescan derives an extended range.
+            self._invalidate_cached_addresses(xpub)
+        print("⚙️ [EXTENDED] Balance change detected - triggering full rescan")
+
+    def _full_balance_scan(self, xpub: str, previous: Optional[Dict]) -> float:
+        """Ask for the balance of every address of a key, and cache the result."""
+        started = time.time()
+        addresses = self.get_xpub_addresses(xpub, startup_mode=False)
+        if not addresses:
+            print(f"⚠️ No addresses derived for {xpub[:20]}...")
+            return 0.0
+
+        print(f"🚀 [BALANCE] Scanning {_count(len(addresses), 'address', 'addresses')} for XPUB balance calculation...")
+        balances, funded, scanned = {}, [], 0
+        total = 0.0
+
+        def report(balance, done=False):
+            self._report_scan_progress(xpub, balance, scanned, len(funded), done,
+                                       total=len(addresses))
+
+        report(0.0)
+        for address, balance in self._iter_address_balances(addresses, strict=True):
+            scanned += 1
+            if balance is None:
+                continue
+            balances[address] = balance
+            if balance > 0:
+                print(f"💰 [BALANCE] Found balance: {address[:10]}...{address[-10:]} = {balance:.8f} BTC")
+                funded.append(address)
+                total += balance
+            # Every find moves the figure, so every find is reported. Otherwise
+            # often enough that the row shows progress.
+            if balance > 0 or scanned % 10 == 0:
+                report(total)
+
+        failed = scanned - len(balances)
+        if failed:
+            # A partial sum would be cached as the balance for weeks. Cache
+            # nothing and let the next scan try again.
+            print(f"⚠️ [BALANCE] {_count(failed, 'address', 'addresses')} could not be checked - balance cache left unchanged, retrying next scan")
+            known = previous.get('total_balance') if previous else None
+            result = total if known is None else known
+            report(result, done=True)
+            return result
+
+        self._save_optimized_balance_cache(xpub, {
+            'last_full_scan': started,
+            'total_balance': total,
+            'monitoring_addresses': self._addresses_to_monitor(xpub, addresses, balances),
+            'monitor_cursor': 0,
+            'address_balances': balances,
+            'final_address_count': len(addresses),
+        })
+        # The gap limit has been satisfied, so this figure is the wallet's
+        # balance rather than a running total: the page can stop waiting.
+        report(total, done=True)
+        print(f"✅ [BALANCE] {xpub[:20]}...: {total:.8f} BTC on {len(funded)} of "
+              f"{_count(len(addresses), 'address', 'addresses')}")
+        return total
+
+    def _addresses_to_monitor(self, xpub: str, addresses: List[str], balances: Dict) -> List[str]:
+        """The addresses to check between full scans.
+
+        For a funded wallet that is every derived address, whatever its history.
+        One used before and empty now can be paid again - a payer reusing an old
+        invoice, or the owner handing the same address out twice - and this watch
+        is the only thing that would notice.
+        """
+        ordered = self._addresses_in_derivation_order(xpub, addresses)
+        funded = sum(1 for a in ordered if balances.get(a, 0.0) > 0)
+        if funded:
+            print(f"📍 Monitoring {_count(len(ordered), 'address', 'addresses')}, {funded} funded")
+            return list(ordered)
+        # Nothing funded to follow: watch where a first payment would land
+        # instead of every address the bootstrap search covered.
+        heads = self._first_batch_of_each_chain(xpub, ordered)
+        print(f"📍 No funded addresses - monitoring {_count(len(heads), 'address', 'addresses')} from the head of each chain")
+        return heads
     
     def _save_address_cache(self) -> bool:
         """Save address derivation cache to file."""
@@ -1150,7 +1060,7 @@ class WalletBalanceAPI:
             # Use secure cache manager
             return self.secure_cache_manager.save_cache(self.address_cache)
         else:
-            print(f"❌ Secure cache manager not available - cannot save cache")
+            print("❌ Secure cache manager not available - cannot save cache")
             return False
     
     def _get_cache_key(self, extended_key: str, count: int, start_index: int = 0) -> str:
@@ -1676,274 +1586,108 @@ class WalletBalanceAPI:
                     progress: Optional[Dict] = None) -> Tuple[List[Tuple[str, int]], int]:
         """
         Apply gap limit detection to a single chain of an xpub.
-        
+
+        Derives and checks addresses in steps until the last `gap_limit` of them
+        were never used.
+
         Args:
             xpub: Extended public key
             chain: AddressDerivation.CHAIN_RECEIVE or CHAIN_CHANGE
-            bootstrap: Whether to expand the search until funds are found
+            bootstrap: Keep looking past the gap limit until funds are found
             progress: Running balance, funded count and addresses checked for
                 the whole key, updated and announced as each batch comes back
-            
+
         Returns:
             Tuple of (addresses_with_indices, final_derivation_count)
         """
-        
-        # Get initial derivation count from config
-        initial_count = INITIAL_CHAIN_DERIVATION
-        current_count = initial_count
-        
+        chain_label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
+        key_label = BitcoinPrivacyMasker.mask_xpub(xpub) if PRIVACY_UTILS_AVAILABLE else f"{xpub[:20]}..."
+        print(f"👁️ Gap limit detection for {key_label} {chain_label} chain (gap: {self.gap_limit})")
+
         # What earlier chains of this key already derived, so the count the
         # row is given keeps rising instead of restarting at the second chain.
         chain_base = progress.get('derived', 0) if progress else 0
-        chain_label = 'receive' if chain == AddressDerivation.CHAIN_RECEIVE else 'change'
-        if PRIVACY_UTILS_AVAILABLE:
-            masked_xpub = BitcoinPrivacyMasker.mask_xpub(xpub)
-            print(f"👁️ Gap limit detection for {masked_xpub} {chain_label} chain (gap: {self.gap_limit})")
-        else:
-            print(f"👁️ Gap limit detection for {xpub[:20]}... {chain_label} chain (gap: {self.gap_limit})")
+        count = INITIAL_CHAIN_DERIVATION
+        addresses = []  # (address, index), in derivation order
+        usage = {}      # address -> (index, usage_info)
+        while True:
+            new = self.address_derivation.derive_addresses_range(
+                xpub, len(addresses), count, chain=chain)
+            addresses += new
+            if new:
+                self._check_new_addresses(new, usage)
+                if progress is not None:
+                    progress['derived'] = chain_base + len(addresses)
+                self._note_scan_batch(xpub, new, usage, progress)
+            count, done = self._next_scan_step(addresses, usage, count, bootstrap)
+            if done:
+                break
 
-        # Store all address information across iterations
-        bootstrap_complete = False
-        all_addresses_info = {}  # address -> (index, usage_info)
-        addresses_with_indices = []  # Accumulated addresses across iterations
-        last_derived_count = 0  # Track how many addresses we've already derived
-
-        if bootstrap:
-            
-            while not bootstrap_complete:
-                # Only derive NEW addresses that we haven't derived yet
-                if current_count > last_derived_count:
-                    if last_derived_count == 0:
-                        # First iteration - derive initial batch
-                        new_addresses_batch = self.address_derivation.derive_addresses(
-                            xpub, current_count, chain=chain)
-                        addresses_with_indices = new_addresses_batch
-                    else:
-                        # Subsequent iterations - derive only the additional addresses needed
-                        new_addresses_batch = self.address_derivation.derive_addresses_range(
-                            xpub, last_derived_count, current_count, chain=chain)
-                        addresses_with_indices.extend(new_addresses_batch)
-                    last_derived_count = current_count
-                
-                # Extract NEW addresses that were just derived (only the ones not yet processed)
-                new_addresses = []
-                for address, index in addresses_with_indices:
-                    if address not in all_addresses_info:
-                        new_addresses.append((address, index))
-                
-                if new_addresses:
-                    # Extract just the NEW addresses for batch processing
-                    new_addresses_only = [addr for addr, idx in new_addresses]
-                    
-                    # Use batch processing for better performance on NEW addresses only
-                    print(f"   💾 Batch checking {len(new_addresses_only)} NEW addresses (indices {new_addresses[0][1]}-{new_addresses[-1][1]}) for usage history...")
-                    batch_usage_list = self.get_batch_address_usage_info(new_addresses_only, batch_size=20)
-                    
-                    # Convert list to dict for easier lookup
-                    batch_usage_info = {}
-                    for i, address in enumerate(new_addresses_only):
-                        if i < len(batch_usage_list):
-                            batch_usage_info[address] = batch_usage_list[i]
-                    
-                    # Store new address information
-                    for address, index in new_addresses:
-                        usage_info = batch_usage_info.get(address, {
-                            'current_balance': 0, 
-                            'was_ever_used': False,
-                            'total_received': 0
-                        })
-                        all_addresses_info[address] = (index, usage_info)
-
-                    if progress is not None:
-                        progress['derived'] = chain_base + len(addresses_with_indices)
-                    self._note_scan_batch(xpub, new_addresses,
-                                          all_addresses_info, progress)
-                
-                # Analyze ALL addresses (existing + new) for summary, but only display NEW ones
-                positive_balance_count = 0
-                ever_used_count = 0
-                total_balance_found = 0
-                
-                if new_addresses:
-                    print(f"   📋 Addresses {new_addresses[0][1]}-{new_addresses[-1][1]}:")
-
-                    for address, index in new_addresses:
-                        _, usage_info = all_addresses_info[address]
-
-                        balance = usage_info['current_balance']
-                        ever_used = usage_info.get('was_ever_used', False) or usage_info.get('total_received', 0) > 0
-
-                        if balance > 0:
-                            if PRIVACY_UTILS_AVAILABLE:
-                                masked_address = BitcoinPrivacyMasker.mask_address(address)
-                                print(f"   💰 Address {index:2d}: {masked_address} = {balance:.8f} BTC (ACTIVE)")
-                            else:
-                                print(f"   💰 Address {index:2d}: {address[:20]}... = {balance:.8f} BTC (ACTIVE)")
-                        elif ever_used:
-                            if PRIVACY_UTILS_AVAILABLE:
-                                masked_address = BitcoinPrivacyMasker.mask_address(address)
-                                print(f"   📝 Address {index:2d}: {masked_address} = 0.00000000 BTC (USED IN PAST)")
-                            else:
-                                print(f"   📝 Address {index:2d}: {address[:20]}... = 0.00000000 BTC (USED IN PAST)")
-                        else:
-                            if PRIVACY_UTILS_AVAILABLE:
-                                masked_address = BitcoinPrivacyMasker.mask_address(address)
-                                print(f"   ⭕ Address {index:2d}: {masked_address} = 0.00000000 BTC (NEVER USED)")
-                            else:
-                                print(f"   ⭕ Address {index:2d}: {address[:20]}... = 0.00000000 BTC (NEVER USED)")
-                
-                # Calculate totals from ALL addresses processed so far
-                for address, (index, usage_info) in all_addresses_info.items():
-                    balance = usage_info['current_balance']
-                    ever_used = usage_info.get('was_ever_used', False) or usage_info.get('total_received', 0) > 0
-                    
-                    if balance > 0:
-                        positive_balance_count += 1
-                        total_balance_found += balance
-                    elif ever_used:
-                        ever_used_count += 1
-                
-                # Check gap limit: Are any of the last [gap_limit] addresses ever used?
-                if len(addresses_with_indices) >= self.gap_limit:
-                    last_addresses = addresses_with_indices[-self.gap_limit:]
-                    used_in_last_batch = 0
-                    
-                    for address, index in last_addresses:
-                        if address in all_addresses_info:
-                            _, usage_info = all_addresses_info[address]
-                            ever_used = usage_info.get('was_ever_used', False) or usage_info.get('total_received', 0) > 0
-                            if ever_used:
-                                used_in_last_batch += 1
-                    
-                    print(f"   💾 Gap check: {used_in_last_batch}/{self.gap_limit} used in last {self.gap_limit} | Total: {positive_balance_count} active, {ever_used_count} past, {len(all_addresses_info)} scanned")
-                    
-                    total_used_addresses = positive_balance_count + ever_used_count
-                    
-                    if used_in_last_batch == 0:
-                        # Gap limit satisfied, but check if we've found ANY used addresses during bootstrap
-                        if total_used_addresses > 0:
-                            print(f"   ✅ Gap limit satisfied — {total_used_addresses} used addresses found, {self.gap_limit} consecutive unused")
-                            bootstrap_complete = True
-                        else:
-                            # No used addresses found yet - continue bootstrap search up to max limit
-                            if current_count >= self.bootstrap_max_addresses:
-                                print(f"   ⚠️ Bootstrap complete — no used addresses found (scanned {self.bootstrap_max_addresses})")
-                                bootstrap_complete = True
-                            else:
-                                current_count += self.bootstrap_increment
-                    else:
-                        current_count += self.bootstrap_increment
-                        
-                        # Safety limit for bootstrap
-                        if current_count > self.bootstrap_max_addresses:
-                            print(f"   ⚠️ Bootstrap safety limit reached at {_count(current_count, 'address', 'addresses')}")
-                            print(f"   ⚠️ Proceeding with current addresses found")
-                            bootstrap_complete = True
-                else:
-                    # Not enough addresses for gap limit check yet
-                    print(f"   ⚙️ Need more addresses for gap limit check → expanding by {self.bootstrap_increment}")
-                    current_count += self.bootstrap_increment
-                    
-                    # Safety limit
-                    if current_count > self.bootstrap_max_addresses:
-                        print(f"   ⚠️ Bootstrap safety limit reached at {_count(current_count, 'address', 'addresses')}")
-                        bootstrap_complete = True
-        else:
-            print(f"⏭️ Bootstrap search disabled - using standard gap limit logic")
-            
-            # Standard gap limit detection when bootstrap is disabled
-            while True:
-                # Derive addresses for current count
-                addresses_with_indices = self.address_derivation.derive_addresses(
-                    xpub, current_count, chain=chain)
-                
-                # Only check NEW addresses that haven't been processed yet
-                new_addresses = []
-                for address, index in addresses_with_indices:
-                    if address not in all_addresses_info:
-                        new_addresses.append((address, index))
-                
-                if new_addresses:
-                    # Check usage for NEW addresses only
-                    print(f"   💾 Checking {len(new_addresses)} NEW addresses (indices {new_addresses[0][1]}-{new_addresses[-1][1]}) for usage...")
-                    
-                    # Asked through the batch helper, which is where the
-                    # policy for these lookups lives: many at once against an
-                    # instance the user has confirmed is their own, and against
-                    # any other one at a time, spaced apart, each on a Tor
-                    # circuit of its own. Asking here directly took neither
-                    # part of that - a fixed pause between every address
-                    # whoever was answering, and no circuit isolation at all,
-                    # so a public instance saw the whole set arrive as one
-                    # client's. The change chain always comes through here,
-                    # since bootstrap expansion is a receive-chain measure.
-                    new_addresses_only = [addr for addr, _ in new_addresses]
-                    batch_usage_list = self.get_batch_address_usage_info(new_addresses_only)
-                    for i, (address, index) in enumerate(new_addresses):
-                        usage_info = (batch_usage_list[i]
-                                      if i < len(batch_usage_list) and batch_usage_list[i]
-                                      else {'current_balance': 0,
-                                            'was_ever_used': False,
-                                            'total_received': 0})
-                        all_addresses_info[address] = (index, usage_info)
-
-                    if progress is not None:
-                        progress['derived'] = chain_base + len(addresses_with_indices)
-                    self._note_scan_batch(xpub, new_addresses,
-                                          all_addresses_info, progress)
-                
-                # Check gap limit: Are any of the last [gap_limit] addresses used?
-                if len(addresses_with_indices) >= self.gap_limit:
-                    last_addresses = addresses_with_indices[-self.gap_limit:]
-                    
-                    # Check usage for last addresses
-                    used_in_last_batch = 0
-                    for address, index in last_addresses:
-                        if address in all_addresses_info:
-                            _, usage_info = all_addresses_info[address]
-                            # Use consistent logic: check both was_ever_used and total_received
-                            ever_used = usage_info.get('was_ever_used', False) or usage_info.get('total_received', 0) > 0
-                            if ever_used:
-                                used_in_last_batch += 1
-                    
-                    if used_in_last_batch > 0:
-                        # Found usage in last batch → derive more
-                        print(f"   ⚙️ Found {used_in_last_batch}/{self.gap_limit} used addresses in last batch → deriving {self.derivation_increment} more")
-                        current_count += self.derivation_increment
-                        
-                        # Safety limit for standard phase
-                        if current_count > 500:
-                            print(f"   ⚠️ Standard phase safety limit reached at {_count(current_count, 'address', 'addresses')}")
-                            break
-                    else:
-                        # No usage in last batch → gap limit satisfied
-                        print(f"   ✅ Gap limit satisfied - no usage in last {self.gap_limit} addresses")
-                        break
-                else:
-                    # Not enough addresses to check gap limit
-                    print(f"   ✅ Gap limit satisfied - only {_count(len(addresses_with_indices), 'address', 'addresses')} derived")
-                    break
-
-        # Convert stored address info back to the expected format (address, index) tuples
-        final_addresses = []
-        for address, (index, usage_info) in sorted(all_addresses_info.items(), key=lambda x: x[1][0]):
-            final_addresses.append((address, index))
-        
         # Warn if no addresses were derived (shouldn't happen)
-        if not final_addresses:
-            print(f"⚠️ WARNING: No addresses were derived from XPUB - this might indicate a problem")
+        if not addresses:
+            print("⚠️ WARNING: No addresses were derived from XPUB - this might indicate a problem")
             # Fallback to basic derivation
-            final_addresses = self.address_derivation.derive_addresses(xpub, 20, chain=chain)
-            current_count = 20
-        
-        # Report final results with detailed summary
-        total_addresses = len(final_addresses)
-        positive_balance_addresses = sum(1 for _, (_, info) in all_addresses_info.items() if info.get('current_balance', 0) > 0)
-        used_addresses = sum(1 for _, (_, info) in all_addresses_info.items() if info.get('was_ever_used', False) or info.get('total_received', 0) > 0)
-        
-        print(f"💾 Gap limit result: {_count(total_addresses, 'address', 'addresses')} scanned, {positive_balance_addresses} with balance, {used_addresses} ever used")
-        
-        return final_addresses, current_count
+            addresses = self.address_derivation.derive_addresses(xpub, 20, chain=chain)
+            count = 20
+
+        infos = [info for _, info in usage.values()]
+        print(f"💾 Gap limit result: {_count(len(addresses), 'address', 'addresses')} scanned, "
+              f"{sum(1 for i in infos if i.get('current_balance', 0) > 0)} with balance, "
+              f"{sum(1 for i in infos if _was_used(i))} ever used")
+        return addresses, count
+
+    def _check_new_addresses(self, new: List[Tuple[str, int]], usage: Dict) -> None:
+        """Look up freshly derived addresses and add them to `usage`.
+
+        Asked through the batch helper, which is where the policy for these
+        lookups lives: many at once against an instance the user has confirmed
+        is their own, and against any other one at a time, spaced apart, each on
+        a Tor circuit of its own.
+        """
+        print(f"   💾 Checking {_count(len(new), 'new address', 'new addresses')} "
+              f"(indices {new[0][1]}-{new[-1][1]}) for usage history...")
+        infos = self.get_batch_address_usage_info([address for address, _ in new])
+        for i, (address, index) in enumerate(new):
+            info = (infos[i] if i < len(infos) else None) or {
+                'current_balance': 0, 'was_ever_used': False, 'total_received': 0}
+            usage[address] = (index, info)
+            if info['current_balance'] > 0 or _was_used(info):
+                label = (BitcoinPrivacyMasker.mask_address(address) if PRIVACY_UTILS_AVAILABLE
+                         else f"{address[:20]}...")
+                state = '💰 {} = {:.8f} BTC (ACTIVE)' if info['current_balance'] > 0 else '📝 {} = {:.8f} BTC (USED IN PAST)'
+                print(f"   Address {index:2d}: " + state.format(label, max(0, info['current_balance'])))
+
+    def _next_scan_step(self, addresses: List[Tuple[str, int]], usage: Dict,
+                        count: int, bootstrap: bool) -> Tuple[int, bool]:
+        """How many addresses to derive next, and whether the chain is done."""
+        step, limit = ((self.bootstrap_increment, self.bootstrap_max_addresses) if bootstrap
+                       else (self.derivation_increment, STANDARD_SCAN_LIMIT))
+
+        enough = len(addresses) >= self.gap_limit
+        if not enough and not bootstrap:
+            print(f"   ✅ Gap limit satisfied - only {_count(len(addresses), 'address', 'addresses')} derived")
+            return count, True
+
+        recently_used = sum(1 for address, _ in addresses[-self.gap_limit:]
+                            if address in usage and _was_used(usage[address][1]))
+        if enough and not recently_used:
+            any_used = any(info['current_balance'] > 0 or _was_used(info) for _, info in usage.values())
+            if any_used or not bootstrap:
+                print(f"   ✅ Gap limit satisfied - no usage in last {self.gap_limit} addresses")
+                return count, True
+            # An imported wallet can hold funds past a long run of unused
+            # addresses, so the search goes on up to its limit.
+            if count >= limit:
+                print(f"   ⚠️ Bootstrap complete — no used addresses found (scanned {limit})")
+                return count, True
+            return count + step, False
+
+        count += step
+        if count > limit:
+            print(f"   ⚠️ Scan limit reached at {_count(count, 'address', 'addresses')} - "
+                  f"proceeding with the addresses found")
+            return count, True
+        return count, False
     
     def _get_secure_wallet_entries(self) -> List[Union[str, Dict]]:
         """
@@ -1986,75 +1730,18 @@ class WalletBalanceAPI:
             print("⚠️ Using fallback from regular config")
             return []
 
-    def _parse_wallet_entries(self) -> Tuple[List[Dict], List[str], List[str]]:
+    def _parse_wallet_entries(self) -> Tuple[List[Union[str, Dict]], List[str], List[str]]:
         """
-        Parse wallet entries from secure config, supporting both old and new format.
-        
-        Returns:
-            Tuple of (entries_with_comments, user_addresses, user_xpubs)
-        """
-        # Try new format first (with comments) from secure config
-        wallet_entries_with_comments = []
-        
-        if self.secure_config_manager:
-            try:
-                secure_config = self.secure_config_manager.load_secure_config()
-                if secure_config:
-                    wallet_entries_with_comments = secure_config.get("wallet_balance_addresses_with_comments", [])
-            except Exception as e:
-                print(f"⚠️ Error loading secure config for comments: {e}")
-        
-        # Fallback to regular config for comments format
-        if not wallet_entries_with_comments:
-            wallet_entries_with_comments = []
+        Sort the configured wallet entries into plain addresses and extended keys.
 
-        if wallet_entries_with_comments:
-            # New format with comments
-            user_addresses = []
-            user_xpubs = []
-            
-            for entry in wallet_entries_with_comments:
-                if isinstance(entry, dict) and "address" in entry:
-                    address = entry["address"]
-                    if address.lower().startswith(EXTENDED_KEY_PREFIXES):
-                        user_xpubs.append(address)
-                    else:
-                        user_addresses.append(address)
-                else:
-                    # Fallback for malformed entries
-                    if isinstance(entry, str):
-                        if entry.lower().startswith(EXTENDED_KEY_PREFIXES):
-                            user_xpubs.append(entry)
-                        else:
-                            user_addresses.append(entry)
-            
-            return wallet_entries_with_comments, user_addresses, user_xpubs
-        
-        # Fallback to old format (simple list) from secure config
-        wallet_entries = self._get_secure_wallet_entries()
-        
-        # Convert to new format for compatibility
-        entries_with_comments = []
-        user_addresses = []
-        user_xpubs = []
-        
-        for entry in wallet_entries:
-            if isinstance(entry, str):
-                # Auto-detect type
-                entry_type = "xpub" if entry.lower().startswith(EXTENDED_KEY_PREFIXES) else "address"
-                
-                entries_with_comments.append({
-                    "address": entry,
-                    "comment": f"Imported {entry_type}",
-                    "type": entry_type
-                })
-                
-                if entry.lower().startswith(EXTENDED_KEY_PREFIXES):
-                    user_xpubs.append(entry)
-                else:
-                    user_addresses.append(entry)
-        
-        return entries_with_comments, user_addresses, user_xpubs
+        Returns:
+            Tuple of (entries, user_addresses, user_xpubs)
+        """
+        entries = self._get_secure_wallet_entries()
+        keys = [entry.get("address") if isinstance(entry, dict) else entry for entry in entries]
+        keys = [key for key in keys if isinstance(key, str)]
+        xpubs = [key for key in keys if key.lower().startswith(EXTENDED_KEY_PREFIXES)]
+        return entries, [key for key in keys if key not in xpubs], xpubs
     
     def get_xpub_balance(self, xpub: str, startup_mode: bool = False) -> float:
         """
@@ -2161,226 +1848,130 @@ class WalletBalanceAPI:
         Fetch wallet balances with deduplication to avoid double-counting addresses.
         Includes conflict detection to prevent manually added addresses that are also
         derived from XPUB/ZPUB keys.
-        
+
         Args:
             startup_mode (bool): If True, use cached data only and skip expensive gap limit detection
             current_block (int): Current block height - used to prevent scanning same block multiple times
             force (bool): Scan even if this block was scanned already, because
                 something other than a new block says the balance may have moved
-        
+
         Returns:
-            Dict containing:
-            - addresses: List of individual address balances
-            - xpubs: List of XPUB wallet balances  
-            - total_btc: Total balance in BTC
-            - total_fiat: Total balance in fiat (if enabled)
-            - fiat_currency: Fiat currency used
-            - unit: Display unit (BTC/sats)
-            - duplicates_removed: Count of duplicate addresses removed
-            - error: Error message if fetch failed or conflicts detected
-            - conflicts: Conflict details if present
+            The dict built by _wallet_result(), or {"error": message} if the
+            fetch failed, with the "conflicts" if those were the reason
         """
         # Use lock to prevent concurrent balance fetching
         if not self._fetch_lock.acquire(blocking=False):
             print("⏳ Wallet balance fetch already in progress, skipping duplicate request")
             return {"error": "Balance fetch in progress"}
-        
+
         try:
             # Check block-based debouncing (prevent scanning same block multiple times)
             if current_block and not force and self._last_scanned_block == current_block:
                 print(f"⏸️ Wallet already scanned for block {current_block}, skipping duplicate scan")
                 return {"error": f"Already scanned block {current_block}"}
-            
-            # Update last scanned block
             if current_block:
                 self._last_scanned_block = current_block
                 print(f"📊 Starting wallet scan for new block {current_block}")
-            
-            # Parse wallet entries (supports both old and new format)
-            entries_with_comments, user_addresses, user_xpubs = self._parse_wallet_entries()
-            
-            if not entries_with_comments:
-                # Zero configured entries is a real result, not a failure: the
-                # balance of nothing is nothing. Returning early without saying
-                # so left the last non-empty scan in the cache, and every reader
-                # of get_cached_wallet_balances - the config preview above all -
-                # kept serving that stale total for as long as the cache lived.
-                # Same keys as a successful scan below: readers take the cache as
-                # a complete result once it carries no error, so a short dict
-                # crashes whichever consumer reaches for a field it dropped.
-                self.update_cache({
-                    "addresses": [],
-                    "xpubs": [],
-                    "total_btc": 0.0,
-                    "total_fiat": 0.0,
-                    "fiat_currency": self.config.get("wallet_balance_currency", "EUR"),
-                    "unit": self.config.get("wallet_balance_unit", "BTC"),
-                    "duplicates_removed": 0,
-                    "show_fiat": True,
-                })
-                return {"error": "No wallet addresses, XPUBs, or ZPUBs configured"}
-            
-            print(f"📊 Wallet scan: {_count(len(user_xpubs), 'extended key')}, "
-                  f"{_count(len(user_addresses), 'address', 'addresses')}")
-            
-            # 1. Ask about the plain addresses first. Each costs one lookup,
-            # while deriving an extended key's addresses can run for minutes
-            # against an instance that paces them, so a one-call row settles
-            # ahead of that work rather than waiting on it.
-            # Each is reported as it settles, keyed by the address itself: the
-            # balance broadcast at the end carries only the funded ones and is
-            # matched to rows by the key they carry, so an address sitting at
-            # zero appears in nothing that would otherwise unmark its row.
-            address_balance_by_addr = {}
-            for address in user_addresses:
-                balance = self.get_address_balance(address)
-                address_balance_by_addr[address] = balance
-                self._report_scan_progress(address, balance, 1,
-                                           1 if balance > 0 else 0, True, total=1)
-
-            # Extract simple list for conflict detection (backwards compatibility)
-            simple_wallet_list = [entry["address"] if isinstance(entry, dict) else entry for entry in entries_with_comments]
-
-            # Checked after the single-call rows have reported. Detection
-            # derives every extended key in full to see which addresses it
-            # covers, and that derivation is the slow part of a scan - so it
-            # runs behind the plain lookups, which each cost one call and
-            # otherwise wait on work that has nothing to do with them. It still
-            # runs before any balance is totalled, which is what it guards.
-            conflicts = self.detect_address_conflicts(simple_wallet_list)
-            if conflicts and conflicts.get("has_conflicts"):
-                return {"error": conflicts["error_message"], "conflicts": conflicts}
-
-            # 2. Fetch all addresses from all XPUBs/ZPUBs
-            all_xpub_addresses = set()
-            for xpub in user_xpubs:
-                xpub_addresses = self.get_xpub_addresses(xpub)
-                all_xpub_addresses.update(xpub_addresses)
-            
-            # 3. Filter out duplicate addresses that belong to any XPUB/ZPUB  
-            filtered_addresses = [addr for addr in user_addresses if addr not in all_xpub_addresses]
-            duplicates_count = len(user_addresses) - len(filtered_addresses)
-            
-            if duplicates_count > 0:
-                print(f"⚙️ Filtered out {duplicates_count} duplicate addresses already covered by XPUB/ZPUB")
-            
-            # 4. Keep the balances of the addresses no extended key covers
-            address_balances = []
-            for address in filtered_addresses:
-                balance = address_balance_by_addr[address]
-                if balance > 0:  # Only include addresses with positive balance
-                    # Find comment for this address
-                    comment = "Address"
-                    for entry in entries_with_comments:
-                        if isinstance(entry, dict) and entry.get("address") == address:
-                            comment = entry.get("comment", "Address")
-                            break
-                    
-                    address_balances.append({
-                        "address": address,
-                        "balance_btc": balance,
-                        "comment": comment
-                    })
-            
-            # 5. Fetch balances for XPUBs/ZPUBs with comments (in parallel)
-            import concurrent.futures
-            
-            def fetch_single_xpub_balance(xpub_info):
-                """Fetch balance for a single XPUB/ZPUB with error handling."""
-                xpub, entries_with_comments, startup_mode = xpub_info
-                try:
-                    balance = self.get_optimized_xpub_balance(xpub, startup_mode=startup_mode)
-                    
-                    if balance > 0:  # Only include XPUBs/ZPUBs with positive balance
-                        # Find comment for this XPUB
-                        comment = "Hardware Wallet"
-                        for entry in entries_with_comments:
-                            if isinstance(entry, dict) and entry.get("address") == xpub:
-                                comment = entry.get("comment", "Hardware Wallet")
-                                break
-                        
-                        # Determine key type for display
-                        key_type = "zpub" if xpub.lower().startswith("zpub") else "xpub"
-                        result = {
-                            "xpub": xpub,
-                            "xpub_short": f"{key_type[:4]}...{xpub[-8:]}",
-                            "balance_btc": balance,
-                            "comment": comment
-                        }
-                        print(f"✅ [PARALLEL] {xpub[:20]}... completed: {balance:.8f} BTC")
-                        return result
-                    else:
-                        print(f"⚪ [PARALLEL] {xpub[:20]}... completed: 0 BTC (no balance)")
-                        return None
-                except Exception as e:
-                    print(f"❌ [PARALLEL] Error processing {xpub[:20]}...: {e}")
-                    return None
-            
-            # Prepare XPUB info for parallel processing
-            xpub_info_list = [(xpub, entries_with_comments, startup_mode) for xpub in user_xpubs]
-            
-            if len(user_xpubs) > 1:
-                # Use ThreadPoolExecutor for parallel processing
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(user_xpubs), 5)) as executor:
-                    # Submit all tasks
-                    future_to_xpub = {executor.submit(fetch_single_xpub_balance, xpub_info): xpub_info[0] 
-                                     for xpub_info in xpub_info_list}
-                    
-                    # Collect results as they complete
-                    xpub_balances = []
-                    for future in concurrent.futures.as_completed(future_to_xpub):
-                        result = future.result()
-                        if result:
-                            xpub_balances.append(result)
-                
-                # Removed duplicate completion message - only shown once per complete wallet refresh
-            else:
-                # Single wallet - use sequential processing
-                xpub_balances = []
-                for xpub_info in xpub_info_list:
-                    result = fetch_single_xpub_balance(xpub_info)
-                    if result:
-                        xpub_balances.append(result)
-            
-            # 5. Calculate total balance
-            total_btc = (sum(addr["balance_btc"] for addr in address_balances) + 
-                        sum(xpub["balance_btc"] for xpub in xpub_balances))
-            
-            # 6. Get fiat conversion using wallet-specific currency
-            fiat_currency = self.config.get("wallet_balance_currency", "EUR")  # Use wallet-specific currency
-            total_fiat = None
-            
-            if total_btc > 0:
-                total_fiat = self._convert_to_fiat(total_btc, fiat_currency)
-                if total_fiat is None:
-                    total_fiat = 0.0
-            else:
-                # Zero balance - show 0.00 in fiat currency
-                total_fiat = 0.0
-                print(f"💰 Zero balance - showing 0.00 {fiat_currency}")
-            
-            # 7. Determine display unit
-            unit = self.config.get("wallet_balance_unit", "BTC")
-            
-            fetched_data = {
-                "addresses": address_balances,
-                "xpubs": xpub_balances,
-                "total_btc": total_btc,
-                "total_fiat": total_fiat,
-                "fiat_currency": fiat_currency,
-                "unit": unit,
-                "duplicates_removed": duplicates_count,
-                "show_fiat": True  # Always show fiat now that we have wallet-specific currency
-            }
-
-            self.update_cache(fetched_data)
-            return fetched_data
-        
+            return self._scan_wallets(startup_mode)
         except Exception as e:
             return {"error": f"Failed to fetch wallet balances: {e}"}
         finally:
-            # Always release the lock
             self._fetch_lock.release()
+
+    def _scan_wallets(self, startup_mode: bool) -> Dict:
+        """Look up every configured address and key, and cache the result."""
+        entries, user_addresses, user_xpubs = self._parse_wallet_entries()
+        if not entries:
+            # Zero configured entries is a real result, not a failure: the
+            # balance of nothing is nothing. Cached as such, so that no reader
+            # goes on showing the last non-empty scan.
+            self.update_cache(self._wallet_result([], [], 0))
+            return {"error": "No wallet addresses, XPUBs, or ZPUBs configured"}
+
+        print(f"📊 Wallet scan: {_count(len(user_xpubs), 'extended key')}, "
+              f"{_count(len(user_addresses), 'address', 'addresses')}")
+
+        # The plain addresses first. Each costs one lookup, while deriving an
+        # extended key's addresses can run for minutes against an instance that
+        # paces them. Each is reported as it settles, keyed by the address
+        # itself: the broadcast at the end carries only the funded ones, so
+        # nothing else would unmark the row of an address sitting at zero.
+        balances = {}
+        for address in user_addresses:
+            balances[address] = balance = self.get_address_balance(address)
+            self._report_scan_progress(address, balance, 1, 1 if balance > 0 else 0, True, total=1)
+
+        # Detection derives every extended key in full to see which addresses it
+        # covers, which is the slow part. It runs before any balance is
+        # totalled, which is what it guards.
+        conflicts = self.detect_address_conflicts(
+            [entry["address"] if isinstance(entry, dict) else entry for entry in entries])
+        if conflicts and conflicts.get("has_conflicts"):
+            return {"error": conflicts["error_message"], "conflicts": conflicts}
+
+        covered = set()
+        for xpub in user_xpubs:
+            covered.update(self.get_xpub_addresses(xpub))
+        separate = [address for address in user_addresses if address not in covered]
+        duplicates = len(user_addresses) - len(separate)
+        if duplicates:
+            print(f"⚙️ Filtered out {duplicates} duplicate addresses already covered by XPUB/ZPUB")
+
+        comments = {entry.get("address"): entry["comment"] for entry in entries
+                    if isinstance(entry, dict) and "comment" in entry}
+
+        result = self._wallet_result(
+            [{"address": address, "balance_btc": balances[address],
+              "comment": comments.get(address, "Address")}
+             for address in separate if balances[address] > 0],
+            self._fetch_xpub_balances(user_xpubs, comments, startup_mode),
+            duplicates)
+        self.update_cache(result)
+        return result
+
+    def _fetch_xpub_balances(self, xpubs: List[str], comments: Dict, startup_mode: bool) -> List[Dict]:
+        """The funded extended keys and their balances, several keys at a time."""
+        def fetch(xpub):
+            try:
+                balance = self.get_optimized_xpub_balance(xpub, startup_mode=startup_mode)
+            except Exception as e:
+                print(f"❌ [PARALLEL] Error processing {xpub[:20]}...: {e}")
+                return None
+            print(f"✅ [PARALLEL] {xpub[:20]}... completed: {balance:.8f} BTC")
+            if balance <= 0:
+                return None
+            key_type = "zpub" if xpub.lower().startswith("zpub") else "xpub"
+            return {
+                "xpub": xpub,
+                "xpub_short": f"{key_type}...{xpub[-8:]}",
+                "balance_btc": balance,
+                "comment": comments.get(xpub, "Hardware Wallet")
+            }
+
+        if len(xpubs) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(xpubs), 5)) as executor:
+                results = list(executor.map(fetch, xpubs))
+        else:
+            results = [fetch(xpub) for xpub in xpubs]
+        return [result for result in results if result]
+
+    def _wallet_result(self, addresses: List[Dict], xpubs: List[Dict], duplicates: int) -> Dict:
+        """
+        A complete scan result. Readers take the cache as one once it carries no
+        error, so every result has every key.
+        """
+        total_btc = sum(entry["balance_btc"] for entry in addresses + xpubs)
+        currency = self.config.get("wallet_balance_currency", "EUR")
+        return {
+            "addresses": addresses,
+            "xpubs": xpubs,
+            "total_btc": total_btc,
+            "total_fiat": (self._convert_to_fiat(total_btc, currency) or 0.0) if total_btc > 0 else 0.0,
+            "fiat_currency": currency,
+            "unit": self.config.get("wallet_balance_unit", "BTC"),
+            "duplicates_removed": duplicates,
+            "show_fiat": True
+        }
     
     def update_cache(self, wallet_data):
         self._wallet_cache = wallet_data

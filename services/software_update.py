@@ -8,6 +8,7 @@ from services.installed_version import current_commit, current_tag
 from utils.apt_requirements import package_names, parse_apt_requirements, pinned_versions
 from utils.apt_run import (APT_WRITABLE_MOUNTS, clean_line, line_emitter, permissions_hint,
                            refresh_root_helpers, run_apt_step, run_postinstall)
+from utils.errors import safe_error
 from utils.mounts import swap_for_build
 from utils.paths import PROJECT_ROOT
 from utils.service_control import restart_service
@@ -157,14 +158,13 @@ class SoftwareUpdate:
 
     def run(self):
         """Install the release and restart, or report why not."""
-        from mempaper_app import _safe_error
         self.app._update_running = True
         try:
             self._install()
         except _UpdateAborted as aborted:
             self._emit('update_done', {'success': False, 'error': str(aborted)})
         except Exception as e:
-            self._emit('update_done', {'success': False, 'error': _safe_error(e, 'Update error')})
+            self._emit('update_done', {'success': False, 'error': safe_error(e, 'Update error')})
         finally:
             self.app._update_running = False
 

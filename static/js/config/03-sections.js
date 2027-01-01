@@ -375,8 +375,6 @@ function createWifiSection() {
 }
 
 function _initWifiEvents() {
-    const t = window.translations || {};
-
     // Load saved networks
     _loadSavedWifi();
 
@@ -1331,7 +1329,7 @@ async function _performUpdate(tag, updateBtn) {
     detailsToggle.className = 'update-details-toggle';
     detailsToggle.textContent = window.translations?.show_details || 'Show details';
     detailsToggle.addEventListener('click', () => {
-        const isHidden = logArea.classList.toggle('update-log-visible');
+        logArea.classList.toggle('update-log-visible');
         detailsToggle.textContent = logArea.classList.contains('update-log-visible')
             ? (window.translations?.hide_details || 'Hide details')
             : (window.translations?.show_details || 'Show details');
@@ -1398,7 +1396,6 @@ async function _performUpdate(tag, updateBtn) {
     }
 
     function onUpdateOutput(data) {
-        const t = window.translations || {};
         const displayLine = _translateUpdateLine(data.line);
         if (data.header) {
             const b = document.createElement('strong');

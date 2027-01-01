@@ -12,6 +12,7 @@ An open, quiet WebSocket costs next to nothing; what this saves is the TLS
 handshake over Tor to every relay every five minutes.
 """
 
+import contextlib
 import json
 import random
 import threading
@@ -29,6 +30,17 @@ _BACKOFF_START = 10
 _BACKOFF_MAX = 300
 # Overlap when resuming, so a post published during the reconnect is caught.
 _RESUME_OVERLAP = 120
+
+
+def _relay_message(raw, sub):
+    """(kind, event) of a relay message about this subscription, else (None, None)."""
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None, None
+    if not isinstance(message, list) or len(message) < 2 or message[1] != sub:
+        return None, None
+    return message[0], message[2] if len(message) > 2 else None
 
 
 class NostrLive:
@@ -100,49 +112,24 @@ class NostrLive:
     def _current(self, generation):
         return generation == self._generation
 
+    def _running(self, generation, stop):
+        """Whether these connections are still the wanted ones."""
+        return self._current(generation) and not stop.is_set()
+
     def _run(self, relay, authors, config, generation, stop):
-        import websocket
+        """Stay subscribed on one relay, reconnecting whenever the connection ends."""
         backoff = _BACKOFF_START
         circuit = 'nostr-live'
         failures = 0
         outbox = relay not in N.configured_relays(config)
-        while self._current(generation) and not stop.is_set():
-            ws = None
+        while self._running(generation, stop):
             try:
-                since = self._state.get(relay, {}).get('since', int(time.time()) - _RESUME_OVERLAP)
-                ws = websocket.create_connection(relay, timeout=30,
-                                                 **N._ws_proxy_kwargs(config, circuit))
-                sub = uuid.uuid4().hex[:16]
-                filters = N._author_filters(authors, kinds=N._IMAGE_KINDS, since=lambda g: since)
-                ws.send(json.dumps(['REQ', sub] + filters))
-                self._set(relay, generation, connected=True)
-                if failures:
-                    print(f'🟣 Nostr live: {relay} connected again')
-                failures = 0
-                backoff = _BACKOFF_START
-                last_traffic = time.monotonic()
-                while self._current(generation) and not stop.is_set():
-                    ws.settimeout(15)
-                    try:
-                        raw = ws.recv()
-                    except websocket.WebSocketTimeoutException:
-                        if time.monotonic() - last_traffic > _PING_AFTER:
-                            ws.ping()       # raises when the connection is gone
-                            last_traffic = time.monotonic()
-                        continue
-                    last_traffic = time.monotonic()
-                    if not raw:
-                        break
-                    try:
-                        msg = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(msg, list) or len(msg) < 2:
-                        continue
-                    if msg[0] == 'EVENT' and msg[1] == sub and len(msg) >= 3 and isinstance(msg[2], dict):
-                        self._event(relay, msg[2], config, generation)
-                    elif msg[0] == 'CLOSED' and msg[1] == sub:
-                        break           # the relay ended it; subscribe afresh
+                with self._subscription(relay, authors, config, generation, circuit) as (ws, sub):
+                    if failures:
+                        print(f'🟣 Nostr live: {relay} connected again')
+                    failures = 0
+                    backoff = _BACKOFF_START
+                    self._listen(ws, sub, relay, config, generation, stop)
             except Exception as e:
                 failures += 1
                 code, text, params = N._describe_relay_error(e)
@@ -158,20 +145,57 @@ class NostrLive:
                         return
                 if failures == 1:
                     print(f'⚠️ Nostr live: {relay}: {text} - reconnecting')
-            finally:
-                self._set(relay, generation, connected=False)
-                if ws is not None:
-                    try:
-                        ws.close()
-                    except Exception:
-                        pass
-            if not self._current(generation) or stop.is_set():
+            if not self._running(generation, stop):
                 return
             # A different exit each time over Tor: the one refused before may
             # simply be blocked by the relay.
             circuit = f'nostr-live-{uuid.uuid4().hex[:8]}'
             stop.wait(backoff + random.uniform(0, backoff / 2))
             backoff = min(backoff * 2, _BACKOFF_MAX)
+
+    @contextlib.contextmanager
+    def _subscription(self, relay, authors, config, generation, circuit):
+        """A connection that asked for the authors' posts, and the subscription's id."""
+        import websocket
+        ws = None
+        try:
+            since = self._state.get(relay, {}).get('since', int(time.time()) - _RESUME_OVERLAP)
+            ws = websocket.create_connection(relay, timeout=30,
+                                             **N._ws_proxy_kwargs(config, circuit))
+            sub = uuid.uuid4().hex[:16]
+            filters = N._author_filters(authors, kinds=N._IMAGE_KINDS, since=lambda g: since)
+            ws.send(json.dumps(['REQ', sub] + filters))
+            self._set(relay, generation, connected=True)
+            yield ws, sub
+        finally:
+            self._set(relay, generation, connected=False)
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+    def _listen(self, ws, sub, relay, config, generation, stop):
+        """Take posts until the relay ends the subscription. Raises if the connection dies."""
+        import websocket
+        last_traffic = time.monotonic()
+        while self._running(generation, stop):
+            ws.settimeout(15)
+            try:
+                raw = ws.recv()
+            except websocket.WebSocketTimeoutException:
+                if time.monotonic() - last_traffic > _PING_AFTER:
+                    ws.ping()       # raises when the connection is gone
+                    last_traffic = time.monotonic()
+                continue
+            last_traffic = time.monotonic()
+            if not raw:
+                return
+            kind, event = _relay_message(raw, sub)
+            if kind == 'EVENT' and isinstance(event, dict):
+                self._event(relay, event, config, generation)
+            elif kind == 'CLOSED':
+                return           # the relay ended it; subscribe afresh
 
     def _set(self, relay, generation, **values):
         with self._lock:

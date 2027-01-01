@@ -36,7 +36,6 @@ import struct
 import subprocess
 import sysconfig
 import threading
-import time
 from importlib.metadata import distributions
 
 # Written by the updater, read at startup. One "name==version" per line, with an

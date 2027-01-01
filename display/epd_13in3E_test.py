@@ -16,8 +16,6 @@ from PIL import Image
 from PIL import ImageDraw
 from PIL import ImageFont
 
-from PIL import Image
-
 
 print("13.3inch e-paper (E) Demo...")
 
@@ -63,7 +61,7 @@ try:
 
     print("goto sleep...")
     epd.sleep()
-except:
+except Exception:
     print("goto sleep...")
     epd.sleep()
 

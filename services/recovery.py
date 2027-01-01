@@ -83,7 +83,7 @@ class RecoveryMixin:
 
         if boot_id is not None:
             if boot_id in boot_records:
-                print(f'🔄 Power-cycle reset check: skipped (service restart on same boot)')
+                print('🔄 Power-cycle reset check: skipped (service restart on same boot)')
                 return False
             # New boot — record it, and remember to push a fast refresh once
             # startup finishes, so power-cycling the device is visibly

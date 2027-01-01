@@ -40,7 +40,7 @@ def main():
             
     except Exception as e:
         print(f"❌ Display subprocess error: {e}")
-        print(f"   Traceback:")
+        print("   Traceback:")
         traceback.print_exc()
         sys.exit(1)
 

@@ -341,7 +341,6 @@ function _renderCategorySection(category, section) {
 
         let fieldsAdded = 0;
         let advancedContainer = null;
-        let hasAdvancedFields = false;
 
         // Add fields for this category (skip the enable/disable toggle as it's now in header)
         // Sort by order property if present, otherwise preserve original order
@@ -359,24 +358,9 @@ function _renderCategorySection(category, section) {
                     if (field.advanced) {
                         // Create collapsible advanced container on first advanced field
                         if (!advancedContainer) {
-                            advancedContainer = document.createElement('div');
-                            advancedContainer.className = 'advanced-section';
-
-                            const advancedToggle = document.createElement('div');
-                            advancedToggle.className = 'advanced-section-toggle';
-                            advancedToggle.innerHTML = `<span class="advanced-section-arrow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" fill="currentColor" class="advanced-chevron-icon"><path d="M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z"/></svg></span> ${window.translations?.advanced_settings || 'Advanced'}`;
-                            advancedToggle.addEventListener('click', () => {
-                                advancedContainer.classList.toggle('advanced-section--open');
-                            });
-
-                            const advancedContent = document.createElement('div');
-                            advancedContent.className = 'advanced-section-content';
-
-                            advancedContainer.appendChild(advancedToggle);
-                            advancedContainer.appendChild(advancedContent);
+                            advancedContainer = _createAdvancedContainer();
                         }
                         advancedContainer.querySelector('.advanced-section-content').appendChild(formGroup);
-                        hasAdvancedFields = true;
                     } else {
                         section.appendChild(formGroup);
                     }
@@ -389,21 +373,7 @@ function _renderCategorySection(category, section) {
         // Append user credentials + SSH access into the General advanced section
         if (category.id === 'general') {
             if (!advancedContainer) {
-                advancedContainer = document.createElement('div');
-                advancedContainer.className = 'advanced-section';
-
-                const advancedToggle = document.createElement('div');
-                advancedToggle.className = 'advanced-section-toggle';
-                advancedToggle.innerHTML = `<span class="advanced-section-arrow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" fill="currentColor" class="advanced-chevron-icon"><path d="M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z"/></svg></span> ${window.translations?.advanced_settings || 'Advanced'}`;
-                advancedToggle.addEventListener('click', () => {
-                    advancedContainer.classList.toggle('advanced-section--open');
-                });
-
-                const advancedContent = document.createElement('div');
-                advancedContent.className = 'advanced-section-content';
-
-                advancedContainer.appendChild(advancedToggle);
-                advancedContainer.appendChild(advancedContent);
+                advancedContainer = _createAdvancedContainer();
                 section.appendChild(advancedContainer);
             }
             const advancedContent = advancedContainer.querySelector('.advanced-section-content');
@@ -980,6 +950,520 @@ function _mpaShowLogModal(checks, heading) {
     document.body.appendChild(overlay);
 }
 
+// The fold that holds the advanced fields of a section.
+function _createAdvancedContainer() {
+    const advancedContainer = document.createElement('div');
+    advancedContainer.className = 'advanced-section';
+
+    const advancedToggle = document.createElement('div');
+    advancedToggle.className = 'advanced-section-toggle';
+    advancedToggle.innerHTML = `<span class="advanced-section-arrow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" fill="currentColor" class="advanced-chevron-icon"><path d="M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z"/></svg></span> ${window.translations?.advanced_settings || 'Advanced'}`;
+    advancedToggle.addEventListener('click', () => {
+        advancedContainer.classList.toggle('advanced-section--open');
+    });
+
+    const advancedContent = document.createElement('div');
+    advancedContent.className = 'advanced-section-content';
+
+    advancedContainer.appendChild(advancedToggle);
+    advancedContainer.appendChild(advancedContent);
+    return advancedContainer;
+}
+
+// A value as an input shows it: nothing for one that is not set.
+function _shown(value) {
+    return value !== undefined && value !== null ? value : '';
+}
+
+function _createInput(type, value, placeholder) {
+    const input = document.createElement('input');
+    input.type = type;
+    input.className = 'form-input';
+    input.value = _shown(value);
+    if (placeholder !== undefined) input.placeholder = placeholder;
+    return input;
+}
+
+function _createTextField(key, field, value) {
+    const input = _createInput('text', value, field.placeholder || '');
+    // This covers most free-text config fields users paste into (mempool host,
+    // webhook relay URL, usernames, etc.); a trailing space or newline from the
+    // clipboard shouldn't silently change the saved value.
+    _trimOnBlur(input);
+    if (key === 'mempool_host') return _withPrivateInstanceCheck(input);
+    if (key === 'webhook_relay_ws_url') return _withRelayTest(input);
+    return input;
+}
+
+// The mempool host with its inline "private instance" checkbox.
+function _withPrivateInstanceCheck(hostInput) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'mempool-host-row';
+    hostInput.style.flex = '1';
+    hostInput.style.minWidth = '0';
+    wrapper.appendChild(hostInput);
+    // Forward value access to the text input so form collection works
+    wrapper.getValue = function () { return hostInput.value; };
+    Object.defineProperty(wrapper, 'value', {
+        get: () => hostInput.value,
+        set: (v) => { hostInput.value = v; }
+    });
+
+    const checkRow = document.createElement('label');
+    checkRow.className = 'mempool-private-check';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !!(currentConfig && currentConfig.mempool_is_private);
+    cb.dataset.configKey = 'mempool_is_private';
+    cb.getValue = function () { return cb.checked; };
+    const span = document.createElement('span');
+    const t = window.translations || {};
+    span.textContent = t.mempool_is_private || 'Private/Self-Hosted Instance';
+    checkRow.appendChild(cb);
+    checkRow.appendChild(span);
+    wrapper.appendChild(checkRow);
+
+    // When host is edited, uncheck the private flag immediately
+    hostInput.addEventListener('input', () => {
+        if (cb.checked) {
+            cb.checked = false;
+            if (window.currentConfig) window.currentConfig.mempool_is_private = false;
+            cb.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    });
+    // Sync checkbox to currentConfig
+    cb.addEventListener('change', () => {
+        if (window.currentConfig) window.currentConfig.mempool_is_private = cb.checked;
+    });
+
+    // Tor mode changes what belongs in this field, so keep the
+    // placeholder and hint in step with the toggle.
+    hostInput.id = 'mempool-host-input';
+    _applyTorHostHint(hostInput, !!(currentConfig && currentConfig.mempool_use_tor));
+    return wrapper;
+}
+
+// The relay URL with a button that opens a connection to it.
+function _withRelayTest(wsInput) {
+    wsInput.style.flex = '1';
+    wsInput.style.minWidth = '0';
+
+    const wrapper = document.createElement('div');
+    wrapper.style.cssText = 'display:flex;gap:8px;align-items:center';
+    wrapper.appendChild(wsInput);
+    wrapper.getValue = () => wsInput.value;
+    Object.defineProperty(wrapper, 'value', {
+        get: () => wsInput.value,
+        set: (v) => { wsInput.value = v; }
+    });
+
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'mempool-action-btn';
+    testBtn.textContent = window.translations?.check_connection || 'Check Connection';
+    testBtn.style.flexShrink = '0';
+
+    testBtn.addEventListener('click', () => {
+        const url = wsInput.value.trim();
+        if (!url) {
+            _buildLiveToast([_mpaIcon('error', '#ef4444', 15), 'No URL'], ['Enter a WebSocket URL first.'], '#ef4444', 5000);
+            return;
+        }
+        const origLabel = testBtn.textContent;
+        testBtn.style.width = testBtn.offsetWidth + 'px';
+        testBtn.disabled = true;
+        testBtn.innerHTML = `${window.translations?.checking || 'Checking'}<span class="mpa-dots"></span>`;
+
+        const _t = window.translations || {};
+        let ws, done = false;
+        const finish = (ok, msg) => {
+            if (done) return;
+            done = true;
+            try { if (ws) ws.close(); } catch (_) {}
+            clearTimeout(timer);
+            testBtn.disabled = false;
+            testBtn.textContent = origLabel;
+            testBtn.style.width = '';
+            const color = ok ? '#22c55e' : '#ef4444';
+            _buildLiveToast(
+                [_mpaIcon(ok ? 'check' : 'error', color, 15),
+                    ok ? (_t.relay_connected || 'Relay Connected') : (_t.relay_unreachable || 'Relay Unreachable')],
+                [msg], color, 8000
+            );
+        };
+        const timer = setTimeout(() => finish(false, _t.relay_connection_timeout || 'Connection timed out after 8 s'), 8000);
+        try {
+            ws = new WebSocket(url);
+            ws.onopen  = () => finish(true,  _t.relay_handshake_ok || 'WebSocket handshake successful.');
+            ws.onerror = () => finish(false, _t.relay_connection_refused || 'Connection refused or handshake failed.');
+        } catch (e) {
+            finish(false, e.message || (_t.relay_invalid_url || 'Invalid WebSocket URL.'));
+        }
+    });
+
+    wrapper.appendChild(testBtn);
+    return wrapper;
+}
+
+function _createPasswordField(key, field, value) {
+    if (key === 'admin_password' || key === 'mempool_password') {
+        // Dedicated change-password workflow (button + new/confirm validation).
+        return createPasswordChangeInterface(key, field);
+    }
+    const input = _createInput('password', value, field.placeholder || '');
+    input.autocomplete = 'new-password';
+    return input;
+}
+
+function _createNumberField(key, field, value) {
+    // Fall back to the schema's own default rather than leaving the box empty:
+    // an empty box is collected as 0, which a field whose range excludes 0
+    // rejects on save, so the key would stay missing and the box empty.
+    const input = _createInput('number', value ?? field.default);
+    input.min = field.min || '';
+    input.max = field.max || '';
+    return input;
+}
+
+function _createTimeField(key, field, value) {
+    const input = _createInput('time', value);
+    input.title = window.translations?.time_picker_tooltip || 'Select time';
+    if (key === 'auto_update_time') {
+        input.addEventListener('change', () => _checkRebootWindowConflict(input));
+        setTimeout(() => _checkRebootWindowConflict(input), 0);
+    }
+    return input;
+}
+
+function _createSelectField(key, field, value) {
+    // Check if this select has HTML flags (like language selector)
+    let input;
+    const hasHtmlFlags = field.options.some(option => option.flag && option.flag.includes('<img'));
+
+    if (hasHtmlFlags) {
+        // Create custom select for HTML content
+        input = createCustomSelect(field, value);
+    } else {
+        // Standard select for simple options
+        input = document.createElement('select');
+        input.className = 'form-select';
+        field.options.forEach(option => {
+            const optionEl = document.createElement('option');
+            optionEl.value = option.value;
+
+            if (option.flag) {
+                optionEl.textContent = `${option.flag} ${option.label}`;
+            } else {
+                optionEl.textContent = option.label;
+            }
+            
+            if (value === option.value) optionEl.selected = true;
+            input.appendChild(optionEl);
+        });
+    }
+
+    if (field.disabled) input.disabled = true;
+
+    // Special handling for language changes - remove immediate modal, save for later
+    if (key === 'language') {
+        input.addEventListener('change', (e) => {
+            const newLanguage = e.target.value;
+
+            if (newLanguage !== currentConfig.language) {
+                pendingLanguageChange = newLanguage;
+            } else {
+                pendingLanguageChange = null;
+            }
+            // Apply translations immediately — no page reload needed
+            window._pendingLanguage = newLanguage;
+            setLanguage(newLanguage);
+        });
+    }
+    return input;
+}
+
+function _createSwitchField(key, field, value) {
+    const input = createBooleanSwitch(value);
+    const switchEl = key === 'color_mode_dark' && input.querySelector('.switch');
+    if (switchEl) {
+        // setTimeout, so that the switch has changed by then
+        switchEl.addEventListener('click', () => {
+            setTimeout(() => applyDarkMode(switchEl.classList.contains('active')), 10);
+        });
+    }
+    return input;
+}
+
+function _createToggleField(key, field, value) {
+    const input = createToggleGroup(field.options, value);
+    if (key === 'color_mode_dark') {
+        input.querySelectorAll('.toggle-option').forEach(btn => {
+            btn.addEventListener('click', () => {
+                setTimeout(() => applyDarkMode(input.getValue()), 10);
+            });
+        });
+    }
+    return input;
+}
+
+// One line per check, with a tick or an error mark.
+function _checkResultLines(checks) {
+    const body = document.createDocumentFragment();
+    checks.forEach(c => {
+        const line = document.createElement('div');
+        line.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0;';
+        const icon = _mpaIcon(c.ok ? 'check' : 'error', c.ok ? '#22c55e' : '#ef4444', 13);
+        if (icon) line.appendChild(icon);
+        const name = document.createElement('span');
+        name.style.fontSize = '11px';
+        name.textContent = c.name;
+        line.appendChild(name);
+        body.appendChild(line);
+    });
+    return body;
+}
+
+// A button inside a toast. The toast closes on any click inside it, so the
+// click is kept from reaching it.
+function _createToastButton(label, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.style.cssText = 'margin-top:8px;width:100%;padding:5px 10px;background:transparent;'
+        + 'border:1px solid rgba(128,128,128,0.3);border-radius:6px;color:inherit;cursor:pointer;'
+        + 'font-size:11px;font-family:inherit;';
+    btn.addEventListener('click', e => {
+        e.stopPropagation();
+        onClick(btn);
+    });
+    return btn;
+}
+
+/**
+ * A button that runs a connection check on the server and shows the result.
+ *
+ * name: what is checked, for the toast titles. url: returns the address to ask.
+ * logTitle: returns the title of the details dialog. extra: optional, returns an
+ * element to add to the result.
+ */
+function _createCheckButton({ label, name, url, logTitle, extra }) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mempool-action-btn';
+    button.textContent = label;
+
+    const showResult = data => {
+        const checks = data.checks || [];
+        const allOk = checks.length > 0 && checks.every(c => c.ok);
+        const accentColor = allOk ? '#22c55e' : '#ef4444';
+        const body = _checkResultLines(checks);
+        const added = extra?.(data, checks);
+        if (added) body.appendChild(added);
+
+        const logBtn = _createToastButton('Show Details', () => _mpaShowLogModal(checks, logTitle()));
+        logBtn.addEventListener('mouseenter', () => {
+            logBtn.style.borderColor = accentColor;
+            logBtn.style.color = accentColor;
+        });
+        logBtn.addEventListener('mouseleave', () => {
+            logBtn.style.borderColor = 'rgba(128,128,128,0.3)';
+            logBtn.style.color = 'inherit';
+        });
+        body.appendChild(logBtn);
+        _buildLiveToast(`${name} - ${allOk ? 'All OK' : 'Issues Found'}`, body, accentColor, 15000);
+    };
+
+    button.addEventListener('click', () => {
+        const originalLabel = button.textContent;
+        button.style.width = button.offsetWidth + 'px';
+        button.disabled = true;
+        button.innerHTML = `Checking<span class="mpa-dots"></span>`;
+        fetch(url())
+            .then(r => r.ok ? r.json() : Promise.reject(r.status))
+            .then(showResult)
+            .catch(() => {
+                _buildLiveToast(
+                    [_mpaIcon('error', '#ef4444', 15), `${name} Check Failed`],
+                    ['Could not reach the server.'], '#ef4444', 30000);
+            })
+            .finally(() => {
+                button.disabled = false;
+                button.textContent = originalLabel;
+                button.style.width = '';
+            });
+    });
+    return button;
+}
+
+function _createActionRow(...buttons) {
+    const row = document.createElement('div');
+    row.className = 'mempool-action-row';
+    row.append(...buttons);
+    row.getValue = () => null;
+    return row;
+}
+
+function _createTangCheck(field) {
+    const formValue = key => {
+        const el = document.querySelector(`[data-config-key="${key}"]`);
+        return (el?.value || '').trim();
+    };
+    return _createActionRow(_createCheckButton({
+        label: field.label_check || window.translations?.check_connection || 'Check Connection',
+        name: 'Tang',
+        logTitle: () => window.translations?.tang_connection_check || 'Tang Connection Check',
+        // Test what is currently in the form rather than what was last saved,
+        // so a value can be verified before committing to it.
+        url: () => {
+            const query = new URLSearchParams();
+            const url = formValue('tang_url');
+            const thumbprint = formValue('tang_thumbprint');
+            if (url) query.set('url', url);
+            if (thumbprint) query.set('thumbprint', thumbprint);
+            return '/api/tang/validate?' + query.toString();
+        },
+        // Nothing pinned yet: offer the value instead of making the operator
+        // read it off the server by hand.
+        extra: (data, checks) => {
+            const input = document.querySelector('[data-config-key="tang_thumbprint"]');
+            const unpinned = checks.some(c => c.key === 'thumbprint_pinned' && !c.ok);
+            if (!unpinned || !data.suggested_thumbprint || !input) return null;
+            return _createToastButton(
+                window.translations?.tang_use_thumbprint || 'Use this server’s thumbprint',
+                btn => {
+                    input.value = data.suggested_thumbprint;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    btn.textContent = 'Filled in — remember to save';
+                    btn.disabled = true;
+                });
+        },
+    }));
+}
+
+function _createMempoolActions(field) {
+    const checkBtn = _createCheckButton({
+        label: field.label_check || field.label || 'Check Connection',
+        name: 'Mempool',
+        url: () => '/api/mempool/validate',
+        logTitle: () => window.translations?.mempool_connection_check || 'Mempool Connection Check',
+    });
+
+    // Open Mempool link
+    const openBtn = document.createElement('a');
+    openBtn.className = 'mempool-action-btn';
+    openBtn.target = '_blank';
+    openBtn.rel = 'noopener noreferrer';
+    openBtn.textContent = field.label_open || field.label || 'Open Mempool';
+    openBtn.addEventListener('click', () => {
+        const hostEl = document.querySelector('[data-config-key="mempool_host"]');
+        const httpsEl = document.querySelector('[data-config-key="mempool_use_https"]');
+        const host = (hostEl && hostEl.value.trim()) || (window.currentConfig || {})['mempool_host'] || '127.0.0.1';
+        const useHttps = httpsEl && typeof httpsEl.getValue === 'function'
+            ? httpsEl.getValue()
+            : !!(window.currentConfig || {})['mempool_use_https'];
+        openBtn.href = `${useHttps ? 'https' : 'http'}://${sanitizeHost(host)}`;
+    });
+
+    return _createActionRow(checkBtn, openBtn);
+}
+
+function _createInfoBox(field) {
+    const infoBox = document.createElement('div');
+    infoBox.className = 'form-info-box';
+    const _rebuildInfoBox = () => {
+        const h = field._html_builder
+            ? _buildInfoHtml(field._html_builder, window.translations || {})
+            : (field.html || field.text || '');
+        infoBox.innerHTML = h.replace(/\{BASE_URL\}/g, window.location.origin);
+    };
+    _rebuildInfoBox();
+    // For donation_webhook: fetch LAN IP once and re-render to show the IP-based URL
+    if (field._html_builder === 'donation_webhook' && !window._mpaLanIp) {
+        fetch('/api/system/lan-ip')
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { if (d?.success && d.ip) { window._mpaLanIp = d.ip; _rebuildInfoBox(); } })
+            .catch(() => {});
+    }
+    // Not a config value — excluded from saves
+    infoBox.getValue = () => null;
+    return infoBox;
+}
+
+function _createMultiselect(field, value) {
+    const msContainer = document.createElement('div');
+    msContainer.className = 'multiselect-buttons';
+    const selected = new Set(Array.isArray(value) ? value : (field.default || []));
+    field.options.forEach(option => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'multiselect-btn' + (selected.has(option.value) ? ' active' : '');
+        btn.textContent = option.label;
+        btn.dataset.value = option.value;
+        btn.addEventListener('click', () => btn.classList.toggle('active'));
+        msContainer.appendChild(btn);
+    });
+    msContainer.getValue = () => {
+        return Array.from(msContainer.querySelectorAll('.multiselect-btn.active'))
+            .map(b => b.dataset.value);
+    };
+    return msContainer;
+}
+
+function _createHiddenInput(value) {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.value = _shown(value);
+    return input;
+}
+
+// Field type -> what builds its control.
+const FIELD_BUILDERS = {
+    text: _createTextField,
+    string: _createTextField,
+    password: _createPasswordField,
+    number: _createNumberField,
+    time: _createTimeField,
+    select: _createSelectField,
+    boolean: _createSwitchField,
+    toggle: _createToggleField,
+    color_select: (key, field, value) => createColorSelect(value),
+    color: (key, field, value) => createColorInput(value),
+    date_color_group: () => createDateColorGroup(),
+    holiday_color_group: () => createHolidayColorGroup(),
+    block_height_color_group: () => createBlockHeightColorGroup(),
+    tags: (key, field, value) => createTagsInput(value || [], field.placeholder),
+    wallet_table: (key, field, value) => createWalletTableInput(value || [], field),
+    bitaxe_table: (key, field, value) => createBitaxeTableInput(value || [], field),
+    block_reward_table: (key, field, value) => createBlockRewardTableInput(value || [], field),
+    meme_management: (key, field) => createMemeManagementInterface(field),
+    opsec_management: (key, field) => createOpsecManagementInterface(field),
+    duration_slider: (key, field, value) => createDurationSliderInput(field, value),
+    nostr_accounts: (key, field, value) => createNostrAccountsInput(value || [], field),
+    nostr_management: (key, field) => createNostrManagementInterface(field),
+    donation_history: () => createDonationHistoryInterface(),
+    tang_check: (key, field) => _createTangCheck(field),
+    mempool_actions: (key, field) => _createMempoolActions(field),
+    connection_check: (key, field) => _createMempoolActions(field),
+    open_url_button: (key, field) => _createMempoolActions(field),
+    info_text: (key, field) => _createInfoBox(field),
+    multiselect: (key, field, value) => _createMultiselect(field, value),
+    hidden: (key, field, value) => _createHiddenInput(value),
+    // Rendered inline by another field (e.g. mempool_is_private inside mempool_host)
+    hidden_boolean: () => document.createElement('span'),
+};
+
+// These bring their own headings, or need none.
+const FIELDS_WITHOUT_LABEL = new Set([
+    'meme_management', 'nostr_management', 'donation_history', 'info_text',
+    'open_url_button', 'connection_check', 'mempool_actions', 'tang_check', 'hidden',
+]);
+
+// Composite widgets, and fields that another one manages: not collected by key.
+const WIDGETS_WITHOUT_KEY = new Set([
+    'date_color_group', 'holiday_color_group', 'block_height_color_group', 'hidden_boolean',
+    'open_url_button', 'info_text', 'connection_check', 'mempool_actions', 'tang_check',
+]);
+
 function createFormField(key, field, value) {
     const formGroup = document.createElement('div');
     formGroup.className = 'form-group';
@@ -989,10 +1473,12 @@ function createFormField(key, field, value) {
     if (field.type === 'color' || field.type === 'color_select') {
         formGroup.classList.add('form-group-color');
     }
+    // No empty label or description gap for what is not shown
+    if (field.type === 'hidden' || field.type === 'hidden_boolean') {
+        formGroup.style.display = 'none';
+    }
 
-    // Skip adding label for self-managed interfaces and pure info boxes
-    const skipLabel = field.type === 'meme_management' || field.type === 'nostr_management' || field.type === 'donation_history' || field.type === 'info_text' || field.type === 'open_url_button' || field.type === 'connection_check' || field.type === 'mempool_actions' || field.type === 'tang_check' || field.type === 'hidden';
-    if (!skipLabel) {
+    if (!FIELDS_WITHOUT_LABEL.has(field.type)) {
         const label = document.createElement('label');
         label.className = 'form-label';
         label.textContent = field.label;
@@ -1000,619 +1486,18 @@ function createFormField(key, field, value) {
         formGroup.appendChild(label);
     }
 
-    let input;
-    
-    switch (field.type) {
-        case 'text':
-        case 'string':  // Added support for 'string' type
-            input = document.createElement('input');
-            input.type = 'text';
-            input.className = 'form-input';
-            input.value = value !== undefined && value !== null ? value : '';
-            input.placeholder = field.placeholder || '';
-            // Trim on blur — this branch covers most free-text config fields users
-            // paste into (mempool host, webhook relay URL, usernames, etc.); a
-            // trailing space or newline from the clipboard shouldn't silently
-            // change the saved value. Captured now, before the field may get
-            // wrapped below (mempool_host / webhook_relay_ws_url), so it always
-            // targets the actual <input>, not the wrapper div.
-            _trimOnBlur(input);
+    const build = FIELD_BUILDERS[field.type];
+    if (!build) console.warn(`Unknown field type: ${field.type} for field ${key}`);
+    const input = build?.(key, field, value) || _createInput('text', value);
 
-            // Inline "private instance" checkbox for mempool_host
-            if (key === 'mempool_host') {
-                const hostInput = input; // keep reference to the actual text input
-                const wrapper = document.createElement('div');
-                wrapper.className = 'mempool-host-row';
-                hostInput.style.flex = '1';
-                hostInput.style.minWidth = '0';
-                wrapper.appendChild(hostInput);
-                // Forward value access to the text input so form collection works
-                wrapper.getValue = function () { return hostInput.value; };
-                Object.defineProperty(wrapper, 'value', {
-                    get: () => hostInput.value,
-                    set: (v) => { hostInput.value = v; }
-                });
+    // For form collection
+    if (!WIDGETS_WITHOUT_KEY.has(field.type)) input.dataset.configKey = key;
 
-                const checkRow = document.createElement('label');
-                checkRow.className = 'mempool-private-check';
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.checked = !!(currentConfig && currentConfig.mempool_is_private);
-                cb.dataset.configKey = 'mempool_is_private';
-                cb.getValue = function () { return cb.checked; };
-                const span = document.createElement('span');
-                const t = window.translations || {};
-                span.textContent = t.mempool_is_private || 'Private/Self-Hosted Instance';
-                checkRow.appendChild(cb);
-                checkRow.appendChild(span);
-                wrapper.appendChild(checkRow);
-
-                // When host is edited, uncheck the private flag immediately
-                hostInput.addEventListener('input', () => {
-                    if (cb.checked) {
-                        cb.checked = false;
-                        if (window.currentConfig) window.currentConfig.mempool_is_private = false;
-                        cb.dispatchEvent(new Event('change', { bubbles: true }));
-                    }
-                });
-                // Sync checkbox to currentConfig
-                cb.addEventListener('change', () => {
-                    if (window.currentConfig) window.currentConfig.mempool_is_private = cb.checked;
-                });
-
-                // Tor mode changes what belongs in this field, so keep the
-                // placeholder and hint in step with the toggle.
-                hostInput.id = 'mempool-host-input';
-                _applyTorHostHint(hostInput, !!(currentConfig && currentConfig.mempool_use_tor));
-
-                input = wrapper;
-            }
-
-            // WebSocket relay URL — add a "Test" button that opens a WS connection
-            if (key === 'webhook_relay_ws_url') {
-                const wsInput = input;
-                wsInput.style.flex = '1';
-                wsInput.style.minWidth = '0';
-
-                const wrapper = document.createElement('div');
-                wrapper.style.cssText = 'display:flex;gap:8px;align-items:center';
-                wrapper.appendChild(wsInput);
-                wrapper.getValue = () => wsInput.value;
-                Object.defineProperty(wrapper, 'value', {
-                    get: () => wsInput.value,
-                    set: (v) => { wsInput.value = v; }
-                });
-
-                const testBtn = document.createElement('button');
-                testBtn.type = 'button';
-                testBtn.className = 'mempool-action-btn';
-                testBtn.textContent = window.translations?.check_connection || 'Check Connection';
-                testBtn.style.flexShrink = '0';
-
-                testBtn.addEventListener('click', () => {
-                    const url = wsInput.value.trim();
-                    if (!url) {
-                        _buildLiveToast([_mpaIcon('error', '#ef4444', 15), 'No URL'], ['Enter a WebSocket URL first.'], '#ef4444', 5000);
-                        return;
-                    }
-                    const origLabel = testBtn.textContent;
-                    testBtn.style.width = testBtn.offsetWidth + 'px';
-                    testBtn.disabled = true;
-                    testBtn.innerHTML = `${window.translations?.checking || 'Checking'}<span class="mpa-dots"></span>`;
-
-                    const _t = window.translations || {};
-                    let ws, done = false;
-                    const finish = (ok, msg) => {
-                        if (done) return;
-                        done = true;
-                        try { if (ws) ws.close(); } catch (_) {}
-                        clearTimeout(timer);
-                        testBtn.disabled = false;
-                        testBtn.textContent = origLabel;
-                        testBtn.style.width = '';
-                        const color = ok ? '#22c55e' : '#ef4444';
-                        _buildLiveToast(
-                            [_mpaIcon(ok ? 'check' : 'error', color, 15),
-                                ok ? (_t.relay_connected || 'Relay Connected') : (_t.relay_unreachable || 'Relay Unreachable')],
-                            [msg], color, 8000
-                        );
-                    };
-                    const timer = setTimeout(() => finish(false, _t.relay_connection_timeout || 'Connection timed out after 8 s'), 8000);
-                    try {
-                        ws = new WebSocket(url);
-                        ws.onopen  = () => finish(true,  _t.relay_handshake_ok || 'WebSocket handshake successful.');
-                        ws.onerror = () => finish(false, _t.relay_connection_refused || 'Connection refused or handshake failed.');
-                    } catch (e) {
-                        finish(false, e.message || (_t.relay_invalid_url || 'Invalid WebSocket URL.'));
-                    }
-                });
-
-                wrapper.appendChild(testBtn);
-                input = wrapper;
-            }
-            break;
-
-        case 'password':
-            if (key === 'admin_password' || key === 'mempool_password') {
-                // Use dedicated change-password workflow (button + new/confirm validation).
-                input = createPasswordChangeInterface(key, field);
-            } else {
-                // Regular password field
-                input = document.createElement('input');
-                input.type = 'password';
-                input.className = 'form-input';
-                input.value = value !== undefined && value !== null ? value : '';
-                input.placeholder = field.placeholder || '';
-                input.autocomplete = 'new-password';
-            }
-            break;
-            
-        case 'number':
-            input = document.createElement('input');
-            input.type = 'number';
-            input.className = 'form-input';
-            // Fall back to the schema's own default rather than leaving the
-            // box empty: an empty box was collected as 0, which for a field
-            // whose range excludes 0 was rejected on save, so the key stayed
-            // missing and the box stayed empty - a loop that never settled.
-            input.value = value !== undefined && value !== null
-                ? value
-                : (field.default !== undefined ? field.default : '');
-            input.min = field.min || '';
-            input.max = field.max || '';
-            break;
-
-        case 'time':
-            input = document.createElement('input');
-            input.type = 'time';
-            input.className = 'form-input';
-            input.value = value !== undefined && value !== null ? value : '';
-            input.title = window.translations?.time_picker_tooltip || 'Select time';
-            if (key === 'auto_update_time') {
-                input.addEventListener('change', () => _checkRebootWindowConflict(input));
-                setTimeout(() => _checkRebootWindowConflict(input), 0);
-            }
-            break;
-
-        case 'select':
-            // Check if this select has HTML flags (like language selector)
-            const hasHtmlFlags = field.options.some(option => option.flag && option.flag.includes('<img'));
-            
-            if (hasHtmlFlags) {
-                // Create custom select for HTML content
-                input = createCustomSelect(field, value);
-            } else {
-                // Standard select for simple options
-                input = document.createElement('select');
-                input.className = 'form-select';
-                field.options.forEach(option => {
-                    const optionEl = document.createElement('option');
-                    optionEl.value = option.value;
-                    
-                    if (option.flag) {
-                        optionEl.textContent = `${option.flag} ${option.label}`;
-                    } else {
-                        optionEl.textContent = option.label;
-                    }
-                    
-                    if (value === option.value) optionEl.selected = true;
-                    input.appendChild(optionEl);
-                });
-            }
-
-            if (field.disabled) input.disabled = true;
-
-            // Special handling for language changes - remove immediate modal, save for later
-            if (key === 'language') {
-                input.addEventListener('change', (e) => {
-                    const newLanguage = e.target.value;
-
-                    if (newLanguage !== currentConfig.language) {
-                        pendingLanguageChange = newLanguage;
-                    } else {
-                        pendingLanguageChange = null;
-                    }
-                    // Apply translations immediately — no page reload needed
-                    window._pendingLanguage = newLanguage;
-                    setLanguage(newLanguage);
-                });
-            }
-            break;
-            
-        case 'color_select':
-            input = createColorSelect(value);
-            break;
-            
-        case 'color':
-            input = createColorInput(value);
-            break;
-
-        case 'date_color_group':
-            input = createDateColorGroup();
-            break;
-
-        case 'holiday_color_group':
-            input = createHolidayColorGroup();
-            break;
-
-        case 'block_height_color_group':
-            input = createBlockHeightColorGroup();
-            break;
-            
-        case 'boolean':
-            input = createBooleanSwitch(value);
-            // Add dark mode listener if this is the dark mode toggle
-            if (key === 'color_mode_dark') {
-                const switchEl = input.querySelector('.switch');
-                if (switchEl) {
-                    switchEl.addEventListener('click', () => {
-                        // Use setTimeout to ensure the toggle has updated
-                        setTimeout(() => {
-                            const isDarkMode = switchEl.classList.contains('active');
-                            applyDarkMode(isDarkMode);
-                        }, 10);
-                    });
-                }
-            }
-            break;
-            
-        case 'toggle':
-            input = createToggleGroup(field.options, value);
-            if (key === 'color_mode_dark') {
-                input.querySelectorAll('.toggle-option').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        setTimeout(() => { applyDarkMode(input.getValue()); }, 10);
-                    });
-                });
-            }
-            break;
-            
-        case 'tags':
-            input = createTagsInput(value || [], field.placeholder);
-            break;
-            
-        case 'wallet_table':
-            input = createWalletTableInput(value || [], field);
-            break;
-            
-        case 'bitaxe_table':
-            input = createBitaxeTableInput(value || [], field);
-            break;
-            
-        case 'block_reward_table':
-            input = createBlockRewardTableInput(value || [], field);
-            break;
-            
-        case 'meme_management':
-            input = createMemeManagementInterface(field);
-            break;
-
-        case 'opsec_management':
-            input = createOpsecManagementInterface(field);
-            break;
-
-        case 'duration_slider':
-            input = createDurationSliderInput(field, value);
-            break;
-
-        case 'nostr_accounts':
-            input = createNostrAccountsInput(value || [], field);
-            break;
-
-        case 'nostr_management':
-            input = createNostrManagementInterface(field);
-            break;
-
-        case 'donation_history':
-            input = createDonationHistoryInterface();
-            break;
-
-        case 'tang_check': {
-            const row = document.createElement('div');
-            row.className = 'mempool-action-row';
-
-            const tangBtn = document.createElement('button');
-            tangBtn.type = 'button';
-            tangBtn.className = 'mempool-action-btn';
-            tangBtn.textContent = field.label_check
-                || window.translations?.check_connection || 'Check Connection';
-            tangBtn.addEventListener('click', () => {
-                // Test what is currently in the form rather than what was last
-                // saved, so a value can be verified before committing to it.
-                const urlEl = document.querySelector('[data-config-key="tang_url"]');
-                const thpEl = document.querySelector('[data-config-key="tang_thumbprint"]');
-                const url = (urlEl && urlEl.value || '').trim();
-                const thp = (thpEl && thpEl.value || '').trim();
-
-                const originalLabel = tangBtn.textContent;
-                tangBtn.style.width = tangBtn.offsetWidth + 'px';
-                tangBtn.disabled = true;
-                tangBtn.innerHTML = `Checking<span class="mpa-dots"></span>`;
-
-                const qs = new URLSearchParams();
-                if (url) qs.set('url', url);
-                if (thp) qs.set('thumbprint', thp);
-
-                fetch('/api/tang/validate?' + qs.toString())
-                    .then(r => r.ok ? r.json() : Promise.reject(r.status))
-                    .then(data => {
-                        const checks = data.checks || [];
-                        const allOk = checks.length > 0 && checks.every(c => c.ok);
-                        const accentColor = allOk ? '#22c55e' : '#ef4444';
-                        const body = document.createDocumentFragment();
-
-                        checks.forEach(c => {
-                            const line = document.createElement('div');
-                            line.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0;';
-                            const icon = _mpaIcon(c.ok ? 'check' : 'error', c.ok ? '#22c55e' : '#ef4444', 13);
-                            if (icon) line.appendChild(icon);
-                            const name = document.createElement('span');
-                            name.style.fontSize = '11px';
-                            name.textContent = c.name;
-                            line.appendChild(name);
-                            body.appendChild(line);
-                        });
-
-                        // Nothing pinned yet: offer the value instead of making
-                        // the operator read it off the server by hand.
-                        const pinned = checks.some(c => c.key === 'thumbprint_pinned' && !c.ok);
-                        if (pinned && data.suggested_thumbprint && thpEl) {
-                            const fillBtn = document.createElement('button');
-                            fillBtn.type = 'button';
-                            fillBtn.textContent = (window.translations || {}).tang_use_thumbprint || 'Use this server’s thumbprint';
-                            fillBtn.style.cssText = 'margin-top:8px;width:100%;padding:5px 10px;background:transparent;'
-                                + 'border:1px solid rgba(128,128,128,0.3);border-radius:6px;color:inherit;cursor:pointer;'
-                                + 'font-size:11px;font-family:inherit;';
-                            fillBtn.addEventListener('click', e => {
-                                e.stopPropagation();
-                                thpEl.value = data.suggested_thumbprint;
-                                thpEl.dispatchEvent(new Event('input', { bubbles: true }));
-                                fillBtn.textContent = 'Filled in — remember to save';
-                                fillBtn.disabled = true;
-                            });
-                            body.appendChild(fillBtn);
-                        }
-
-                        const logBtn = document.createElement('button');
-                        logBtn.type = 'button';
-                        logBtn.textContent = 'Show Details';
-                        logBtn.style.cssText = 'margin-top:8px;width:100%;padding:5px 10px;background:transparent;'
-                            + 'border:1px solid rgba(128,128,128,0.3);border-radius:6px;color:inherit;cursor:pointer;'
-                            + 'font-size:11px;font-family:inherit;';
-                        logBtn.addEventListener('click', e => {
-                            e.stopPropagation();
-                            _mpaShowLogModal(checks, (window.translations || {}).tang_connection_check || 'Tang Connection Check');
-                        });
-                        logBtn.addEventListener('mouseenter', () => {
-                            logBtn.style.borderColor = accentColor;
-                            logBtn.style.color = accentColor;
-                        });
-                        logBtn.addEventListener('mouseleave', () => {
-                            logBtn.style.borderColor = 'rgba(128,128,128,0.3)';
-                            logBtn.style.color = 'inherit';
-                        });
-                        body.appendChild(logBtn);
-
-                        _buildLiveToast(
-                            allOk ? 'Tang - All OK' : 'Tang - Issues Found',
-                            body, accentColor, 15000);
-                    })
-                    .catch(() => {
-                        _buildLiveToast(
-                            [_mpaIcon('error', '#ef4444', 15), 'Tang Check Failed'],
-                            ['Could not reach the server.'], '#ef4444', 30000);
-                    })
-                    .finally(() => {
-                        tangBtn.disabled = false;
-                        tangBtn.textContent = originalLabel;
-                        tangBtn.style.width = '';
-                    });
-            });
-
-            row.appendChild(tangBtn);
-            row.getValue = () => null;
-            input = row;
-            break;
-        }
-        // _mempool_actions declares label_check and label_open, which is what
-        // this case builds. It used to fall through into 'tang_check' instead,
-        // so the mempool button queried /api/tang/validate and reported on
-        // clevis - on a device with Tang switched off entirely.
-        case 'mempool_actions':
-        case 'connection_check':
-        case 'open_url_button': {
-            const row = document.createElement('div');
-            row.className = 'mempool-action-row';
-
-            // Check Connection button
-            const checkBtn = document.createElement('button');
-            checkBtn.type = 'button';
-            checkBtn.className = 'mempool-action-btn';
-            checkBtn.textContent = field.label_check || field.label || 'Check Connection';
-            checkBtn.addEventListener('click', () => {
-                const originalLabel = checkBtn.textContent;
-                checkBtn.style.width = checkBtn.offsetWidth + 'px';
-                checkBtn.disabled = true;
-                checkBtn.innerHTML = `Checking<span class="mpa-dots"></span>`;
-
-                fetch('/api/mempool/validate')
-                    .then(r => r.ok ? r.json() : Promise.reject(r.status))
-                    .then(data => {
-                        const allOk = data.checks.every(c => c.ok);
-                        const accentColor = allOk ? '#22c55e' : '#ef4444';
-
-                        const body = document.createDocumentFragment();
-                        data.checks.forEach(c => {
-                            const line = document.createElement('div');
-                            line.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 0;';
-                            const icon = _mpaIcon(c.ok ? 'check' : 'error', c.ok ? '#22c55e' : '#ef4444', 13);
-                            if (icon) line.appendChild(icon);
-                            const name = document.createElement('span');
-                            name.style.fontSize = '11px';
-                            name.textContent = c.name;
-                            line.appendChild(name);
-                            body.appendChild(line);
-                        });
-
-                        const logBtn = document.createElement('button');
-                        logBtn.type = 'button';
-                        logBtn.textContent = 'Show Details';
-                        logBtn.style.cssText = 'margin-top:8px;width:100%;padding:5px 10px;background:transparent;' +
-                            'border:1px solid rgba(128,128,128,0.3);border-radius:6px;color:inherit;cursor:pointer;' +
-                            'font-size:11px;font-family:inherit;';
-                        logBtn.addEventListener('click', e => {
-                            // The toast closes on any click inside it - keep this one for the modal
-                            e.stopPropagation();
-                            _mpaShowLogModal(data.checks, (window.translations || {}).mempool_connection_check || 'Mempool Connection Check');
-                        });
-                        logBtn.addEventListener('mouseenter', () => {
-                            logBtn.style.borderColor = accentColor;
-                            logBtn.style.color = accentColor;
-                        });
-                        logBtn.addEventListener('mouseleave', () => {
-                            logBtn.style.borderColor = 'rgba(128,128,128,0.3)';
-                            logBtn.style.color = 'inherit';
-                        });
-                        body.appendChild(logBtn);
-
-                        _buildLiveToast(
-                            allOk ? 'Mempool - All OK' : 'Mempool - Issues Found',
-                            body, accentColor, 15000
-                        );
-                    })
-                    .catch(() => {
-                        _buildLiveToast(
-                            [_mpaIcon('error', '#ef4444', 15), 'Mempool Check Failed'],
-                            ['Could not reach the server.'], '#ef4444', 30000
-                        );
-                    })
-                    .finally(() => {
-                        checkBtn.disabled = false;
-                        checkBtn.textContent = originalLabel;
-                        checkBtn.style.width = '';
-                    });
-            });
-
-            // Open Mempool link
-            const openBtn = document.createElement('a');
-            openBtn.className = 'mempool-action-btn';
-            openBtn.target = '_blank';
-            openBtn.rel = 'noopener noreferrer';
-            openBtn.textContent = field.label_open || field.label || 'Open Mempool';
-            openBtn.addEventListener('click', () => {
-                const hostEl = document.querySelector('[data-config-key="mempool_host"]');
-                const httpsEl = document.querySelector('[data-config-key="mempool_use_https"]');
-                const host = (hostEl && hostEl.value.trim()) || (window.currentConfig || {})['mempool_host'] || '127.0.0.1';
-                const useHttps = httpsEl && typeof httpsEl.getValue === 'function'
-                    ? httpsEl.getValue()
-                    : !!(window.currentConfig || {})['mempool_use_https'];
-                openBtn.href = `${useHttps ? 'https' : 'http'}://${sanitizeHost(host)}`;
-            });
-
-            row.appendChild(checkBtn);
-            row.appendChild(openBtn);
-            row.getValue = () => null;
-            input = row;
-            break;
-        }
-
-        case 'info_text': {
-            const infoBox = document.createElement('div');
-            infoBox.className = 'form-info-box';
-            const _rebuildInfoBox = () => {
-                const h = field._html_builder
-                    ? _buildInfoHtml(field._html_builder, window.translations || {})
-                    : (field.html || field.text || '');
-                infoBox.innerHTML = h.replace(/\{BASE_URL\}/g, window.location.origin);
-            };
-            _rebuildInfoBox();
-            // For donation_webhook: fetch LAN IP once and re-render to show the IP-based URL
-            if (field._html_builder === 'donation_webhook' && !window._mpaLanIp) {
-                fetch('/api/system/lan-ip')
-                    .then(r => r.ok ? r.json() : null)
-                    .then(d => { if (d?.success && d.ip) { window._mpaLanIp = d.ip; _rebuildInfoBox(); } })
-                    .catch(() => {});
-            }
-            // Not a config value — excluded from saves
-            infoBox.getValue = () => null;
-            input = infoBox;
-            break;
-        }
-
-        case 'multiselect': {
-            const msContainer = document.createElement('div');
-            msContainer.className = 'multiselect-buttons';
-            const selected = new Set(Array.isArray(value) ? value : (field.default || []));
-            field.options.forEach(option => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'multiselect-btn' + (selected.has(option.value) ? ' active' : '');
-                btn.textContent = option.label;
-                btn.dataset.value = option.value;
-                btn.addEventListener('click', () => btn.classList.toggle('active'));
-                msContainer.appendChild(btn);
-            });
-            msContainer.getValue = () => {
-                return Array.from(msContainer.querySelectorAll('.multiselect-btn.active'))
-                    .map(b => b.dataset.value);
-            };
-            input = msContainer;
-            break;
-        }
-
-        case 'hidden':
-            // Create hidden input; hide the whole row so no empty label/description gap shows
-            formGroup.style.display = 'none';
-            input = document.createElement('input');
-            input.type = 'hidden';
-            input.value = value !== undefined && value !== null ? value : '';
-            break;
-            
-        case 'hidden_boolean':
-            // Rendered inline by another field (e.g. mempool_is_private inside mempool_host)
-            formGroup.style.display = 'none';
-            input = document.createElement('span');
-            break;
-
-        default:
-            // Fallback for unknown field types
-            input = document.createElement('input');
-            input.type = 'text';
-            input.className = 'form-input';
-            input.value = value !== undefined && value !== null ? value : '';
-            console.warn(`Unknown field type: ${field.type} for field ${key}`);
-            break;
-    }
-    
-    if (input) {
-        // Ensure the input has the data-config-key attribute for form collection
-        // (skip for composite widgets and hidden_boolean fields managed inline by another field)
-        if (field.type !== 'date_color_group' && field.type !== 'holiday_color_group' && field.type !== 'block_height_color_group' && field.type !== 'hidden_boolean' && field.type !== 'open_url_button' && field.type !== 'info_text' && field.type !== 'connection_check' && field.type !== 'mempool_actions' && field.type !== 'tang_check') {
-            if (input.dataset) {
-                input.dataset.configKey = key;
-            } else {
-                input.setAttribute('data-config-key', key);
-            }
-        }
-    } else {
-        console.warn(`Failed to create input for field ${key} of type ${field.type}`);
-        // Create a fallback input
-        input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'form-input';
-        input.value = value !== undefined && value !== null ? value : '';
-        input.dataset.configKey = key;
-    }
-    
-    // Associate the native input with the label via id
-    if (input && !skipLabel) {
-        // Always look for a native control inside first (handles color picker containers etc.)
-        const inner = input.querySelector && input.querySelector('input, select, textarea');
-        if (inner) {
-            if (!inner.id) inner.id = fieldId;
-        } else if (!input.id) {
-            input.id = fieldId;
-        }
+    // Associate the native input with the label via id. A native control inside
+    // comes first (color picker containers etc.).
+    if (!FIELDS_WITHOUT_LABEL.has(field.type)) {
+        const labelled = input.querySelector('input, select, textarea') || input;
+        if (!labelled.id) labelled.id = fieldId;
     }
 
     formGroup.appendChild(input);

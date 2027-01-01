@@ -6,11 +6,14 @@ from PIL import Image
 from PIL import ImageOps
 from datetime import datetime
 from lib.btc_holidays import btc_holidays
+from utils.atomic_io import atomic_write_json
 import functools
+import json
 import os
 import random
 import re
 import threading
+import time
 
 
 # Roughly how many blocks Bitcoin produces per day -- the number of memes the
@@ -50,6 +53,14 @@ _HOLIDAY_SHOWS_PER_MEME = 24
 # from inside another one.
 _KEYWORD_SUBSTRING_MIN = 6
 
+_MEME_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
+
+# One JSON record per line; the first one of a meme counts.
+_INDEX_FILES = ('index.jsonl', '_state_memes.jsonl')
+
+# What a holiday keyword is looked for in, besides the tags.
+_SEARCHABLE_FIELDS = ('description_en', 'description_de', 'ocr_text',
+                      'meme_template', 'sentiment', 'humor_type')
 
 
 # _user_tags.json, _renames.json and the two index files are each rewritten
@@ -67,6 +78,49 @@ def _meta_locked(fn):
         with META_LOCK:
             return fn(*args, **kwargs)
     return wrapper
+
+
+def _index_lines(path):
+    """(line, record) for every line of an index file; the record is None if it
+    cannot be read."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            for line in map(str.strip, fh):
+                if not line:
+                    continue
+                try:
+                    yield line, json.loads(line)
+                except json.JSONDecodeError:
+                    yield line, None
+    except OSError:
+        return
+
+
+def _drop_index_entries(path, ids):
+    """Remove the records with one of these ids. Returns how many there were."""
+    lines = list(_index_lines(path))
+    # Unreadable to us is not the same as wrong, so those lines stay.
+    kept = [line for line, entry in lines if entry is None or entry.get('id', '') not in ids]
+    if len(kept) == len(lines):
+        return 0
+    # Written whole and renamed into place. These files hold thousands of
+    # records and are the only description of the library there is; truncating
+    # one in place would lose all of it if the write is cut short, and a Pi
+    # loses power more often than it is shut down.
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.writelines(line + '\n' for line in kept)
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return 0
+    return len(lines) - len(kept)
+
 
 class MemeMixin:
     """Meme and OPSec image selection: the on-disk cache, tag and rename"""
@@ -223,126 +277,68 @@ class MemeMixin:
 
     def _refresh_meme_cache(self, force: bool = False) -> None:
         """Rebuild the cached meme file list + metadata if stale or forced."""
-        import json as _json
-        import time as _time
-
-        now = _time.time()
-        memes_dir = self.meme_dir
+        now = time.time()
         # Files copied in over SSH bypass the routes that invalidate the cache;
         # the directory mtime changes whenever an entry is added or removed.
         try:
-            dir_mtime = os.stat(memes_dir).st_mtime_ns
+            dir_mtime = os.stat(self.meme_dir).st_mtime_ns
         except OSError:
             dir_mtime = None
         if (not force and (now - self._meme_cache_ts) < self._MEME_CACHE_TTL
                 and dir_mtime == self._meme_cache_dir_mtime and self._meme_cache_files):
             return  # cache still fresh
-        self._meme_cache_dir_mtime = dir_mtime
 
-        if not os.path.isdir(memes_dir):
-            self._meme_cache_files = []
-            self._meme_cache_stems = set()
-            self._meme_cache_stem_to_file = {}
-            self._meme_cache_meta = {}
-            self._meme_cache_tags = {}
-            self._meme_cache_api_tags = {}
-            self._meme_cache_ts = now
-            return
+        files = sorted(
+            f for f in (os.listdir(self.meme_dir) if os.path.isdir(self.meme_dir) else ())
+            if f.lower().endswith(_MEME_EXTENSIONS) and not f.startswith('_'))
+        meta, api_tags = self._load_meme_index() if os.path.isdir(self.meme_dir) else ({}, {})
+        tags = dict(api_tags)
+        for stem, user_tags in self._read_meme_json('_user_tags.json').items():
+            known = api_tags.get(stem, [])
+            lowered = {tag.lower() for tag in known}
+            tags[stem] = known + [tag for tag in user_tags if tag.lower() not in lowered]
+            searchable = meta.get(stem, [])
+            present = set(searchable)
+            meta[stem] = searchable + [tag.lower() for tag in user_tags if tag.lower() not in present]
 
-        # 1. Scan directory once
-        files = [
-            f for f in os.listdir(memes_dir)
-            if f.lower().endswith(('.png', '.jpg', '.jpeg', '.gif', '.webp'))
-            and not f.startswith('_')
-        ]
-        files.sort()
-        stems = {os.path.splitext(f)[0] for f in files}
-
-        # 2. Load rename map (_renames.json): {current_stem: original_uuid}
-        renames: dict[str, str] = {}
-        renames_path = os.path.join(memes_dir, '_renames.json')
-        if os.path.exists(renames_path):
-            try:
-                with open(renames_path, encoding='utf-8') as fh:
-                    renames = _json.load(fh)
-            except (OSError, _json.JSONDecodeError):
-                pass
-        # Build reverse map: uuid -> current_stem (for re-keying)
-        uuid_to_stem: dict[str, str] = {}
-        for cur_stem, orig_uuid in renames.items():
-            uuid_to_stem[orig_uuid] = cur_stem
-
-        # 3. Build metadata map from index.jsonl + _state_memes.jsonl
-        #    Keys are resolved to current filename stems (accounting for renames).
-        meta: dict[str, list[str]] = {}
-        tags_map: dict[str, list[str]] = {}
-        api_tags_map: dict[str, list[str]] = {}  # tags from API (read-only)
-        for jsonl_name in ('index.jsonl', '_state_memes.jsonl'):
-            jsonl_path = os.path.join(memes_dir, jsonl_name)
-            if not os.path.exists(jsonl_path):
-                continue
-            try:
-                with open(jsonl_path, encoding='utf-8') as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            entry = _json.loads(line)
-                        except _json.JSONDecodeError:
-                            continue
-                        mid = entry.get('id', '')
-                        if not mid:
-                            continue
-                        # Resolve UUID to current filename stem
-                        key = uuid_to_stem.get(mid, mid)
-                        if key in meta:
-                            continue
-                        raw_tags = entry.get('tags', []) or []
-                        searchable: list[str] = []
-                        searchable.extend(t.lower() for t in raw_tags)
-                        for fld in ('description_en', 'description_de', 'ocr_text',
-                                    'meme_template', 'sentiment', 'humor_type'):
-                            val = entry.get(fld, '')
-                            if val:
-                                searchable.append(val.lower())
-                        meta[key] = searchable
-                        tags_map[key] = list(raw_tags)
-                        api_tags_map[key] = list(raw_tags)
-            except OSError:
-                continue
-
-        # 4. Load user-defined tag overrides (_user_tags.json)
-        user_tags_path = os.path.join(memes_dir, '_user_tags.json')
-        if os.path.exists(user_tags_path):
-            try:
-                with open(user_tags_path, encoding='utf-8') as fh:
-                    user_tags = _json.load(fh)
-                for stem, utags in user_tags.items():
-                    api_tags = api_tags_map.get(stem, [])
-                    merged = list(api_tags) + [t for t in utags
-                                               if t.lower() not in {a.lower() for a in api_tags}]
-                    tags_map[stem] = merged
-                    # Update searchable meta
-                    existing = meta.get(stem, [])
-                    existing_set = set(existing)
-                    meta[stem] = existing + [t.lower() for t in utags
-                                             if t.lower() not in existing_set]
-            except (OSError, _json.JSONDecodeError):
-                pass
-
-        # Build stem -> filename lookup for path resolution
-        stem_to_file: dict[str, str] = {}
-        for f in files:
-            stem_to_file[os.path.splitext(f)[0]] = f
-
+        self._meme_cache_stem_to_file = {os.path.splitext(f)[0]: f for f in files}
+        self._meme_cache_stems = set(self._meme_cache_stem_to_file)
         self._meme_cache_files = files
-        self._meme_cache_stems = stems
-        self._meme_cache_stem_to_file = stem_to_file
         self._meme_cache_meta = meta
-        self._meme_cache_tags = tags_map
-        self._meme_cache_api_tags = api_tags_map
+        self._meme_cache_tags = tags
+        self._meme_cache_api_tags = api_tags
+        self._meme_cache_dir_mtime = dir_mtime
         self._meme_cache_ts = now
+
+    def _load_meme_index(self):
+        """({stem: searchable strings}, {stem: tags}) from the index files.
+
+        The index knows a meme by the uuid it arrived with; the stem is the name
+        it has now.
+        """
+        stem_of = {uuid: stem for stem, uuid in self._read_meme_json('_renames.json').items()}
+        meta, tags = {}, {}
+        for name in _INDEX_FILES:
+            for _, entry in _index_lines(os.path.join(self.meme_dir, name)):
+                meme_id = entry.get('id') if entry else None
+                stem = stem_of.get(meme_id, meme_id)
+                if not stem or stem in meta:
+                    continue
+                tags[stem] = entry.get('tags') or []
+                meta[stem] = ([tag.lower() for tag in tags[stem]]
+                              + [entry[field].lower() for field in _SEARCHABLE_FIELDS if entry.get(field)])
+        return meta, tags
+
+    def _read_meme_json(self, name: str) -> dict:
+        """One of the JSON files beside the memes; empty if it is missing or damaged."""
+        try:
+            with open(os.path.join(self.meme_dir, name), encoding='utf-8') as fh:
+                return json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_meme_json(self, name: str, data: dict) -> None:
+        atomic_write_json(os.path.join(self.meme_dir, name), data, ensure_ascii=False, indent=2)
 
     def invalidate_meme_cache(self) -> None:
         """Force the meme cache to rebuild on next access."""
@@ -371,20 +367,11 @@ class MemeMixin:
     @_meta_locked
     def record_rename(self, old_stem: str, new_stem: str) -> None:
         """Track a file rename in _renames.json so metadata stays linked."""
-        import json as _json
-        renames_path = os.path.join(self.meme_dir, '_renames.json')
-        renames: dict[str, str] = {}
-        if os.path.exists(renames_path):
-            try:
-                with open(renames_path, encoding='utf-8') as fh:
-                    renames = _json.load(fh)
-            except (OSError, _json.JSONDecodeError):
-                pass
+        renames = self._read_meme_json('_renames.json')
         # Resolve chain: if old_stem was itself a rename, follow to the original UUID
         original_uuid = renames.pop(old_stem, old_stem)
         renames[new_stem] = original_uuid
-        with open(renames_path, 'w', encoding='utf-8') as fh:
-            _json.dump(renames, fh, ensure_ascii=False, indent=2)
+        self._write_meme_json('_renames.json', renames)
 
     @_meta_locked
     def forget_meme(self, stem: str) -> dict:
@@ -398,107 +385,35 @@ class MemeMixin:
 
         Returns a count per file, so the caller can say what it removed.
         """
-        import json as _json
-        removed = {'index': 0, 'user_tags': 0, 'renames': 0}
-
-        renames_path = os.path.join(self.meme_dir, '_renames.json')
-        renames: dict[str, str] = {}
-        if os.path.exists(renames_path):
-            try:
-                with open(renames_path, encoding='utf-8') as fh:
-                    renames = _json.load(fh)
-            except (OSError, _json.JSONDecodeError):
-                renames = {}
-
         # A renamed file's record is still keyed by the uuid it arrived with, so
         # both names have to be looked for: the record under the original, the
         # tags and the rename entry under the name on disk.
-        keys = {stem}
-        original = renames.get(stem)
-        if original:
-            keys.add(original)
+        keys = {stem, self._read_meme_json('_renames.json').get(stem) or stem}
+        return {
+            'index': sum(_drop_index_entries(os.path.join(self.meme_dir, name), keys)
+                         for name in _INDEX_FILES),
+            'user_tags': self._drop_meme_key('_user_tags.json', stem),
+            'renames': self._drop_meme_key('_renames.json', stem),
+        }
 
-        for jsonl_name in ('index.jsonl', '_state_memes.jsonl'):
-            path = os.path.join(self.meme_dir, jsonl_name)
-            if not os.path.exists(path):
-                continue
-            kept: list[str] = []
-            dropped = 0
-            try:
-                with open(path, encoding='utf-8') as fh:
-                    for line in fh:
-                        stripped = line.strip()
-                        if not stripped:
-                            continue
-                        try:
-                            entry = _json.loads(stripped)
-                        except _json.JSONDecodeError:
-                            # Unreadable to us is not the same as wrong. Keep it
-                            # rather than dropping a line nothing here parsed.
-                            kept.append(stripped)
-                            continue
-                        if entry.get('id', '') in keys:
-                            dropped += 1
-                        else:
-                            kept.append(stripped)
-            except OSError:
-                continue
-            if not dropped:
-                continue
-            # Written whole and renamed into place. These files hold thousands of
-            # records and are the only description of the library there is;
-            # truncating one in place would lose all of it if the write is cut
-            # short, and a Pi loses power more often than it is shut down.
-            tmp = path + '.tmp'
-            try:
-                with open(tmp, 'w', encoding='utf-8') as fh:
-                    for line in kept:
-                        fh.write(line + '\n')
-                os.replace(tmp, path)
-                removed['index'] += dropped
-            except OSError:
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-
-        for name, key in (('_user_tags.json', 'user_tags'),
-                          ('_renames.json', 'renames')):
-            path = os.path.join(self.meme_dir, name)
-            if not os.path.exists(path):
-                continue
-            try:
-                with open(path, encoding='utf-8') as fh:
-                    data = _json.load(fh)
-                if stem not in data:
-                    continue
-                data.pop(stem)
-                tmp = path + '.tmp'
-                with open(tmp, 'w', encoding='utf-8') as fh:
-                    _json.dump(data, fh, ensure_ascii=False, indent=2)
-                os.replace(tmp, path)
-                removed[key] = 1
-            except (OSError, _json.JSONDecodeError):
-                continue
-
-        return removed
+    def _drop_meme_key(self, name: str, stem: str) -> int:
+        """Remove a meme from one of the JSON files. Returns 1 if it was there."""
+        data = self._read_meme_json(name)
+        if stem not in data:
+            return 0
+        del data[stem]
+        try:
+            self._write_meme_json(name, data)
+        except OSError:
+            return 0
+        return 1
 
     @_meta_locked
     def set_meme_tags(self, stem: str, tags: list[str]) -> None:
         """Save user-defined tags for a meme (persisted in _user_tags.json)."""
-        import json as _json
-        user_tags_path = os.path.join(self.meme_dir, '_user_tags.json')
-        user_tags: dict[str, list[str]] = {}
-        if os.path.exists(user_tags_path):
-            try:
-                with open(user_tags_path, encoding='utf-8') as fh:
-                    user_tags = _json.load(fh)
-            except (OSError, _json.JSONDecodeError):
-                pass
+        user_tags = self._read_meme_json('_user_tags.json')
         user_tags[stem] = tags
-        with open(user_tags_path, 'w', encoding='utf-8') as fh:
-            _json.dump(user_tags, fh, ensure_ascii=False, indent=2)
+        self._write_meme_json('_user_tags.json', user_tags)
         self.invalidate_meme_cache()
 
     # ------------------------------------------------------------------

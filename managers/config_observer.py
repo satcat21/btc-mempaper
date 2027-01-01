@@ -77,7 +77,7 @@ class AsyncAddressCacheManager:
             self.cache = self.secure_cache_manager.load_cache()
             # print(f"🔐 Using secure encrypted async cache")
         else:
-            print(f"❌ Secure cache unavailable - cannot initialize cache manager")
+            print("❌ Secure cache unavailable - cannot initialize cache manager")
             self.cache = {}
         
         self.work_queue = queue.Queue()
@@ -108,7 +108,7 @@ class AsyncAddressCacheManager:
             # Use secure cache manager
             return self.secure_cache_manager.save_cache(self.cache)
         else:
-            print(f"❌ Secure cache manager not available - cannot save cache")
+            print("❌ Secure cache manager not available - cannot save cache")
             return False
     
     def _calculate_cache_key(self, config: Dict) -> str:
@@ -173,7 +173,7 @@ class AsyncAddressCacheManager:
         if pattern is None:
             # Clear all cache
             self.cache.clear()
-            print(f"🗑️ Cleared all async cache entries")
+            print("🗑️ Cleared all async cache entries")
         else:
             # Clear entries matching pattern
             keys_to_remove = [k for k in self.cache.keys() if pattern in k]
@@ -219,9 +219,9 @@ class AsyncAddressCacheManager:
             self.work_queue.put(work_item)
             
             if not rebuild_queued:
-                print(f"📋 Queued address cache rebuild")
+                print("📋 Queued address cache rebuild")
             else:
-                print(f"📋 Replaced existing cache rebuild task")
+                print("📋 Replaced existing cache rebuild task")
                 
         except Exception as e:
             print(f"⚠️ Failed to queue cache rebuild: {e}")
@@ -255,7 +255,7 @@ class AsyncAddressCacheManager:
             derivation_count = config.get("xpub_derivation_count", 20)
             
             if not wallet_entries:
-                print(f"📋 No wallet entries to cache")
+                print("📋 No wallet entries to cache")
                 return
             
             print(f"⚙️ Rebuilding address cache for {len(wallet_entries)} entries...")
@@ -328,7 +328,7 @@ class AsyncAddressCacheManager:
                     "config": config
                 })
             else:
-                print(f"❌ Failed to save rebuilt cache")
+                print("❌ Failed to save rebuilt cache")
                 
         except Exception as e:
             print(f"⚠️ Error rebuilding cache: {e}")
@@ -369,7 +369,7 @@ class AsyncAddressCacheManager:
             if self.worker_thread:
                 self.worker_thread.join(timeout=5.0)
             self.is_running = False
-            print(f"🛑 Stopped async address cache worker")
+            print("🛑 Stopped async address cache worker")
     
     def _notify_callbacks(self, event_type: str, data: Dict):
         """Notify all callbacks of an event."""

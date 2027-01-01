@@ -83,8 +83,8 @@ def test_mempool_endpoints():
         except requests.exceptions.Timeout:
             status = "⏱️  Timeout"
             results[name] = False
-        except requests.exceptions.ConnectionError as e:
-            status = f"🔌 Connection failed"
+        except requests.exceptions.ConnectionError:
+            status = "🔌 Connection failed"
             results[name] = False
         except Exception as e:
             status = f"❌ {type(e).__name__}"

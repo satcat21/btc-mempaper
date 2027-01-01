@@ -103,7 +103,7 @@ class DisplayWorkerMixin:
                     device_name = self.config.get("omni_device_name", "unknown")
                     print(f"❌ E-paper display timed out after {budget}s")
                     print(f"   The selected display driver '{device_name}' may be incorrect.")
-                    print(f"   Run: python tools/configure_display.py")
+                    print("   Run: python tools/configure_display.py")
                     # Kill the stuck worker rather than abandoning it — an orphaned
                     # process still holds the GPIO lines (e.g. RST), so the next
                     # worker's driver import fails with "GPIO busy"/"pin already in
@@ -119,7 +119,7 @@ class DisplayWorkerMixin:
                 panel_duration = time.time() - panel_start
 
                 if result.get("worker_died"):
-                    print(f"❌ Display worker died unexpectedly")
+                    print("❌ Display worker died unexpectedly")
                     self._kill_display_worker(worker)
                     self._emit_display_error("Worker process died")
                     return
@@ -178,7 +178,7 @@ class DisplayWorkerMixin:
                 # Run any refresh that came in while we were busy, now that we're free.
                 if getattr(self, '_pending_eink_refresh', False):
                     self._pending_eink_refresh = False
-                    print(f"📌 Executing pending e-ink refresh...")
+                    print("📌 Executing pending e-ink refresh...")
                     self._display_on_epaper_async(self._eink_worker_path(),
                                                   self.current_block_height, self.current_block_hash)
 

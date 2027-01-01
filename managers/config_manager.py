@@ -614,16 +614,16 @@ class ConfigManager:
                     with self.config_lock:
                         # Update in-memory config directly instead of reloading
                         self.config = validated_config
-                    print(f"✅ Secure configuration saved")
+                    print("✅ Secure configuration saved")
                     
                     # Re-enable file watching after a delay to avoid immediate reload
                     if file_watching_was_enabled:
                         threading.Timer(2.0, lambda: setattr(self, 'watching_enabled', True)).start()
-                        print(f"⏰ File watching will be re-enabled in 2 seconds")
+                        print("⏰ File watching will be re-enabled in 2 seconds")
                     
                     return True
                 else:
-                    print(f"⚠️ Failed to save secure config, falling back to plain config")
+                    print("⚠️ Failed to save secure config, falling back to plain config")
             
             # Fallback to plain config save
             # Create backup of current config

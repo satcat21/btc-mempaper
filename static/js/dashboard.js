@@ -193,7 +193,7 @@ function setupSocketHandlers() {
     socket.on('found_blocks_updated', (data) => {
         if (!window.isAuthenticated || !window.featureFlags || !window.featureFlags.bitaxe) return;
         if (!data || !data.blocks) return;
-        for (const [addr, blockData] of Object.entries(data.blocks)) {
+        for (const blockData of Object.values(data.blocks)) {
             if (blockData.count > blockData.prev_count) {
                 const diff = blockData.count - blockData.prev_count;
                 showDashboardToast('🏆', `${blockData.label}: ${diff} new block${diff > 1 ? 's' : ''} found! (total: ${blockData.count})`);

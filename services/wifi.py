@@ -5,15 +5,85 @@ monitor that brings the radio back after a dropout.
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import threading
 import time
+from typing import NamedTuple
+
+
+WIFI_TYPES = ('wifi', '802-11-wireless')
+
+
+def nmcli_rows(result, columns):
+    """The rows of a terse nmcli listing (-t) as lists of that many values.
+
+    Empty if the command failed. nmcli writes a ':' inside a value as '\\:'.
+    """
+    if result is None or result.returncode != 0:
+        return []
+    rows = ([value.replace('\\:', ':').replace('\\\\', '\\').strip()
+             for value in re.split(r'(?<!\\):', line)]
+            for line in result.stdout.splitlines())
+    return [row[:columns] for row in rows if len(row) >= columns]
+
+
+def nmcli_properties(result):
+    """The output of 'nmcli connection show <uuid>' as a dict. Empty if it failed."""
+    if result is None or result.returncode != 0:
+        return {}
+    pairs = (line.partition(':') for line in result.stdout.splitlines())
+    return {name.strip(): value.strip() for name, _, value in pairs}
+
+
+def _run_reporting(command, what):
+    """Run a firewall command; log it if it fails."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        if result.returncode != 0:
+            print(f'⚠️ {what} failed: {(result.stderr or result.stdout).strip()}')
+    except Exception as e:
+        print(f'⚠️ {what} error: {e}')
+
+
+def _delete_rule(command):
+    """Delete a firewall rule until no copy of it remains (at most five)."""
+    for _ in range(5):
+        try:
+            if subprocess.run(command, capture_output=True, timeout=10).returncode != 0:
+                return
+        except Exception:
+            return
+
+
+def _nft_accept_handles(interface):
+    """Handles of the nft input rules that accept everything from an interface."""
+    listing = subprocess.run(
+        ['sudo', 'nft', '-a', 'list', 'chain', 'inet', 'filter', 'input'],
+        capture_output=True, text=True, timeout=10,
+    )
+    found = (re.search(r'#\s*handle\s+(\d+)', line)
+             for line in (listing.stdout or '').splitlines()
+             if f'iifname "{interface}" accept' in line or f'iifname {interface} accept' in line)
+    return [match.group(1) for match in found if match]
+
+
+class RecoveryLimits(NamedTuple):
+    """When the recovery monitor acts, in seconds except for min_attempts."""
+    poll: int
+    reconnect_interval: int
+    min_attempts: int
+    outage: int
+    startup_grace: int
 
 
 class WifiHotspotMixin:
     """Wi-Fi and the setup hotspot: interface detection, nmcli wrappers, hostapd"""
+
+    # Of the nft rule that accepts hotspot clients, while this process knows it.
+    _nft_hotspot_handle = None
 
     def _has_saved_wifi_connections(self):
         """Return True if NetworkManager has at least one saved client Wi-Fi connection.
@@ -32,25 +102,15 @@ class WifiHotspotMixin:
                       + str(self._saved_wifi_known))
                 return self._saved_wifi_known
             return False
-        has = False
-        client_wifi = []
-        for line in result.stdout.splitlines():
-            parts = line.strip().rsplit(':', 1)  # rsplit: TYPE is always the last field
-            if len(parts) < 2:
-                continue
-            name, conn_type = parts[0], parts[1]
-            if conn_type not in ('wifi', '802-11-wireless'):
-                continue
-            if self._is_setup_hotspot_connection(name):
-                continue  # don't count our own AP profile as a saved client network
-            client_wifi.append(name)
-            has = True
+        # Without our own AP profile, which is not a client network.
+        client_wifi = [name for name, kind in nmcli_rows(result, 2)
+                       if kind in WIFI_TYPES and not self._is_setup_hotspot_connection(name)]
         if client_wifi:
             print(f'📶 Saved client WiFi profiles in NM: {", ".join(client_wifi)}')
         else:
             print('📶 No saved client WiFi profiles in NM')
-        self._saved_wifi_known = has
-        return has
+        self._saved_wifi_known = bool(client_wifi)
+        return self._saved_wifi_known
 
     def _has_saved_wifi_connections_on_disk(self):
         """Check for saved WiFi profiles via a root-owned wrapper, without nmcli.
@@ -515,14 +575,9 @@ class WifiHotspotMixin:
 
     def _detect_wifi_interface(self):
         result = self._nmcli_read(['-t', '-f', 'DEVICE,TYPE,STATE', 'device', 'status'])
-        if result is not None and result.returncode == 0:
-            for line in result.stdout.splitlines():
-                parts = line.split(':')
-                if len(parts) < 2:
-                    continue
-                device, dev_type = parts[0], parts[1]
-                if device and dev_type == 'wifi':
-                    return device
+        for device, kind in nmcli_rows(result, 2):
+            if device and kind == 'wifi':
+                return device
 
         preferred = '/sys/class/net/wlan0'
         if os.path.exists(preferred):
@@ -685,47 +740,69 @@ class WifiHotspotMixin:
 
     def _cleanup_legacy_setup_hotspots(self, ssid=None):
         """Remove any setup-hotspot NM profiles (current or legacy naming, or matching SSID)."""
-        result = self._nmcli_read(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show'])
-        if result is None or result.returncode != 0:
-            return
-
-        to_delete = []  # list of (name, uuid) tuples
-        for line in result.stdout.splitlines():
-            # Format: NAME:UUID:TYPE  — split on first 2 colons only so a
-            # connection name containing ':' doesn't break the parse.
-            parts = line.split(':', 2)
-            if len(parts) < 3:
-                continue
-            name      = parts[0].strip()
-            uuid      = parts[1].strip()
-            conn_type = parts[2].strip()
-            if conn_type not in ('wifi', '802-11-wireless'):
-                continue
-
-            is_setup = (
-                name == 'mempaper-setup'
-                or name.startswith('mempaper-setup_')
-                or name.startswith('mempaper-setup-')
-                or name.startswith('mempaper-setup ')   # NM duplicate suffix "mempaper-setup 2" etc.
-            )
-
-            # Also match by SSID for profiles with unexpected names
-            if not is_setup and ssid:
-                detail = self._nmcli_read(['connection', 'show', uuid])
-                if detail and detail.returncode == 0:
-                    for prop in detail.stdout.splitlines():
-                        if '802-11-wireless.ssid' in prop and ':' in prop:
-                            if prop.split(':', 1)[1].strip() == ssid:
-                                is_setup = True
-                            break
-
-            if is_setup:
-                to_delete.append((name, uuid))
-
-        for name, uuid in to_delete:
+        profiles = nmcli_rows(
+            self._nmcli_read(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show']), 3)
+        # NM numbers duplicates as "mempaper-setup 2" and the like.
+        ours = [uuid for name, uuid, kind in profiles if kind in WIFI_TYPES and (
+            name == 'mempaper-setup' or name.startswith(('mempaper-setup_', 'mempaper-setup-', 'mempaper-setup '))
+            or (ssid and self._profile_ssid(uuid) == ssid))]
+        for uuid in ours:
             # Delete by UUID — unambiguous even when multiple profiles share a name.
             self._nmcli(['connection', 'down', uuid])
             self._nmcli(['connection', 'delete', uuid])
+
+    def _profile_ssid(self, uuid):
+        """The SSID a saved profile joins. Its name can differ: NM appends a
+        suffix on name conflicts, and a profile can be renamed."""
+        return nmcli_properties(
+            self._nmcli_read(['connection', 'show', uuid])).get('802-11-wireless.ssid')
+
+    def _scan_wifi(self, interface, saved=None):
+        """Nearby networks, strongest first, or None if the scan failed.
+
+        `saved` maps profile names to SSIDs, to recognise the one in use.
+
+        'iw' is asked first: nmcli reports no networks for an interface it does
+        not manage, which is the case while the setup hotspot is active.
+        """
+        # Our own hotspot is left out. Its SSID is random per run, so it is read
+        # from the setup-mode file.
+        own_ssid = self._setup_mode_payload().get('ssid') or None
+        networks = self._scan_wifi_via_iw(interface, own_ssid=own_ssid)
+        if networks:
+            # 'iw' has no concept of NetworkManager's connections.
+            status = self._current_wifi_status(interface)
+            profile = status['connection'] if status['connected'] else None
+            active = (saved or {}).get(profile, profile)
+            for network in networks:
+                network['in_use'] = network['ssid'] == active
+            return networks
+
+        # sudo, because an unprivileged user gets an empty list in AP mode.
+        self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface])
+        time.sleep(2)
+        listing = self._nmcli(['-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY',
+                               'device', 'wifi', 'list', 'ifname', interface])
+        if listing is None or listing.returncode != 0:
+            return None
+        found = {}
+        for in_use, ssid, signal, security in nmcli_rows(listing, 4):
+            if ssid and ssid != own_ssid and ssid not in found:
+                found[ssid] = {
+                    'ssid': ssid,
+                    'signal': int(signal) if signal.isdigit() else 0,
+                    'security': security,
+                    'in_use': in_use == '*',
+                    'open': security in ('', '--'),
+                }
+        return sorted(found.values(), key=lambda network: network['signal'], reverse=True)
+
+    def _saved_wifi_ssids(self):
+        """The SSID of every saved client network, by profile name."""
+        # sudo, to see system-owned connections.
+        profiles = nmcli_rows(self._nmcli(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show']), 3)
+        return {name: self._profile_ssid(uuid) or name for name, uuid, kind in profiles
+                if kind in WIFI_TYPES and not self._is_setup_hotspot_connection(name)}
 
     def _current_wifi_status(self, interface):
         result = self._nmcli_read(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device', 'status'])
@@ -735,12 +812,8 @@ class WifiHotspotMixin:
             # confirmed disconnect and start the outage timer prematurely.
             return {'connected': False, 'connection': '', 'status_known': False}
 
-        for line in result.stdout.splitlines():
-            parts = line.split(':')
-            if len(parts) < 4:
-                continue
-            dev, dev_type, state, connection = parts[0], parts[1], parts[2], parts[3]
-            if dev == interface and dev_type == 'wifi':
+        for device, kind, state, connection in nmcli_rows(result, 4):
+            if device == interface and kind == 'wifi':
                 connected = state.startswith('connected') and not self._is_setup_hotspot_connection(connection)
                 return {'connected': connected, 'connection': connection, 'status_known': True}
 
@@ -918,29 +991,15 @@ class WifiHotspotMixin:
         port = self._get_web_port()
         # Allow DHCP broadcasts from hotspot clients through any active firewall.
         for proto, dport in [('udp', 67), ('udp', 53), ('tcp', port)]:
-            try:
-                result = subprocess.run(
-                    ['sudo', 'iptables', '-t', 'filter', '-I', 'INPUT',
-                     '-i', interface, '-p', proto, '--dport', str(dport),
-                     '-j', 'ACCEPT'],
-                    capture_output=True, text=True, timeout=10,
-                )
-                if result.returncode != 0:
-                    print(f'⚠️ iptables INPUT accept {proto}/{dport} failed: {(result.stderr or result.stdout).strip()}')
-            except Exception as e:
-                print(f'⚠️ iptables INPUT accept {proto}/{dport} error: {e}')
+            _run_reporting(['sudo', 'iptables', '-t', 'filter', '-I', 'INPUT',
+                            '-i', interface, '-p', proto, '--dport', str(dport),
+                            '-j', 'ACCEPT'],
+                           f'iptables INPUT accept {proto}/{dport}')
         for src_port in (80, 443):
-            try:
-                result = subprocess.run(
-                    ['sudo', 'iptables', '-t', 'nat', '-A', 'PREROUTING',
-                     '-i', interface, '-p', 'tcp', '--dport', str(src_port),
-                     '-j', 'REDIRECT', '--to-port', str(port)],
-                    capture_output=True, text=True, timeout=10,
-                )
-                if result.returncode != 0:
-                    print(f'⚠️ iptables redirect {src_port}→{port} failed: {(result.stderr or result.stdout).strip()}')
-            except Exception as e:
-                print(f'⚠️ iptables redirect {src_port}→{port} error: {e}')
+            _run_reporting(['sudo', 'iptables', '-t', 'nat', '-A', 'PREROUTING',
+                            '-i', interface, '-p', 'tcp', '--dport', str(src_port),
+                            '-j', 'REDIRECT', '--to-port', str(port)],
+                           f'iptables redirect {src_port}→{port}')
         print(f"🔀 Captive-portal redirect: ports 80/443 → {port}, INPUT accept {port}")
 
         # On Debian Trixie, the default nftables ruleset uses an 'inet filter input'
@@ -948,31 +1007,24 @@ class WifiHotspotMixin:
         # namespaces are independent, so our iptables rule above doesn't protect
         # traffic in the native nftables chain.  Insert a rule there directly.
         self._nft_hotspot_handle = None
-        if shutil.which('nft'):
-            import re as _re
-            try:
-                r = subprocess.run(
-                    ['sudo', 'nft', 'insert', 'rule', 'inet', 'filter', 'input',
-                     'iifname', interface, 'accept'],
-                    capture_output=True, text=True, timeout=10,
-                )
-                if r.returncode == 0:
-                    lr = subprocess.run(
-                        ['sudo', 'nft', '-a', 'list', 'chain', 'inet', 'filter', 'input'],
-                        capture_output=True, text=True, timeout=10,
-                    )
-                    for line in (lr.stdout or '').splitlines():
-                        if f'iifname "{interface}" accept' in line or f'iifname {interface} accept' in line:
-                            m = _re.search(r'#\s*handle\s+(\d+)', line)
-                            if m:
-                                self._nft_hotspot_handle = m.group(1)
-                                print(f'🔒 nft inet filter input: accept {interface} (handle {self._nft_hotspot_handle})')
-                                break
-                else:
-                    print(f'⚠️ nft INPUT accept failed (rc={r.returncode}): {(r.stderr or r.stdout or "").strip()}'
-                          f' — run install_permissions.sh to add sudoers entry for nft')
-            except Exception as e:
-                print(f'⚠️ nft accept rule error: {e}')
+        if not shutil.which('nft'):
+            return
+        try:
+            result = subprocess.run(
+                ['sudo', 'nft', 'insert', 'rule', 'inet', 'filter', 'input',
+                 'iifname', interface, 'accept'],
+                capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode != 0:
+                print(f'⚠️ nft INPUT accept failed (rc={result.returncode}): {(result.stderr or result.stdout or "").strip()}'
+                      f' — run install_permissions.sh to add sudoers entry for nft')
+                return
+            handles = _nft_accept_handles(interface)
+            if handles:
+                self._nft_hotspot_handle = handles[0]
+                print(f'🔒 nft inet filter input: accept {interface} (handle {handles[0]})')
+        except Exception as e:
+            print(f'⚠️ nft accept rule error: {e}')
 
     def _teardown_interface(self):
         """The interface to build rule-deletion specs against.
@@ -989,75 +1041,37 @@ class WifiHotspotMixin:
         port = self._get_web_port()
         interface = self._teardown_interface()
         # 'iptables -D' matches on the complete rule spec, so every deletion has
-        # to repeat the '-i <interface>' its rule was added with. The PREROUTING
-        # deletion below used to omit it: nothing matched, the loop broke on the
-        # first failure, and each hotspot cycle appended another redirect pair
-        # that outlived the hotspot. The INPUT deletion always passed it, which
-        # is why only these accumulated.
+        # to repeat the '-i <interface>' its rule was added with.
         if interface:
-            # Remove INPUT accept rules added for DHCP, DNS, and Flask port
             for proto, dport in [('udp', 67), ('udp', 53), ('tcp', port)]:
-                for _ in range(5):
-                    try:
-                        result = subprocess.run(
-                            ['sudo', 'iptables', '-t', 'filter', '-D', 'INPUT',
-                             '-i', interface, '-p', proto, '--dport', str(dport),
-                             '-j', 'ACCEPT'],
-                            capture_output=True, timeout=10,
-                        )
-                        if result.returncode != 0:
-                            break
-                    except Exception:
-                        break
+                _delete_rule(['sudo', 'iptables', '-t', 'filter', '-D', 'INPUT',
+                              '-i', interface, '-p', proto, '--dport', str(dport),
+                              '-j', 'ACCEPT'])
             for src_port in (80, 443):
-                # Delete until no matching rule remains (handles duplicates)
-                for _ in range(5):
-                    try:
-                        result = subprocess.run(
-                            ['sudo', 'iptables', '-t', 'nat', '-D', 'PREROUTING',
-                             '-i', interface, '-p', 'tcp', '--dport', str(src_port),
-                             '-j', 'REDIRECT', '--to-port', str(port)],
-                            capture_output=True, timeout=10,
-                        )
-                        if result.returncode != 0:
-                            break
-                    except Exception:
-                        break
+                _delete_rule(['sudo', 'iptables', '-t', 'nat', '-D', 'PREROUTING',
+                              '-i', interface, '-p', 'tcp', '--dport', str(src_port),
+                              '-j', 'REDIRECT', '--to-port', str(port)])
         else:
             print('⚠️ Captive-portal redirect cleanup skipped — no WiFi interface found')
 
-        # Remove the nft inet filter input rule if we inserted one.
-        handle = getattr(self, '_nft_hotspot_handle', None)
-        if shutil.which('nft'):
-            import re as _re
-            if handle:
-                try:
-                    subprocess.run(
-                        ['sudo', 'nft', 'delete', 'rule', 'inet', 'filter', 'input',
-                         'handle', handle],
-                        capture_output=True, timeout=10,
-                    )
-                except Exception:
-                    pass
-                self._nft_hotspot_handle = None
-            elif interface:
-                # Fallback scan (handles app restart while hotspot was active)
-                try:
-                    lr = subprocess.run(
-                        ['sudo', 'nft', '-a', 'list', 'chain', 'inet', 'filter', 'input'],
-                        capture_output=True, text=True, timeout=10,
-                    )
-                    for line in (lr.stdout or '').splitlines():
-                        if f'iifname "{interface}" accept' in line or f'iifname {interface} accept' in line:
-                            m = _re.search(r'#\s*handle\s+(\d+)', line)
-                            if m:
-                                subprocess.run(
-                                    ['sudo', 'nft', 'delete', 'rule', 'inet', 'filter', 'input',
-                                     'handle', m.group(1)],
-                                    capture_output=True, timeout=10,
-                                )
-                except Exception:
-                    pass
+        if not shutil.which('nft'):
+            return
+        try:
+            # The handle is lost if the app restarts while the hotspot is up;
+            # the rule is looked up then.
+            if self._nft_hotspot_handle:
+                handles = [self._nft_hotspot_handle]
+            else:
+                handles = _nft_accept_handles(interface) if interface else []
+            self._nft_hotspot_handle = None
+            for handle in handles:
+                subprocess.run(
+                    ['sudo', 'nft', 'delete', 'rule', 'inet', 'filter', 'input',
+                     'handle', handle],
+                    capture_output=True, timeout=10,
+                )
+        except Exception:
+            pass
 
     # ── Setup hotspot AP (hostapd) + captive-portal DNS/DHCP (dnsmasq) ───────
     #
@@ -1499,243 +1513,218 @@ class WifiHotspotMixin:
             return
 
         self._wifi_recovery_thread_started = True
+        threading.Thread(target=self._wifi_recovery_loop, name='wifi-recovery-monitor', daemon=True).start()
 
-        def _loop():
-            interface = self._detect_wifi_interface()
-            poll_seconds = int(self.config.get('wifi_recovery_poll_seconds', 30))
-            reconnect_interval_seconds = int(self.config.get('wifi_reconnect_interval_seconds', 60))
-            setup_probe_interval_seconds = int(self.config.get('wifi_setup_probe_interval_seconds', 180))
-            min_attempts = int(self.config.get('wifi_recovery_min_attempts', 10))
-            outage_seconds = int(self.config.get('wifi_recovery_outage_seconds', 1800))
-            startup_grace_seconds = int(self.config.get('wifi_recovery_startup_grace_seconds', 90))
+    def _wifi_recovery_loop(self):
+        """Watch the Wi-Fi connection, and open the setup hotspot when it stays away."""
+        interface = self._detect_wifi_interface()
+        limits = RecoveryLimits(
+            poll=int(self.config.get('wifi_recovery_poll_seconds', 30)),
+            reconnect_interval=int(self.config.get('wifi_reconnect_interval_seconds', 60)),
+            min_attempts=int(self.config.get('wifi_recovery_min_attempts', 10)),
+            outage=int(self.config.get('wifi_recovery_outage_seconds', 1800)),
+            startup_grace=int(self.config.get('wifi_recovery_startup_grace_seconds', 90)),
+        )
+        print(
+            f"📡 Wi-Fi recovery monitor started on {interface} "
+            f"(threshold: {limits.outage}s + {limits.min_attempts} attempts)"
+        )
 
-            print(
-                f"📡 Wi-Fi recovery monitor started on {interface} "
-                f"(threshold: {outage_seconds}s + {min_attempts} attempts)"
-            )
+        # Wait for _startup_wifi_check to finish before the first poll —
+        # otherwise both call _bring_up_setup_hotspot simultaneously, causing a
+        # dnsmasq port-67 conflict that silently kills DHCP. Waiting on the event
+        # lets the common case (hotspot already up in a few seconds) start
+        # monitoring immediately; the grace time is the worst-case fallback.
+        self._startup_wifi_check_done.wait(timeout=limits.startup_grace)
 
-            # Wait for _startup_wifi_check to finish before the first poll —
-            # without this grace, the recovery monitor races with startup and
-            # both call _bring_up_setup_hotspot simultaneously, causing a
-            # dnsmasq port-67 conflict that silently kills DHCP. Waiting on the
-            # event rather than sleeping the full fixed duration lets the
-            # common case (hotspot already up in a few seconds) start
-            # monitoring immediately; startup_grace_seconds is now just the
-            # worst-case fallback if the event is never set for some reason.
-            self._startup_wifi_check_done.wait(timeout=startup_grace_seconds)
+        while True:
+            try:
+                pause = self._wifi_recovery_step(interface, limits)
+            except Exception as e:
+                print(f"⚠️ Wi-Fi recovery monitor error: {e}")
+                pause = 30
+            time.sleep(pause)
 
-            while True:
-                try:
-                    now = time.time()
-                    status = self._current_wifi_status(interface)
-                    connected = bool(status.get('connected'))
-                    status_known = status.get('status_known', True)
-                    active_connection = status.get('connection', '')
+    def _wifi_recovery_step(self, interface, limits):
+        """Look at the connection once and act on it. Returns the seconds to wait."""
+        now = time.time()
+        status = self._current_wifi_status(interface)
+        pause = max(5, limits.poll)
 
-                    # nmcli timed out (NM busy reconnecting) — skip this tick
-                    # rather than treating the unknown state as a disconnect.
-                    # Not when setup mode is on and the hotspot is down: that
-                    # needs no answer from NetworkManager, and on a device with
-                    # nothing saved NM may stay unhelpful for a long while.
-                    if not status_known:
-                        if self._is_setup_mode_enabled() and not self._hostapd_active():
-                            print('📶 Setup mode flagged, hotspot down, NM not answering — bringing up')
-                            try:
-                                self._bring_up_setup_hotspot(interface or self._detect_wifi_interface_fs_only())
-                            except Exception as e:
-                                self._last_hotspot_error = str(e) or type(e).__name__
-                                print(f'❌ Hotspot bring-up from the monitor failed: {e}')
-                        time.sleep(max(5, poll_seconds))
-                        continue
+        # nmcli timed out (NM busy reconnecting) — skip this tick rather than
+        # treating the unknown state as a disconnect.
+        if not status.get('status_known', True):
+            self._open_hotspot_without_nm(interface)
+            return pause
 
-                    if connected:
-                        from utils import network_gate
-                        network_gate.set_offline(False)
-                        self._wifi_disconnect_since = None
-                        self._wifi_reconnect_attempts = 0
-                        self._wifi_last_setup_probe_try = 0
-                        self._wifi_setup_probe_failures = 0
+        if status.get('connected'):
+            self._note_wifi_connected(status.get('connection', ''))
+            # When connected, poll slowly — no action needed until a drop occurs.
+            return max(60, limits.poll * 4)
 
-                        if self._is_setup_mode_enabled():
-                            print(f"✅ Wi-Fi recovered on {active_connection}; disabling setup hotspot")
-                            self._bring_down_setup_hotspot()
-                            # Wait for DHCP/DNS to settle before normal network operations resume.
-                            print('⏳ Waiting 15s for DHCP/DNS to settle…')
-                            time.sleep(15)
+        if self._wifi_disconnect_since is None:
+            self._wifi_disconnect_since = now
+            self._wifi_reconnect_attempts = 0
+            self._wifi_last_reconnect_try = 0
+            self._wifi_last_setup_probe_try = 0
+            print('⚠️ Wi-Fi disconnected, starting recovery attempts')
 
-                        # When connected, poll slowly — no action needed until a drop occurs.
-                        time.sleep(max(60, poll_seconds * 4))
-                        continue
+        # A manual connect attempt from the setup page (apply_wifi_credentials_background)
+        # is actively tearing down/rebuilding the hotspot and negotiating a client
+        # connection right now — stand down completely rather than racing it. Both
+        # threads would manage wlan0/hostapd/dnsmasq and could empty NM's scan
+        # cache moments before the other's 'nmcli device wifi connect' runs.
+        if self._manual_wifi_connect_in_progress:
+            return max(2, min(5, limits.poll))
 
-                    # Disconnected from normal Wi-Fi.
-                    if self._wifi_disconnect_since is None:
-                        self._wifi_disconnect_since = now
-                        self._wifi_reconnect_attempts = 0
-                        self._wifi_last_reconnect_try = 0
-                        self._wifi_last_setup_probe_try = 0
-                        print('⚠️ Wi-Fi disconnected, starting recovery attempts')
+        if not self._is_setup_mode_enabled():
+            self._reconnect_or_open_hotspot(interface, limits, now)
+        elif self._keep_hotspot_running(interface, now) and self._setup_probe_due(interface, now):
+            self._wifi_last_setup_probe_try = now
+            # A failed probe has taken long enough to look again right away.
+            return pause if self._probe_saved_wifi(interface) else 0
+        return pause
 
-                    disconnected_for = now - self._wifi_disconnect_since
+    def _open_hotspot_without_nm(self, interface):
+        """Bring up a flagged but missing hotspot while NetworkManager does not answer.
 
-                    # A manual connect attempt from the setup page (apply_wifi_credentials_background)
-                    # is actively tearing down/rebuilding the hotspot and negotiating a client
-                    # connection right now — stand down completely rather than racing it. Without
-                    # this, both threads independently manage wlan0/hostapd/dnsmasq and can empty
-                    # NM's scan cache moments before the other's 'nmcli device wifi connect' runs.
-                    if self._manual_wifi_connect_in_progress:
-                        time.sleep(max(2, min(5, poll_seconds)))
-                        continue
+        That needs nothing from NetworkManager, and on a device with nothing
+        saved NM may stay unhelpful for a long while.
+        """
+        if not self._is_setup_mode_enabled() or self._hostapd_active():
+            return
+        print('📶 Setup mode flagged, hotspot down, NM not answering — bringing up')
+        try:
+            self._bring_up_setup_hotspot(interface or self._detect_wifi_interface_fs_only())
+        except Exception as e:
+            self._last_hotspot_error = str(e) or type(e).__name__
+            print(f'❌ Hotspot bring-up from the monitor failed: {e}')
 
-                    if self._is_setup_mode_enabled():
-                        # If the setup flag is set but hostapd is not actually running
-                        # (e.g. it crashed or was never started), bring it up
-                        # unconditionally. If hostapd is up but dnsmasq died, only
-                        # dnsmasq is restarted below — see the comment there for why.
-                        hotspot_actually_up = self._hostapd_active()
-                        captive_portal_up = self._captive_dnsmasq_active()
-                        if not hotspot_actually_up:
-                            print('📶 Setup mode flagged but hotspot not active — bringing up')
-                            self._bring_up_setup_hotspot(interface)
-                            self._captive_reinit_failures = 0
-                            time.sleep(max(5, poll_seconds))
-                            continue
-                        if not captive_portal_up:
-                            # dnsmasq died but hostapd (the AP itself) is still up —
-                            # restart only dnsmasq, without touching the Wi-Fi interface,
-                            # so an already-attached client isn't dropped. Backoff avoids
-                            # hammering a persistent failure.
-                            reinit_backoff = min(30 * (2 ** self._captive_reinit_failures), 300)
-                            if now - self._last_captive_reinit_try >= reinit_backoff:
-                                self._last_captive_reinit_try = now
-                                self._captive_reinit_failures += 1
-                                print('📶 Hotspot active but captive portal not running — restarting dnsmasq only')
-                                hotspot_ip = self._get_hotspot_ip(interface)
-                                self._start_captive_dns(interface, hotspot_ip)
-                            time.sleep(max(5, poll_seconds))
-                            continue
-                        self._captive_reinit_failures = 0
+    def _note_wifi_connected(self, connection):
+        """Reset the outage state, and close the setup hotspot if it is open."""
+        from utils import network_gate
+        network_gate.set_offline(False)
+        self._wifi_disconnect_since = None
+        self._wifi_reconnect_attempts = 0
+        self._wifi_last_setup_probe_try = 0
+        self._wifi_setup_probe_failures = 0
+        if self._is_setup_mode_enabled():
+            print(f"✅ Wi-Fi recovered on {connection}; disabling setup hotspot")
+            self._close_hotspot_and_settle()
 
-                        # Immediate probe if user just submitted credentials via setup page.
-                        pending = self._wifi_connect_pending
-                        if pending:
-                            self._wifi_connect_pending = False
-                            self._wifi_last_setup_probe_try = 0  # force probe now
+    def _close_hotspot_and_settle(self):
+        """Close the setup hotspot and give DHCP/DNS time before network use resumes."""
+        self._bring_down_setup_hotspot()
+        print('⏳ Waiting 15s for DHCP/DNS to settle…')
+        time.sleep(15)
 
-                        # Only do timed probes when no client is connected to the AP.
-                        # Tearing down the hotspot while a phone is using it causes the
-                        # phone to detect "no internet" and drop the connection.
-                        has_ap_client = self._has_ap_station(interface)
-                        if has_ap_client:
-                            self._last_ap_station_seen_ts = now
+    def _keep_hotspot_running(self, interface, now):
+        """Restart whichever part of the setup hotspot died. True if all of it was up."""
+        hotspot_up = self._hostapd_active()
+        captive_portal_up = self._captive_dnsmasq_active()
+        if not hotspot_up:
+            print('📶 Setup mode flagged but hotspot not active — bringing up')
+            self._bring_up_setup_hotspot(interface)
+            self._captive_reinit_failures = 0
+            return False
+        if captive_portal_up:
+            self._captive_reinit_failures = 0
+            return True
+        # dnsmasq died but hostapd (the AP itself) is still up — restart only
+        # dnsmasq, without touching the Wi-Fi interface, so an already-attached
+        # client isn't dropped. Backoff avoids hammering a persistent failure.
+        if now - self._last_captive_reinit_try >= min(30 * (2 ** self._captive_reinit_failures), 300):
+            self._last_captive_reinit_try = now
+            self._captive_reinit_failures += 1
+            print('📶 Hotspot active but captive portal not running — restarting dnsmasq only')
+            self._start_captive_dns(interface, self._get_hotspot_ip(interface))
+        return False
 
-                        # Grace window: treat the AP as occupied for N seconds after the
-                        # phone was last seen — phones disassociate briefly when the screen
-                        # goes off, which would otherwise trigger an immediate probe.
-                        ap_client_grace = int(self.config.get('wifi_ap_client_grace_seconds', 120))
-                        recently_had_client = (now - self._last_ap_station_seen_ts) < ap_client_grace
+    def _setup_probe_due(self, interface, now):
+        """Whether to leave the hotspot for a moment and try the saved networks."""
+        # Right away if the user just submitted credentials via the setup page.
+        pending = self._wifi_connect_pending
+        if pending:
+            self._wifi_connect_pending = False
 
-                        # Skip timed probes entirely when no saved client networks exist.
-                        # There is nothing to connect to, so probing only disrupts the hotspot.
-                        has_saved_networks = self._has_saved_wifi_connections()
+        # Tearing down the hotspot while a phone is using it makes the phone
+        # detect "no internet" and drop the connection. It counts as in use for
+        # some time after a phone was last seen, because phones disassociate
+        # briefly when the screen goes off.
+        if self._has_ap_station(interface):
+            self._last_ap_station_seen_ts = now
+        client_grace = int(self.config.get('wifi_ap_client_grace_seconds', 120))
+        in_use = self._last_ap_station_seen_ts == now or now - self._last_ap_station_seen_ts < client_grace
 
-                        # Progressive backoff: probe quickly at first (WiFi blip),
-                        # then slow down (device moved, user needs stable hotspot).
-                        # 0-2 failures: 90s, 3-5: 180s, 6+: 300s
-                        # Capped at 300s so recovery after a router reboot is always
-                        # detected within 5 minutes of the network coming back.
-                        failures = self._wifi_setup_probe_failures
-                        if failures <= 2:
-                            probe_interval = 90
-                        elif failures <= 5:
-                            probe_interval = 180
-                        else:
-                            probe_interval = 300
+        # Without a saved network there is nothing to connect to, so probing
+        # would only disrupt the hotspot.
+        has_saved_networks = self._has_saved_wifi_connections()
 
-                        if pending or (
-                            has_saved_networks
-                            and not has_ap_client
-                            and not recently_had_client
-                            and now - self._wifi_last_setup_probe_try >= probe_interval
-                        ):
-                            self._wifi_last_setup_probe_try = now
-                            self._release_hotspot_for_probe(interface)
-                            # After switching from AP back to station mode the radio
-                            # needs a fresh scan to discover available networks.
-                            time.sleep(3)
-                            self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface], timeout=10)
-                            time.sleep(8)
-                            # Generous timeout: Pi Zero + slow post-reboot DHCP can take 60s+.
-                            reconnect = self._nmcli(['device', 'connect', interface], timeout=90)
-                            # On modern NM, returncode=0 means fully connected (DHCP done).
-                            # If we hit our Python timeout (None) NM may still be finishing
-                            # up in the background — poll for up to 30s before giving up.
-                            poll_attempts = 1 if (reconnect is not None and reconnect.returncode == 0) else 10
-                            recovered = False
-                            for _ in range(poll_attempts):
-                                time.sleep(3)
-                                probe_status = self._current_wifi_status(interface)
-                                if probe_status.get('connected'):
-                                    recovered = True
-                                    break
-                            if recovered:
-                                print('✅ Wi-Fi recovered during setup mode probe; disabling setup hotspot')
-                                self._bring_down_setup_hotspot()
-                                print('⏳ Waiting 15s for DHCP/DNS to settle…')
-                                time.sleep(15)
-                                time.sleep(max(5, poll_seconds))
-                            else:
-                                self._wifi_setup_probe_failures += 1
-                                self._bring_up_setup_hotspot(interface)
-                            continue
+        # Probe quickly at first (Wi-Fi blip), then slow down (device moved, user
+        # needs a stable hotspot). Capped at 300s so recovery after a router
+        # reboot is detected within 5 minutes of the network coming back.
+        failures = self._wifi_setup_probe_failures
+        if failures <= 2:
+            probe_interval = 90
+        elif failures <= 5:
+            probe_interval = 180
+        else:
+            probe_interval = 300
+        return pending or (has_saved_networks and not in_use
+                           and now - self._wifi_last_setup_probe_try >= probe_interval)
 
-                        time.sleep(max(5, poll_seconds))
-                        continue
+    def _probe_saved_wifi(self, interface):
+        """Leave the hotspot and try the saved networks. True if one connected."""
+        self._release_hotspot_for_probe(interface)
+        # After switching from AP back to station mode the radio needs a fresh
+        # scan to discover available networks.
+        time.sleep(3)
+        self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface], timeout=10)
+        time.sleep(8)
+        # Generous timeout: Pi Zero + slow post-reboot DHCP can take 60s+.
+        reconnect = self._nmcli(['device', 'connect', interface], timeout=90)
+        # On modern NM, returncode=0 means fully connected (DHCP done). If we hit
+        # our Python timeout (None) NM may still be finishing up in the
+        # background — poll for up to 30s before giving up.
+        attempts = 1 if (reconnect is not None and reconnect.returncode == 0) else 10
+        for _ in range(attempts):
+            time.sleep(3)
+            if self._current_wifi_status(interface).get('connected'):
+                print('✅ Wi-Fi recovered during setup mode probe; disabling setup hotspot')
+                self._close_hotspot_and_settle()
+                return True
+        self._wifi_setup_probe_failures += 1
+        self._bring_up_setup_hotspot(interface)
+        return False
 
-                    # Keep trying normal reconnection before entering setup mode.
-                    if now - self._wifi_last_reconnect_try >= reconnect_interval_seconds:
-                        self._wifi_last_reconnect_try = now
-                        self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface], timeout=10)
-                        time.sleep(8)
-                        reconnect = self._nmcli(['device', 'connect', interface], timeout=20)
-                        self._wifi_reconnect_attempts += 1
-                        if reconnect is not None and reconnect.returncode == 0:
-                            pass  # NM accepted reconnect; wait for next poll to confirm
+    def _reconnect_or_open_hotspot(self, interface, limits, now):
+        """Retry the saved networks; after a long outage switch to the setup hotspot."""
+        if now - self._wifi_last_reconnect_try >= limits.reconnect_interval:
+            self._wifi_last_reconnect_try = now
+            self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface], timeout=10)
+            time.sleep(8)
+            # The next step sees whether this connected.
+            self._nmcli(['device', 'connect', interface], timeout=20)
+            self._wifi_reconnect_attempts += 1
 
-                    # If there are no saved client networks there is nothing to reconnect to
-                    # — start the setup hotspot as soon as the startup grace window has
-                    # passed (no need to wait for the full outage threshold).
-                    no_saved = not self._has_saved_wifi_connections()
+        # With no saved network there is nothing to reconnect to, so the hotspot
+        # opens as soon as the startup grace has passed. Otherwise only after a
+        # sustained outage with repeated attempts.
+        disconnected_for = now - self._wifi_disconnect_since
+        no_saved = not self._has_saved_wifi_connections()
+        given_up = (disconnected_for >= limits.outage
+                    and self._wifi_reconnect_attempts >= limits.min_attempts)
+        if now - self._startup_timestamp < limits.startup_grace or not (no_saved or given_up):
+            return
 
-                    # Conservative trigger: only after startup grace + sustained outage + repeated attempts.
-                    if (
-                        (now - self._startup_timestamp) >= startup_grace_seconds
-                        and (
-                            no_saved
-                            or (
-                                disconnected_for >= outage_seconds
-                                and self._wifi_reconnect_attempts >= min_attempts
-                            )
-                        )
-                    ):
-                        # Final re-check: NM may have just reconnected between our
-                        # reconnect attempt above and this trigger (race condition).
-                        # Bringing up the hotspot releases the interface from NM
-                        # ('nmcli device set managed no'), which would rip out a
-                        # freshly-recovered connection.
-                        recheck = self._current_wifi_status(interface)
-                        if recheck.get('connected'):
-                            print('📡 Wi-Fi recovered before hotspot trigger — aborting hotspot switch')
-                            self._wifi_disconnect_since = None
-                            self._wifi_reconnect_attempts = 0
-                            time.sleep(max(5, poll_seconds))
-                            continue
-                        reason = 'no saved networks' if no_saved else f'offline {int(disconnected_for)}s, attempts {self._wifi_reconnect_attempts}'
-                        print(f'📶 Wi-Fi recovery threshold reached; switching to setup hotspot ({reason})')
-                        self._bring_up_setup_hotspot(interface)
-
-                    time.sleep(max(5, poll_seconds))
-                except Exception as e:
-                    print(f"⚠️ Wi-Fi recovery monitor error: {e}")
-                    time.sleep(30)
-
-        threading.Thread(target=_loop, name='wifi-recovery-monitor', daemon=True).start()
+        # NM may have just reconnected. Opening the hotspot releases the interface
+        # from NM ('nmcli device set managed no'), which would rip out a freshly
+        # recovered connection.
+        if self._current_wifi_status(interface).get('connected'):
+            print('📡 Wi-Fi recovered before hotspot trigger — aborting hotspot switch')
+            self._wifi_disconnect_since = None
+            self._wifi_reconnect_attempts = 0
+            return
+        reason = 'no saved networks' if no_saved else f'offline {int(disconnected_for)}s, attempts {self._wifi_reconnect_attempts}'
+        print(f'📶 Wi-Fi recovery threshold reached; switching to setup hotspot ({reason})')
+        self._bring_up_setup_hotspot(interface)

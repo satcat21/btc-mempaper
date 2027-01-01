@@ -112,7 +112,7 @@ class SecureCacheManager:
                         self.encrypted_cache_file, encrypted_cache)
                     return True
                 else:
-                    print(f"❌ Encryption not available - cannot save cache")
+                    print("❌ Encryption not available - cannot save cache")
                     return False
                 
             except Exception as e:

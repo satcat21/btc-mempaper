@@ -27,7 +27,6 @@ class HashFrameMixin:
         """
         Draws a block hash as a rectangular frame starting at (x, y).
         """
-        padding = self._scale_px(40, min_value=16)
         # On wide screens increase interior breathing room so fee text stays inside the frame.
         extra_space = self._scale_px(11, min_value=3) if self.width >= 1000 else self._scale_px(8, min_value=3)
         # On holidays use the holiday gradient so hashframe matches the holiday date text
@@ -376,7 +375,7 @@ class HashFrameMixin:
 
             try:
                 font_small = self._get_font(self.font_regular, self._scale_font_size(12, min_value=8))
-            except:
+            except Exception:
                 font_small = font_block_label
 
             # Measured on the digits, not the punctuated string. A comma descends

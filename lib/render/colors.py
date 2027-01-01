@@ -93,7 +93,7 @@ class ColorMixin:
                         rgb_values = ColorLUT.get_color(color_name, "eink")
                         from utils.epd_color_fix import get_closest_epd_color
                         return get_closest_epd_color(tuple(rgb_values))
-                    except:
+                    except Exception:
                         return WAVESHARE_EPD_COLORS['BLACK']  # Safe fallback
 
         # Fallback to black

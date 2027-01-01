@@ -128,11 +128,11 @@ async function handleSaveButtonClick(buttonElement) {
     if (buttonElement.id.includes('mobile')) {
         buttonElement.innerHTML = '<span style="font-size: 12px;">•••</span>';
     } else {
-        buttonElement.innerHTML = '<span>Savin3...</span>';
+        buttonElement.innerHTML = '<span>Saving...</span>';
     }
     
     try {
-        const success = await saveConfiguration();
+        await saveConfiguration();
         // Success notification is already shown in saveConfiguration
     } catch (error) {
         console.error('Save button error:', error);
@@ -207,10 +207,6 @@ async function saveConfiguration() {
 
         // Merge form values with current config to preserve non-form fields
         const newConfig = { ...currentConfig, ...formConfig };
-
-        // Capture old display state before save for driver install detection
-        const oldDeviceName = currentConfig.omni_device_name;
-        const oldDisplayEnabled = currentConfig['e-ink-display-connected'];
 
         const response = await fetch('/api/config', {
             method: 'POST',

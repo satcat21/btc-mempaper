@@ -26,7 +26,6 @@ import requests
 # Strip identifying User-Agent header from all outgoing requests (privacy)
 requests.utils.default_user_agent = lambda *_args, **_kw: "python-requests"
 from datetime import datetime
-from werkzeug.utils import secure_filename, safe_join
 from flask import Flask
 from flask_socketio import SocketIO
 from flask_compress import Compress
@@ -57,12 +56,6 @@ from services.installed_version import installed_version
 from services.updates import UpdateSchedulerMixin
 from services.nostr import NostrMixin, NOSTR_FETCH_KEYS
 
-# Privacy utilities for secure logging
-try:
-    PRIVACY_UTILS_AVAILABLE = True
-except ImportError:
-    PRIVACY_UTILS_AVAILABLE = False
-
 # Disable SSL warnings for local mempool connections
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -85,173 +78,6 @@ def _probe_webp_encoding():
 _WEBP_ENCODING_OK = cached_probe('encode_ok', _probe_webp_encoding)
 if not _WEBP_ENCODING_OK:
     print("⚠️  WebP encoding disabled (SIGILL on ARMv6 + NEON-compiled libwebp). Falling back to PNG.")
-
-
-def _reserve_upload_path(directory, raw_filename, file_ext):
-    """Return (safe_filename, path) for an upload, never overwriting an existing file.
-
-    secure_filename() can rewrite a name (spaces, umlauts, non-ASCII scripts) into
-    one that collides with a file already on disk even though the browser-side
-    conflict check cleared it, silently destroying the existing image. Collisions
-    get a _1/_2/… suffix instead, so both files survive; the caller returns the
-    resolved name so the UI can show what was actually stored.
-    """
-    raw_stem = os.path.splitext(raw_filename or '')[0]
-    stem = secure_filename(raw_stem) or 'image'
-
-    os.makedirs(directory, exist_ok=True)
-
-    candidate = f"{stem}.{file_ext}"
-    counter = 1
-    while os.path.exists(safe_join(directory, candidate) or os.devnull):
-        candidate = f"{stem}_{counter}.{file_ext}"
-        counter += 1
-
-    # Explicit containment check at the point of use. secure_filename() already
-    # strips separators and traversal, so this cannot currently fail; enforcing
-    # it here means the guarantee does not depend on a sanitiser three lines up
-    # continuing to behave the same way.
-    path = safe_join(directory, candidate)
-    return (None, None) if path is None else (candidate, path)
-
-
-def _parse_git_remote(remote_url):
-    """Split a git remote into (host, owner/repo), or (None, None) if unparsable.
-
-    Handles both https://host/owner/repo and the scp-like git@host:owner/repo
-    form, which urlparse does not understand. Callers must compare the host
-    rather than test for a substring: the update check decides from this whether
-    to send an API token to GitHub or to a self-hosted GitLab, and a plain
-    'github.com' in url test also matches hosts like github.com.example.org.
-
-    nostr:// is listed with the other schemes so that the npub or nip05 after
-    it lands in the host position instead of the scheme being read as one.
-    What comes back is an identity rather than a hostname, which is all that
-    is wanted of it: it is not github.com, and nothing here asks more.
-
-    A colon separates the host from the path in the scp-like form and from the
-    port everywhere else, so an all-digit run after it is read as a port and
-    dropped - otherwise a self-hosted instance on :3000, which is where Gitea
-    serves by default, hands back a path beginning with its own port number.
-    """
-    import re
-    m = re.match(r'^(?:(?:https?|ssh|git|nostr)://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/](.+?)/?$',
-                 (remote_url or '').strip())
-    return (m.group(1).lower(), m.group(2)) if m else (None, None)
-
-
-# The release APIs this knows how to read, beside the tags every git remote
-# has. 'git' is a remote with no release objects at all - a GRASP or ngit
-# server, a nostr remote, a bare mirror - where the tag is the whole of what a
-# release is.
-RELEASE_API_KINDS = ('github', 'gitlab', 'gitea', 'git')
-
-
-def _git_env(key):
-    """A value from the environment, else from the project's .env file.
-
-    These keys are written into .env by hand on a device with no shell session
-    to export them from, so the file is the usual source and the environment
-    is the override.
-    """
-    value = os.getenv(key)
-    if value:
-        return value
-    try:
-        from dotenv import dotenv_values
-        from utils.paths import PROJECT_ROOT
-        return dotenv_values(os.path.join(PROJECT_ROOT, '.env')).get(key)
-    except Exception:
-        return None
-
-
-def _release_api_kind(remote_url, remote_host):
-    """A name from RELEASE_API_KINDS for this remote, or 'auto' to go and ask.
-
-    Only two things can be told from a URL. github.com is itself, and nostr://
-    names a protocol with no release objects in it. Everything else is someone
-    else's server - a self-hosted GitLab, a Gitea or Forgejo instance, a GRASP
-    server, a plain mirror - and a hostname says nothing about which. Those
-    resolve by request rather than by guess, which costs one round trip the
-    first time a host is seen.
-
-    GIT_API_KIND in .env names the kind outright. Worth setting on a device
-    pointed at a host that has no release API, where it saves the asking, and
-    on one pointed at a host run by somebody else, where it keeps a configured
-    token from being offered to them.
-    """
-    kind = (_git_env('GIT_API_KIND') or '').strip().lower()
-    if kind in RELEASE_API_KINDS:
-        return kind
-    if (remote_url or '').strip().lower().startswith('nostr://'):
-        return 'git'
-    if remote_host in ('github.com', 'www.github.com'):
-        return 'github'
-    return 'auto'
-
-
-def _platform_label(kind, remote_url, remote_host):
-    """What to call this remote on the settings page."""
-    named = {'github': 'GitHub', 'gitlab': 'GitLab', 'gitea': 'Gitea'}
-    if kind in named:
-        return named[kind]
-    if (remote_url or '').strip().lower().startswith('nostr://'):
-        return 'nostr'
-    # The host itself, which says more than a word for "some git server" would.
-    return remote_host or 'git'
-
-
-
-def _safe_error(exc, context=''):
-    """Log an exception server-side and hand the client a generic message.
-
-    Returning str(exc) straight to the browser put filesystem paths, internal
-    hostnames and library internals into the config UI. The detail is more
-    useful in the journal anyway, where it is not readable by whoever happens
-    to hold a session - so it is logged in full and only the generic string
-    crosses the wire.
-    """
-    print(f"❌ {context or 'Request failed'}: {exc}")
-    traceback.print_exc()
-    return 'Internal error - check the server log for details'
-
-
-def _read_reboot_time():
-    """Parse the unattended-upgrades auto-reboot time from all apt conf.d files.
-    Returns (hour, minute) tuple or None if auto-reboot is not configured."""
-    import re, glob as _glob
-    for path in sorted(_glob.glob('/etc/apt/apt.conf.d/*')):
-        try:
-            with open(path) as f:
-                content = f.read()
-            if 'Automatic-Reboot-Time' not in content:
-                continue
-            if m := re.search(
-                r'^(?!\s*//).*Automatic-Reboot-Time\s+"(\d{1,2}):(\d{2})"',
-                content,
-                re.MULTILINE,
-            ):
-                return int(m.group(1)), int(m.group(2))
-        except Exception:
-            continue
-    return None
-
-
-def _in_reboot_window(h, m, reboot_hm, before_minutes=120, after_minutes=15):
-    """Return True if time h:m falls in the blocked window around reboot_hm.
-    Blocks [reboot - before_minutes, reboot + after_minutes) to avoid both
-    interrupting a running update and scheduling during the post-reboot boot phase."""
-    if reboot_hm is None:
-        return False
-    rh, rm = reboot_hm
-    candidate   = h * 60 + m
-    reboot      = rh * 60 + rm
-    block_start = (reboot - before_minutes) % (24 * 60)
-    block_end   = (reboot + after_minutes)  % (24 * 60)
-    if block_start <= block_end:
-        return block_start <= candidate < block_end
-    else:  # window wraps midnight
-        return candidate >= block_start or candidate < block_end
 
 
 def _socket_origin_allowed(origin, environ=None):

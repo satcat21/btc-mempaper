@@ -4,6 +4,7 @@ from utils.apt_run import (APT_WRITABLE_MOUNTS, PILLOW_NATIVE_DEPS, flag_pillow_
                            installed_versions, line_emitter, mount_is_readonly,
                            protected_packages, restore_mounts, run_apt_step, run_postinstall,
                            simulate_dist_upgrade, simulate_dist_upgrade_detailed)
+from utils.errors import safe_error
 from utils.paths import PROJECT_ROOT
 from utils.session_emit import emit_to_sessions
 import os
@@ -52,7 +53,6 @@ class _AptRun:
         raise NotImplementedError
 
     def run(self):
-        from mempaper_app import _safe_error
         self.app._apt_running = True
         try:
             self._open_filesystems()
@@ -65,7 +65,7 @@ class _AptRun:
             self._emit('apt_done', {'success': False, 'error': str(failure)})
         except Exception as e:
             self._emit('apt_done', {'success': False,
-                                    'error': _safe_error(e, 'System update error')})
+                                    'error': safe_error(e, 'System update error')})
         finally:
             # A run that stopped early has still changed packages. Its log line
             # is lost, as the page stops listening on apt_done, but the flag

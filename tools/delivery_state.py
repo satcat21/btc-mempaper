@@ -123,7 +123,7 @@ def _verify_wifi_state():
             except OSError:
                 pass
     if wifi_files:
-        print(f"   ⚠️  .nmconnection files still on disk:")
+        print("   ⚠️  .nmconnection files still on disk:")
         for f in wifi_files:
             print(f"      {f}")
     else:
@@ -139,7 +139,7 @@ def _verify_wifi_state():
         except OSError:
             pass
     if wifis_in_yaml:
-        print(f"   ⚠️  Netplan YAML still has 'wifis:' section:")
+        print("   ⚠️  Netplan YAML still has 'wifis:' section:")
         for p in wifis_in_yaml:
             print(f"      {p}")
     else:
@@ -660,7 +660,7 @@ def main():
     print("   Power on → hotspot starts → e-ink shows SSID, password, and QR code.")
     print("   User scans QR, opens http://10.42.0.1:5000, enters password to set up WiFi.")
     print()
-    print(f"   To shut down: sudo shutdown -h now")
+    print("   To shut down: sudo shutdown -h now")
     print(f"   Full run log: sudo cat {LOG_PATH}")
 
 if __name__ == "__main__":

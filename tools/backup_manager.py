@@ -62,7 +62,7 @@ def monitor_backup_window():
     print(f"📡 Connecting to mempool at {config['mempool_host']}:{config['mempool_ws_port']}")
     
     # Start connection in thread
-    thread = ws_client.start_listener_thread()
+    ws_client.start_listener_thread()
     
     try:
         while True:

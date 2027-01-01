@@ -154,8 +154,8 @@ def _import_display_isolated(module_name, subdir, fallback_paths, _retried=False
         sys.modules.pop(f"{_pkg}.{module_name}", None)
         # SPI device missing — /dev/spidev0.0 doesn't exist
         if isinstance(e, FileNotFoundError) and not os.path.exists('/dev/spidev0.0'):
-            print(f"   SPI interface is not enabled on this Pi.")
-            print(f"   Enable it and reboot: sudo raspi-config nonint do_spi 0 && sudo reboot")
+            print("   SPI interface is not enabled on this Pi.")
+            print("   Enable it and reboot: sudo raspi-config nonint do_spi 0 && sudo reboot")
         # GPIO left busy by a previously crashed worker — clean up and retry once
         elif not _retried and ('busy' in err_str.lower() or 'gpio' in err_str.lower()):
             try:
@@ -206,8 +206,8 @@ for _name, _subdir, _fallbacks in _DISPLAY_CONFIGS:
         _failed_modules.append(_name)
 
 if not WAVESHARE_AVAILABLE:
-    print(f"❌ No Waveshare EPD modules available.")
-    print(f"   Run: python tools/configure_display.py")
+    print("❌ No Waveshare EPD modules available.")
+    print("   Run: python tools/configure_display.py")
 
 class WaveshareDisplay:
     """Dynamic interface to Waveshare e-paper displays (7.3F and 13.3E supported)."""
@@ -270,7 +270,7 @@ class WaveshareDisplay:
                 self.BLUE = getattr(epd_module, 'BLUE', 0x0000FF)
                 self.YELLOW = getattr(epd_module, 'YELLOW', 0xFFFF00)
                 self.ORANGE = getattr(epd_module, 'ORANGE', 0xFF8000) if self.supports_orange else None
-            except:
+            except Exception:
                 # Fallback to standard color values
                 self.BLACK = 0x000000
                 self.WHITE = 0xFFFFFF
@@ -304,7 +304,7 @@ class WaveshareDisplay:
             self._init_method = 'init'
         else:
             self._init_method = None
-            print(f"⚠️ No init/Init method found on EPD")
+            print("⚠️ No init/Init method found on EPD")
         
         # Detect clear method (Clear vs clear)
         if hasattr(self.epd, 'Clear'):
@@ -327,21 +327,21 @@ class WaveshareDisplay:
         if self._init_method:
             return getattr(self.epd, self._init_method)()
         else:
-            raise AttributeError(f"EPD object has no init method")
+            raise AttributeError("EPD object has no init method")
     
     def _call_epd_clear(self):
         """Call the appropriate clear method based on detected naming."""
         if self._clear_method:
             return getattr(self.epd, self._clear_method)()
         else:
-            raise AttributeError(f"EPD object has no clear method")
+            raise AttributeError("EPD object has no clear method")
     
     def _call_epd_sleep(self):
         """Call the appropriate sleep method based on detected naming."""
         if self._sleep_method:
             return getattr(self.epd, self._sleep_method)()
         else:
-            raise AttributeError(f"EPD object has no sleep method")
+            raise AttributeError("EPD object has no sleep method")
 
     def convert_to_epd_palette(self, image):
         """
@@ -411,11 +411,11 @@ class WaveshareDisplay:
         try:
             # Check if hardware display is available and enabled
             if not WAVESHARE_AVAILABLE:
-                print(f"⚠️ display_image: WAVESHARE_AVAILABLE=False, skipping hardware update")
+                print("⚠️ display_image: WAVESHARE_AVAILABLE=False, skipping hardware update")
                 return True
 
             if not self.enabled:
-                print(f"⚠️ display_image: display disabled in config (e-ink-display-connected=False), skipping")
+                print("⚠️ display_image: display disabled in config (e-ink-display-connected=False), skipping")
                 return True
 
             # Initialize EPD hardware FIRST to get correct dimensions
@@ -524,13 +524,13 @@ class WaveshareDisplay:
                 import traceback
                 print(f"❌ Display hardware error: {e}")
                 print(f"   Error type: {type(e).__name__}")
-                print(f"   Traceback:")
+                print("   Traceback:")
                 traceback.print_exc()
                 
                 # Try to clean up if there was an error
                 try:
                     if hasattr(self.epd, 'sleep') or hasattr(self.epd, 'Sleep'):
-                        print(f"🔧 Attempting emergency sleep...")
+                        print("🔧 Attempting emergency sleep...")
                         self._call_epd_sleep()
                 except Exception as cleanup_error:
                     print(f"⚠️ Cleanup also failed: {cleanup_error}")
@@ -542,7 +542,7 @@ class WaveshareDisplay:
             import traceback
             print(f"❌ Display image processing error: {e}")
             print(f"   Error type: {type(e).__name__}")
-            print(f"   Traceback:")
+            print("   Traceback:")
             traceback.print_exc()
             # Re-raise so the error details are captured in the worker response
             raise

@@ -88,16 +88,10 @@ class BlockRewardMonitor:
         
         # Debug: Check if image generation callback is set
         if not self.image_generation_callback:
-        # if self.image_generation_callback:
-        #    print("✅ Block monitor: Image generation callback is SET - will trigger image updates on new blocks")
-        # else:
             print("⚠️ Block monitor: No image generation callback - only monitoring block rewards")
         
         # Log mempool configuration
-        base_url = self._get_mempool_base_url()
         ws_url = self._get_mempool_ws_url()
-        # API endpoint already logged in mempaper_app._init_api_clients
-        # print(f"🌐 Block monitor using mempool API: {base_url}")
         # Neither the URL nor the host is logged: it can carry basic-auth
         # credentials (wss://user:pass@host/...), and which mempool instance a
         # node talks to is itself identifying. The configured endpoint is
@@ -454,54 +448,8 @@ class BlockRewardMonitor:
         self.running = True
         self.monitoring_thread = threading.Thread(target=self._monitor_blocks, daemon=True)
         self.monitoring_thread.start()
-        print(f"📶 Block monitoring started (WebSocket will notify on every new block)")
+        print("📶 Block monitoring started (WebSocket will notify on every new block)")
 
-        # Startup catch-up: check current block height and process missed blocks
-        try:
-            base_url = self._get_mempool_base_url()
-            resp = http_session().get(f"{base_url}/blocks/tip", timeout=self._mempool_timeout(10), verify=False,
-                                proxies=self._get_mempool_proxies())
-            if resp.ok:
-                tip_data = resp.json()
-                current_height = tip_data.get("height") if isinstance(tip_data, dict) else None
-                last_cached_height = self.cache.get_last_cached_block_height() if hasattr(self.cache, "get_last_cached_block_height") else None
-                if last_cached_height and current_height and current_height > last_cached_height:
-                    print(f"⚙️ Missed blocks detected: {last_cached_height} → {current_height}. Generating images for missed blocks...")
-                    for h in range(last_cached_height + 1, current_height + 1):
-                        # Fetch block hash for height
-                        block_resp = http_session().get(f"{base_url}/block-height/{h}", timeout=self._mempool_timeout(10), verify=False,
-                                                     proxies=self._get_mempool_proxies())
-                        if block_resp.ok:
-                            block_json = block_resp.json()
-                            block_hash = None
-                            # Fix: Handle both dict and list responses robustly
-                            if isinstance(block_json, dict):
-                                block_hash = block_json.get("blockHash")
-                            elif isinstance(block_json, list):
-                                # Some APIs return a list of dicts
-                                for item in block_json:
-                                    if isinstance(item, dict) and "blockHash" in item:
-                                        block_hash = item["blockHash"]
-                                        break
-                                if not block_hash:
-                                    print(f"⚠️ Unexpected block_json list format for height {h}: {block_json}")
-                            else:
-                                print(f"⚠️ Unexpected block_json type for height {h}: {type(block_json)}")
-                            if block_hash and self.image_generation_callback:
-                                print(f"⚙️ Generating image for missed block {h}")
-                                try:
-                                    self.image_generation_callback(h, block_hash)
-                                except Exception as e:
-                                    print(f"❌ Failed to generate image for missed block {h}: {e}")
-                            elif not block_hash:
-                                print(f"⚠️ Could not extract block hash for missed block {h} (block_json={block_json})")
-                        else:
-                            print(f"⚠️ Could not fetch block hash for height {h}")
-                else:
-                    print("✅ Block reward cache is up to date.")
-        except Exception as e:
-            print(f"⚠️ Error during startup catch-up for missed blocks: {e}")
-    
     def stop_monitoring(self):
         """Stop WebSocket monitoring."""
         self.running = False

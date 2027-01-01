@@ -193,14 +193,6 @@ class MempoolAPI:
                      print(f"✅ Recovered block height: {recovered_height}")
                      height = recovered_height
             
-            # Format hash for display: first 6 + last 6 characters with grouping
-            hash_first = block_hash[:6]
-            hash_last = block_hash[-6:]
-            # Group characters in pairs
-            hash_first_grouped = ' '.join([hash_first[i:i+2] for i in range(0, len(hash_first), 2)])
-            hash_last_grouped = ' '.join([hash_last[i:i+2] for i in range(0, len(hash_last), 2)])
-            hash_display = f"{hash_first_grouped} ... {hash_last_grouped}"
-            
             return {
                 "block_height": height,
                 "block_hash": block_hash

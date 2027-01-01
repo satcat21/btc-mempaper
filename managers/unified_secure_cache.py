@@ -139,7 +139,7 @@ class UnifiedSecureCache:
                                 self._write_cache_to_disk()
                             return
                         else:
-                            print(f"⚠️ Invalid secure cache structure, will migrate individual files")
+                            print("⚠️ Invalid secure cache structure, will migrate individual files")
                 except TangLocked as e:
                     # Sealed and currently unopenable. That is not the same as
                     # absent: migrating from the legacy per-type files would

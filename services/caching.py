@@ -20,6 +20,24 @@ _PRERENDER_MAX_AGE = 1800
 _FEE_COLOR_STEP = 0.05
 
 
+def _all_miners_offline(stats):
+    """Whether a Bitaxe reading has miners but none of them answered."""
+    return stats.get('miners_total', 0) > 0 and stats.get('miners_online', 0) == 0
+
+
+def _seconds_to_next_update(interval):
+    """The update interval, or the time to midnight if that is sooner.
+
+    The date is drawn on the image, so it goes stale the instant it changes.
+    One second past midnight, not exactly on: the clock may not have crossed
+    yet, and a pass that finds the same date would sleep another full interval.
+    """
+    now = datetime.now()
+    midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+    # Never zero, so a clock that jumps cannot spin the loop.
+    return max(1, min(interval, (midnight - now).total_seconds() + 1))
+
+
 class CachingMixin:
     """Cached images and the precache: metadata on disk, the periodic refresh"""
 
@@ -167,113 +185,88 @@ class CachingMixin:
     
     def _start_precache_updater(self):
         """Start background thread that keeps slow-changing data fresh."""
-        def update_precache():
-            """Background worker to refresh price and bitaxe data between blocks."""
-            # Wait for the startup Wi-Fi check to finish (connected OR fell back to
-            # setup hotspot — either way, the "is the network up" question is settled)
-            # instead of firing off price/bitaxe/network requests blind at t=0. That
-            # burst of guaranteed-to-fail attempts was pure wasted CPU on a single-core
-            # Pi Zero, competing with the boot-confirmation e-ink push for the same
-            # core right when the display worker needs it for its driver imports.
-            # Bounded wait: if the event is somehow never set, don't block forever.
-            self._startup_wifi_check_done.wait(timeout=90)
+        threading.Thread(target=self._precache_loop, daemon=True, name="PreCacheUpdater").start()
 
-            # Initial pre-fill on startup. A failed fetch here
-            # doesn't reset price_last_update/network_last_update, so without a retry
-            # the next attempt wouldn't happen until the full precache_update_interval_seconds
-            # (5 min) later, leaving the price/network preview cards empty that whole time.
-            # Retry quickly with backoff until both succeed, or give up after ~3 minutes.
-            def _bitaxe_ready():
-                if not (self.config.get("show_bitaxe_block", True) and self.config.get("bitaxe_enabled", True)):
-                    return True
-                bd = self._precache.get('bitaxe_data')
-                if not bd:
-                    return False
-                return bd.get('miners_total', 0) == 0 or bd.get('miners_online', 0) > 0
+    def _precache_loop(self):
+        """Background worker to refresh price and bitaxe data between blocks."""
+        # Wait for the startup Wi-Fi check to finish (connected OR fell back to
+        # setup hotspot — either way, the "is the network up" question is settled):
+        # requests before that can only fail, and would compete with the boot
+        # confirmation e-ink push for the single core of a Pi Zero.
+        # Bounded wait: if the event is somehow never set, don't block forever.
+        self._startup_wifi_check_done.wait(timeout=90)
+        self._prefill_precache()
 
-            startup_retry_delay = 10
-            for _ in range(8):
+        update_interval = self._interval('precache_update_interval_seconds')
+        last_date = datetime.now().date()
+        while True:
+            try:
+                time.sleep(_seconds_to_next_update(update_interval))
                 self._update_precache_data()
-                if self._precache.get('price_data') and self._precache.get('network_data') and _bitaxe_ready():
-                    break
-                time.sleep(startup_retry_delay)
-                startup_retry_delay = min(startup_retry_delay * 2, 30)
+                # Flush any pending cache metadata to disk
+                if self._disk_save_pending:
+                    self._write_cache_metadata_to_disk()
 
-            # Get update interval from config (default 5 minutes to reduce RPi load)
-            update_interval = self._interval('precache_update_interval_seconds')
-            last_date = datetime.now().date()
+                current_date = datetime.now().date()
+                if current_date != last_date:
+                    print(f"📅 Date changed ({last_date} → {current_date}) — refreshing displayed image")
+                    last_date = current_date
+                    self._on_date_change(current_date)
 
-            def _sleep_until_next_tick():
-                """Wait for the update interval, or for midnight, whichever is sooner.
+                self._check_tang_reachable()
 
-                The date is drawn on the image, so it goes stale the instant it
-                changes - but the rollover below is only tested once per pass of
-                this loop. Sleeping the full interval regardless meant the new
-                date was noticed on the first tick after midnight, anywhere from
-                a moment to a whole interval late, decided by nothing more than
-                what time the service happened to start. Waking at the boundary
-                instead makes the delay the render itself and no more.
+                # Refresh pre-rendered next-block image with latest data
+                self._prerender_next_block()
+            except Exception as e:
+                print(f"⚠️ Pre-cache update error: {e}")
+                time.sleep(update_interval)  # Continue despite errors
 
-                One second past, not exactly on: at exactly midnight the clock
-                may not have crossed yet, and a pass that finds the same date
-                would sleep another full interval - the very wait being removed.
-                """
-                now = datetime.now()
-                midnight = datetime.combine(now.date() + timedelta(days=1),
-                                            datetime.min.time())
-                to_midnight = (midnight - now).total_seconds() + 1
-                # Never zero, so a clock that jumps cannot spin this loop.
-                return max(1, min(update_interval, to_midnight))
+    def _prefill_precache(self):
+        """Fetch everything once after startup, retrying quickly for up to ~3 minutes.
 
-            while True:
-                try:
-                    # Update every N seconds, or at midnight if that comes first
-                    time.sleep(_sleep_until_next_tick())
-                    self._update_precache_data()
-                    # Flush any pending cache metadata to disk
-                    if self._disk_save_pending:
-                        self._write_cache_metadata_to_disk()
+        Without the retries a failed fetch would leave the price and network
+        cards empty until the next regular update, minutes later.
+        """
+        delay = 10
+        for _ in range(8):
+            self._update_precache_data()
+            if (self._precache.get('price_data') and self._precache.get('network_data')
+                    and self._bitaxe_ready()):
+                return
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
 
-                    # Detect date change (midnight rollover) — regenerate the
-                    # currently displayed image so date and holiday update immediately,
-                    # then invalidate + rebuild the pre-render for the next block.
-                    current_date = datetime.now().date()
-                    if current_date != last_date:
-                        print(f"📅 Date changed ({last_date} → {current_date}) — refreshing displayed image")
-                        last_date = current_date
-                        # Close yesterday's fee samples into one median per
-                        # tier. Done here rather than on the next sample so a
-                        # day ends on time even if the next reading is late,
-                        # and so the only disk write the window makes lands on
-                        # the tick that was already doing work.
-                        _baseline = getattr(self.image_renderer, 'fee_baseline', None)
-                        if _baseline is not None:
-                            try:
-                                _baseline.roll_over()
-                            except Exception as e:
-                                print(f"⚠️ Failed to close the fee day: {e}")
-                        if hasattr(self, 'socketio') and self.socketio:
-                            self.socketio.emit('date_changed', {
-                                'date': current_date.isoformat()
-                            }, room='authenticated')
-                        self._invalidate_prerender()
-                        if (self.current_block_height and self.current_block_hash
-                                and hasattr(self, 'current_meme_path')
-                                and self.current_meme_path
-                                and os.path.exists(self.current_meme_path)):
-                            self._regenerate_image_with_cached_meme()
-                        else:
-                            self._background_image_generation(force_eink=True, use_cached_block=True)
+    def _bitaxe_wanted(self):
+        return self.config.get("show_bitaxe_block", True) and self.config.get("bitaxe_enabled", True)
 
-                    self._check_tang_reachable()
+    def _bitaxe_ready(self):
+        """Whether the Bitaxe block has figures to show, or is not shown at all."""
+        if not self._bitaxe_wanted():
+            return True
+        data = self._precache.get('bitaxe_data')
+        return bool(data) and not _all_miners_offline(data)
 
-                    # Refresh pre-rendered next-block image with latest data
-                    self._prerender_next_block()
-                except Exception as e:
-                    print(f"⚠️ Pre-cache update error: {e}")
-                    time.sleep(update_interval)  # Continue despite errors
-        
-        threading.Thread(target=update_precache, daemon=True, name="PreCacheUpdater").start()
+    def _on_date_change(self, date):
+        """Redraw the displayed image, so that date and holiday update at midnight."""
+        # Close yesterday's fee samples into one median per tier. Done here
+        # rather than on the next sample so a day ends on time even if the next
+        # reading is late, and so the only disk write the window makes lands on
+        # the tick that is already doing work.
+        baseline = getattr(self.image_renderer, 'fee_baseline', None)
+        if baseline is not None:
+            try:
+                baseline.roll_over()
+            except Exception as e:
+                print(f"⚠️ Failed to close the fee day: {e}")
+        if getattr(self, 'socketio', None):
+            self.socketio.emit('date_changed', {'date': date.isoformat()}, room='authenticated')
+        self._invalidate_prerender()
+        meme_path = getattr(self, 'current_meme_path', None)
+        if (self.current_block_height and self.current_block_hash
+                and meme_path and os.path.exists(meme_path)):
+            self._regenerate_image_with_cached_meme()
+        else:
+            self._background_image_generation(force_eink=True, use_cached_block=True)
     
     # Last reachability answer, so only changes reach the log.
     _tang_reachable = None
@@ -494,138 +487,40 @@ class CachingMixin:
 
     def _update_precache_data(self):
         """Update pre-cached data (price, bitaxe, fees) in background."""
-        tip_height_seen = None
+        tip_height = fees = None
         with self._precache['lock']:
             now = time.time()
-            update_interval = self._interval('precache_update_interval_seconds')
+            interval = self._interval('precache_update_interval_seconds')
 
-            # In prioritize_large_scaled_meme mode, pre-select the next meme and the
-            # info block types that will actually be shown, so _get_precached_data()
-            # (the on-demand render path) can skip fetching data for blocks that
-            # won't be drawn this cycle.
-            if self.config.get("prioritize_large_scaled_meme", False):
-                # Only pre-select when nothing is already queued. This runs every
-                # precache_update_interval_seconds (5 min) but a block arrives only
-                # every ~10 min, so re-picking each pass threw away roughly half of
-                # the selections -- and each discarded one still consumed a slot in
-                # the recent-meme window and the no-repeat cycle. The render path
-                # clears next_meme_path once it has consumed it.
-                pending = self._precache.get('next_meme_path')
-                if pending and not os.path.exists(pending):
-                    pending = None  # file vanished (meme sync/delete) -- pick again
-                if not pending:
-                    next_meme = self.image_renderer.pick_random_meme()
-                    selected = self.image_renderer._preselect_info_blocks(next_meme)
-                    # selected: None (shouldn't happen here), [] (meme fills screen), or list
-                    self._precache['next_meme_path'] = next_meme
-                    self._precache['selected_block_types'] = selected if selected is not None else []
-            else:
-                # Clear meme-first preselection artifacts when switching back to balanced mode.
-                self._precache['next_meme_path'] = None
-                self._precache['selected_block_types'] = None
+            def due(name, after=interval):
+                return now - self._precache[f'{name}_last_update'] > after
 
-            # Update price data if stale
-            if self._need_block_type('price', 'wallet') and now - self._precache['price_last_update'] > update_interval:
+            self._preselect_next_meme()
+            if self._need_block_type('price', 'wallet') and due('price'):
                 try:
-                    price_data = self.image_renderer.fetch_btc_price()
-                    self._store_fresh_price_data(price_data, now)
+                    self._store_fresh_price_data(self.image_renderer.fetch_btc_price(), now)
                 except Exception as e:
                     print(f"⚠️ Failed to pre-cache price: {e}")
-            
-            # Update Bitaxe data whenever the block is enabled and data is stale. If every
-            # configured miner came back offline last time, only trust that for a short
-            # window — fetch_bitaxe_stats() has no way to tell "miners are genuinely
-            # down" apart from "the Pi's own LAN wasn't reachable yet" (e.g. right after a
-            # reboot), and locking that reading in for the full update_interval (5 min by
-            # default) makes a transient miss look like a stuck-stale summary card.
-            _last_bitaxe = self._precache.get('bitaxe_data') or {}
-            _bitaxe_was_all_offline = _last_bitaxe.get('miners_total', 0) > 0 and _last_bitaxe.get('miners_online', 0) == 0
-            _bitaxe_interval = (min(update_interval, self._interval('bitaxe_offline_retry_seconds'))
-                                if _bitaxe_was_all_offline else update_interval)
-            if self._need_block_type('bitaxe') and self.config.get("show_bitaxe_block", True) and self.config.get("bitaxe_enabled", True) and now - self._precache['bitaxe_last_update'] > _bitaxe_interval:
-                try:
-                    bitaxe_data = self.image_renderer.bitaxe_api.fetch_bitaxe_stats()
-                    if bitaxe_data and not bitaxe_data.get('error'):
-                        self._precache['bitaxe_data'] = bitaxe_data
-                        self._precache['bitaxe_last_update'] = now
-                        
-                        # Only log if Bitaxe data actually changed
-                        blocks = bitaxe_data.get('valid_blocks', 0)
-                        difficulty = bitaxe_data.get('best_difficulty', 0)
-                        if blocks != self._precache['last_bitaxe_blocks']:
-                            print(f"⛏️ Pre-cache updated: Bitaxe {blocks} blocks, diff {difficulty}")
-                            self._precache['last_bitaxe_blocks'] = blocks
-                            self._emit_config_page_updates()
-                except Exception as e:
-                    print(f"⚠️ Failed to pre-cache Bitaxe: {e}")
-            
-            # Update network stats when at least one network-dependent block is enabled.
-            _need_network = needs_network_stats(self.config, self._drawn_block_types())
-            if _need_network and now - self._precache['network_last_update'] > update_interval:
-                try:
-                    network_data = self.mempool_api.get_network_stats()
-                    if network_data:
-                        self._precache['network_data'] = network_data
-                        # A partial result is still worth caching for its pace fields,
-                        # but leave the timestamp so the next cycle retries hashrate.
-                        if not network_data.get('error'):
-                            self._precache['network_last_update'] = now
-                        hashrate = network_data.get("currentHashrate")
-                        if hashrate is not None and hashrate != self._precache['last_hashrate']:
-                            print(f"🌐 Pre-cache updated: Hashrate {self.image_renderer._format_hashrate(hashrate)}")
-                            self._precache['last_hashrate'] = hashrate
-                            if hasattr(self, 'socketio') and self.socketio:
-                                self.socketio.emit('network_stats_updated', {
-                                    'hashrate': network_data['currentHashrate'],
-                                    'difficulty': network_data['currentDifficulty'],
-                                    # From the same fetch, for the difficulty card.
-                                    'remaining_blocks': network_data.get('epochRemainingBlocks'),
-                                    'change_percent': network_data.get('difficultyChange'),
-                                }, room='authenticated')
-                except Exception as e:
-                    print(f"⚠️ Failed to pre-cache network stats: {e}")
-
-            # Update fee data if stale
-            fee_update_interval = update_interval
-            sampled_fees = False
-            # Carried out of the lock so the baseline can be fed from the same
-            # reading, without a second request for the same five numbers.
-            sampled_fee_data = None
-            if now - self._precache['fee_last_update'] > fee_update_interval:
-                sampled_fees = True
-                try:
-                    fee_param = self.config.get("fee_parameter", "minimumFee")
-                    fee_data = self.mempool_api.get_fee_recommendations()
-                    block_height = self.mempool_api.get_tip_height()
-                    # Checked after the lock is released — see below.
-                    tip_height_seen = block_height
-
-                    if fee_data:
-                        sampled_fee_data = fee_data
-                        self._precache['fee_data'] = fee_data
-                        self._precache['block_height'] = block_height
-                        self._precache['fee_last_update'] = now
-
-                        # Only log if fee actually changed
-                        fee_value = fee_data.get(fee_param, 1)
-                        if fee_value != self._precache['last_fee_value']:
-                            print(f"💾 Pre-cache updated: Fee {fee_value} sat/vB ({fee_param})")
-                            self._precache['last_fee_value'] = fee_value
-                except Exception as e:
-                    print(f"⚠️ Failed to pre-cache fees: {e}")
+            if (self._need_block_type('bitaxe') and self._bitaxe_wanted()
+                    and due('bitaxe', self._bitaxe_interval(interval))):
+                self._precache_bitaxe(now)
+            # When at least one network-dependent block is enabled.
+            if needs_network_stats(self.config, self._drawn_block_types()) and due('network'):
+                self._precache_network(now)
+            if due('fee'):
+                fees, tip_height = self._precache_fees(now)
 
         # Feed the rolling baseline that the relative color scales compare
         # against. All five tiers from the reading we already have - no extra
         # request, and no cold window when fee_parameter changes. Costs one
         # append to a list in RAM; the day is reduced to five medians and
-        # written out once, at the rollover below.
-        if sampled_fees and sampled_fee_data:
-            baseline = getattr(self.image_renderer, 'fee_baseline', None)
-            if baseline is not None:
-                try:
-                    baseline.sample(sampled_fee_data)
-                except Exception as e:
-                    print(f"⚠️ Failed to sample fee baseline: {e}")
+        # written out once, when the date changes.
+        baseline = getattr(self.image_renderer, 'fee_baseline', None)
+        if fees and baseline is not None:
+            try:
+                baseline.sample(fees)
+            except Exception as e:
+                print(f"⚠️ Failed to sample fee baseline: {e}")
 
         # Dropped here, it is rendered again with the fresh data.
         if self._prerender_outdated():
@@ -635,7 +530,101 @@ class CachingMixin:
         # path, which re-enters _get_precached_data and takes this same lock —
         # and it is a plain Lock, not an RLock, so doing this inside would
         # deadlock the pre-cache thread while holding it, blocking every render.
-        self._check_for_missed_block(tip_height_seen)
+        self._check_for_missed_block(tip_height)
+
+    def _preselect_next_meme(self):
+        """Pick the next meme and the info blocks that fit beside it, in meme-first mode.
+
+        With that known, _get_precached_data() (the on-demand render path) can
+        skip fetching data for blocks that won't be drawn.
+        """
+        if not self.config.get("prioritize_large_scaled_meme", False):
+            self._precache['next_meme_path'] = None
+            self._precache['selected_block_types'] = None
+            return
+        # Only when nothing is queued: this runs more often than blocks arrive,
+        # and every pick consumes a slot in the recent-meme window and the
+        # no-repeat cycle. The render path clears next_meme_path once it has
+        # consumed it. A file can vanish meanwhile (meme sync/delete).
+        pending = self._precache.get('next_meme_path')
+        if pending and os.path.exists(pending):
+            return
+        next_meme = self.image_renderer.pick_random_meme()
+        self._precache['next_meme_path'] = next_meme
+        # [] if the meme fills the screen
+        self._precache['selected_block_types'] = self.image_renderer._preselect_info_blocks(next_meme) or []
+
+    def _bitaxe_interval(self, interval):
+        """How long a Bitaxe reading holds.
+
+        Shorter if every miner was offline: "miners are down" cannot be told
+        apart from "the Pi's own LAN wasn't reachable yet", e.g. after a reboot.
+        """
+        if _all_miners_offline(self._precache.get('bitaxe_data') or {}):
+            return min(interval, self._interval('bitaxe_offline_retry_seconds'))
+        return interval
+
+    def _precache_bitaxe(self, now):
+        try:
+            data = self.image_renderer.bitaxe_api.fetch_bitaxe_stats()
+            if not data or data.get('error'):
+                return
+            self._precache['bitaxe_data'] = data
+            self._precache['bitaxe_last_update'] = now
+            blocks = data.get('valid_blocks', 0)
+            if blocks != self._precache['last_bitaxe_blocks']:
+                print(f"⛏️ Pre-cache updated: Bitaxe {blocks} blocks, diff {data.get('best_difficulty', 0)}")
+                self._precache['last_bitaxe_blocks'] = blocks
+                self._emit_config_page_updates()
+        except Exception as e:
+            print(f"⚠️ Failed to pre-cache Bitaxe: {e}")
+
+    def _precache_network(self, now):
+        try:
+            data = self.mempool_api.get_network_stats()
+            if not data:
+                return
+            self._precache['network_data'] = data
+            # A partial result is still worth caching for its pace fields,
+            # but leave the timestamp so the next cycle retries hashrate.
+            if not data.get('error'):
+                self._precache['network_last_update'] = now
+            hashrate = data.get("currentHashrate")
+            if hashrate is None or hashrate == self._precache['last_hashrate']:
+                return
+            print(f"🌐 Pre-cache updated: Hashrate {self.image_renderer._format_hashrate(hashrate)}")
+            self._precache['last_hashrate'] = hashrate
+            if getattr(self, 'socketio', None):
+                self.socketio.emit('network_stats_updated', {
+                    'hashrate': hashrate,
+                    'difficulty': data['currentDifficulty'],
+                    # From the same fetch, for the difficulty card.
+                    'remaining_blocks': data.get('epochRemainingBlocks'),
+                    'change_percent': data.get('difficultyChange'),
+                }, room='authenticated')
+        except Exception as e:
+            print(f"⚠️ Failed to pre-cache network stats: {e}")
+
+    def _precache_fees(self, now):
+        """Fetch the fees. Returns them and the tip height; None for what failed."""
+        fees = height = None
+        try:
+            fees = self.mempool_api.get_fee_recommendations()
+            height = self.mempool_api.get_tip_height()
+            if fees:
+                self._precache['fee_data'] = fees
+                self._precache['block_height'] = height
+                self._precache['fee_last_update'] = now
+                parameter = self.config.get("fee_parameter", "minimumFee")
+                value = fees.get(parameter, 1)
+                if value != self._precache['last_fee_value']:
+                    print(f"💾 Pre-cache updated: Fee {value} sat/vB ({parameter})")
+                    self._precache['last_fee_value'] = value
+        except Exception as e:
+            print(f"⚠️ Failed to pre-cache fees: {e}")
+            if height is None:
+                fees = None
+        return fees, height
 
     def _get_precached_data(self):
         """The pre-cached data as keyword arguments for the renderer, fetching
@@ -668,7 +657,7 @@ class CachingMixin:
                 price_data = None
 
             # Bitaxe — skip when block is disabled or not in pre-selected types
-            if self._need_block_type('bitaxe') and self.config.get("show_bitaxe_block", True) and self.config.get("bitaxe_enabled", True):
+            if self._need_block_type('bitaxe') and self._bitaxe_wanted():
                 if self._precache_fresh('bitaxe', _render_age, now):
                     bitaxe_data = self._precache['bitaxe_data']
                 else:
