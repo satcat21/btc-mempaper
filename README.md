@@ -41,7 +41,11 @@ It connects to your local (or public) mempool instance to visualize the Bitcoin 
 
 ## MEMES - THE SOURCE OF FUN
 
-The display shows the memes you upload in the web UI or copy to the device, and, if you like, image posts from the Nostr accounts you follow. The **[Einundzwanzig community](https://einundzwanzig.space/)** is a major inspiration for this project.
+The display shows the memes you upload in the web UI or copy to the device, and, if you like, image posts from the Nostr accounts you follow.
+
+**A big thank you to [einundzwanzig-memes.space](https://einundzwanzig-memes.space)**, a community project collecting the best Bitcoin memes from the German-speaking Bitcoin scene. Its memes filled this display from the early days and inspired mempaper to be more than another block clock. mempaper no longer downloads memes from there, but the gratitude stays: thank you for building and maintaining this awesome project!
+
+The broader **[Einundzwanzig community](https://einundzwanzig.space/)** is a major inspiration as well.
 
 **Disclaimer:** This mempaper app is an independent project and has no connection or affiliation with the Einundzwanzig association.
 
