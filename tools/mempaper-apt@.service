@@ -8,7 +8,7 @@
 #
 # The point is the control group, exactly as for mempaper-build.service. apt
 # used to run as a child of the gunicorn worker, reading its output through a
-# pipe. Whenever that worker was replaced - after max_requests, or on a restart
+# pipe. Whenever that worker was replaced - when it hangs, or on a restart
 # of mempaper.service - the pipe closed and dpkg died mid-transaction, leaving
 # every later apt run refusing to start. A separate unit is a separate cgroup:
 # nothing that happens to mempaper can reach it, and a step always finishes.

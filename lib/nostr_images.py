@@ -217,6 +217,16 @@ _ARCHIVE_MIN = 6
 _ARCHIVE_FILL = 8
 
 _MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
+# The byte limit says nothing about the decoded size: a few hundred KB of PNG
+# can hold 150 megapixels, which is 600 MB in memory on a device with 512 MB.
+# At 4 bytes a pixel this is at most 96 MB.
+_MAX_PIXELS = 24_000_000
+# A baseline JPEG is decoded straight to a fraction of its size (see
+# _open_downscaled), so a full-resolution phone photo is fine.
+_MAX_PIXELS_JPEG = 50_000_000
+# What people post. Pillow reads dozens of formats, and every decoder left out
+# is one that a stranger's file cannot reach.
+_IMAGE_FORMATS = ('JPEG', 'PNG', 'GIF', 'WEBP', 'AVIF')
 # Smaller than this is an emoji, an avatar or a badge, not a picture.
 _MIN_SIDE = 200
 # Held in memory at this size: the card's image area is 912 px wide, so
@@ -812,6 +822,10 @@ def _download(url, config):
         return buf.getvalue()
 
 
+class _TooManyPixels(ValueError):
+    """The image is small to download but too big to decode here."""
+
+
 def _open_downscaled(data, side):
     """The image in data, decoded no larger than needed for side pixels.
 
@@ -819,8 +833,21 @@ def _open_downscaled(data, side):
     scale: a 4000 px photo is never decoded in full, which on a Pi Zero is
     the difference between seconds and a fraction of one.
     """
-    img = Image.open(io.BytesIO(data))
+    # A build of Pillow without one of the codecs does not know its name, and
+    # open() raises KeyError for a format it does not know.
+    Image.init()
+    formats = [f for f in _IMAGE_FORMATS if f in Image.OPEN]
+    try:
+        img = Image.open(io.BytesIO(data), formats=formats)
+    except Image.DecompressionBombError as e:
+        raise _TooManyPixels(str(e)) from e
+    # open() reads only the header; nothing is decoded before this check. A
+    # progressive JPEG keeps its coefficients for every pixel however small it
+    # is decoded, so it has the same limit as the other formats.
     w, h = img.size
+    downscales = img.format == 'JPEG' and not img.info.get('progressive')
+    if w * h > (_MAX_PIXELS_JPEG if downscales else _MAX_PIXELS):
+        raise _TooManyPixels(f'{w}x{h} pixels')
     scale = side / max(w, h)
     if img.format == 'JPEG' and scale < 1:
         # The box in the image's own proportions: draft keeps both sides at
@@ -828,7 +855,9 @@ def _open_downscaled(data, side):
         # half size where a quarter is enough.
         img.draft('RGB', (max(1, round(w * scale)), max(1, round(h * scale))))
     img.seek(0)
-    img = ImageOps.exif_transpose(img)
+    # In place: the copying form holds a second full-size image in memory even
+    # when there is nothing to rotate.
+    ImageOps.exif_transpose(img, in_place=True)
     img.load()
     return img
 
@@ -890,6 +919,9 @@ def _describe_error(e):
         return 'connection', 'connection failed', {}
     if isinstance(e, UnidentifiedImageError):
         return 'not_image', 'not an image the server can read', {}
+    if isinstance(e, _TooManyPixels):
+        mp = _MAX_PIXELS // 1_000_000
+        return 'too_many_pixels', f'more than {mp} megapixels', {'mp': mp}
     if isinstance(e, ValueError) and 'too large' in str(e):
         mb = _MAX_DOWNLOAD_BYTES // (1024 * 1024)
         return 'too_large', f'larger than {mb} MB', {'mb': mb}

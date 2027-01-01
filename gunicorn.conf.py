@@ -7,6 +7,7 @@ with Gunicorn WSGI server on Raspberry Pi Zero WH.
 """
 
 import os
+import time
 
 # Import privacy utilities for masking Bitcoin addresses in logs
 try:
@@ -24,12 +25,18 @@ backlog = 2048
 workers = 1  # Single worker for single-core CPU
 worker_class = "geventwebsocket.gunicorn.workers.GeventWebSocketWorker"
 worker_connections = 100  # Reduced for limited RAM
-timeout = 600  # Increased timeout for wallet balance gap limit detection (10 minutes)
+# Seconds without a heartbeat before the worker counts as hung and is replaced.
+# This is not a request timeout: the heartbeat runs beside the requests, so a
+# wallet scan may take as long as it likes provided it yields, which the address
+# derivation does (see _breathe in lib/address_derivation.py). Only a single
+# computation that never yields for this long trips it.
+timeout = 180
 keepalive = 2
 
-# Restart workers after this many requests, to help control memory usage on Pi Zero
-max_requests = 1000  # Increased - Pi Zero memory usage is stable at ~67MB
-max_requests_jitter = 50  # Increased jitter
+# max_requests and the limit_request_* settings are left out on purpose: requests
+# are served by gevent's pywsgi server, which reads none of them. It applies its
+# own limits to the request line and headers, and Flask's MAX_CONTENT_LENGTH
+# covers the body.
 
 # Logging
 loglevel = "error" #"debug"
@@ -54,11 +61,6 @@ graceful_timeout = 5  # Quick shutdown — WebSocket clients reconnect automatic
 # Enable auto-restart on code changes (development only)
 reload = False
 
-# Security - reduced limits for Pi Zero
-limit_request_line = 2048  # Reduced from 4096
-limit_request_fields = 50   # Reduced from 100
-limit_request_field_size = 4096  # Reduced from 8190
-
 # Privacy masking hook
 def pre_request(worker, req):
     """Mask Bitcoin addresses in request URLs for logging."""
@@ -66,6 +68,15 @@ def pre_request(worker, req):
         req.masked_uri = BitcoinPrivacyMasker.mask_url(req.uri)
     else:
         req.masked_uri = getattr(req, 'uri', 'unknown')
+
+# How long a worker may take to start. Nothing sends heartbeats until the app is
+# loaded, and on a Pi Zero that can outlast the timeout above.
+BOOT_SECONDS = 600
+
+def post_fork(server, worker):
+    """Give the worker BOOT_SECONDS to start by dating its first heartbeat ahead."""
+    beat = time.monotonic() + max(0, BOOT_SECONDS - timeout)
+    os.utime(worker.tmp.fileno(), (beat, beat))
 
 def on_starting(server):
     """Called when the server starts."""

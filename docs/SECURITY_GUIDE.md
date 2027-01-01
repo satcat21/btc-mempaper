@@ -548,29 +548,52 @@ The scoped sudoers file (`/etc/sudoers.d/mempaper`) grants exactly:
 
 | Command | Purpose |
 |---|---|
-| `nmcli` | WiFi management via NetworkManager |
+| `nmcli` | WiFi management via NetworkManager (`NOEXEC`: it cannot start other programs) |
 | `iw dev * scan passive` | Read-only WiFi scan during AP mode |
 | `iptables -t nat/filter ...` | Captive-portal redirect rules (setup hotspot) |
-| `dnsmasq --conf-file=/tmp/mempaper-captive-dns.conf ...` | On-demand DNS for captive portal |
-| `kill [PID]` / `pkill -f /tmp/mempaper-captive-dns.conf` | Stop captive-portal dnsmasq |
+| `systemctl start/stop/restart mempaper-hostapd.service` / `mempaper-dnsmasq.service` | Setup hotspot and its DNS/DHCP |
+| `/usr/local/bin/mempaper-net-override` | Write one of two fixed config files during a WiFi reset |
 | `mount -o remount,rw/ro /` | Remount root for apt on read-only Pi OS |
 | `mount -o remount,rw/ro /boot/firmware` | Remount boot partition for apt (initramfs-tools writes here) |
 | `apt update / upgrade -y / autoremove -y` | System package maintenance (SSH admin use) |
 | `/usr/local/bin/mempaper-apt-install` | Install packages from `apt-requirements.txt` only |
 | `systemctl start mempaper-apt@{update,upgrade,full-upgrade,autoremove,reconcile}.service` | Run one apt step outside mempaper's cgroup |
 | `/usr/local/bin/mempaper-swap acquire pip` / `release pip` | Switch the swap file on for a source build, and off after |
-| `/usr/local/bin/mempaper-postinstall` | Apply post-install system configuration (`tools/postinstall.sh`) |
+| `/usr/local/bin/mempaper-postinstall` | Apply post-install system configuration (`postinstall.sh`) |
+| `/usr/local/bin/mempaper-upgrade-python` | Move to the Python minor version a release requires |
+| `/usr/local/bin/mempaper-refresh-permissions` | Install the helper files of a signed release |
 | `systemctl restart mempaper.service` | Restart after software update |
 | `systemctl reboot` | Reboot via web UI |
 | `mkdir/tee/chmod/cat` on `/home/pi/.ssh/` | SSH key provisioning for admin access |
 
-The apt install wrapper (`/usr/local/bin/mempaper-apt-install`) is root-owned and accepts no arguments — it reads the package list from `apt-requirements.txt` and cannot be used to install arbitrary packages even if the web process is compromised. It installs only what is actually missing, and exits non-zero naming any package that is still absent afterwards, so a failed install cannot be mistaken for a successful one.
+### Root runs only its own files
+
+The service user owns the checkout, so a script root ran from there would be a way to become root. `install_permissions.sh` therefore copies every file root needs (listed in `tools/root_files.txt`) to `/usr/local/lib/mempaper`, owned by root, and the wrappers, systemd units and login banner use those copies.
+
+Web updates still keep them current. After a checkout the updater calls `mempaper-refresh-permissions`, which accepts the new files only if:
+
+- the release tag is signed by the key in `/usr/local/lib/mempaper/pubkey.asc`, and every file matches what that signature covers;
+- the release is not older than the installed helpers.
+
+Otherwise the installed helpers stay, and the update log says so. That is normal after going back to an older release, and on a fork or an untagged commit. To install the helpers of a checkout you trust anyway, including its `pubkey.asc`, run this over SSH:
+
+```bash
+cd /home/mempaper/btc-mempaper && sudo bash tools/install_permissions.sh mempaper
+```
+
+A device set up before this existed switches over with the first web update, or with that command.
+
+**What remains:** the SSH key feature writes `/home/pi/.ssh/authorized_keys`. That is admin access by design, so someone who takes over the service can use it to log in as `pi`, who can usually `sudo`. If you don't use the feature, delete the five `/home/pi/.ssh` lines in `tools/install_permissions.sh` and run it again.
+
+### The wrappers
+
+The apt install wrapper (`/usr/local/bin/mempaper-apt-install`) is root-owned and accepts no arguments — it reads the package list from the root-owned copy of `apt-requirements.txt` and cannot be used to install arbitrary packages even if the web process is compromised. It installs only what is actually missing, and exits non-zero naming any package that is still absent afterwards, so a failed install cannot be mistaken for a successful one.
 
 The apt step units (`mempaper-apt@.service`, running `/usr/local/bin/mempaper-apt-run`) add no reach beyond the apt grants above. The instance name is the only input, each of the five allowed names is granted individually, and the root-owned runner maps each one to a fixed command — `reconcile` is the install wrapper. What they change is where apt runs: in a unit of its own, so replacing the web worker cannot kill dpkg halfway. The runner writes its log and status to `/run/mempaper-apt/`, which it creates root-owned; the service user can read there but not write. There is no stop grant.
 
 The swap switch (`/usr/local/bin/mempaper-swap`) is root-owned and takes one action and one holder name from a fixed set, so the grant cannot be turned into `swapon` over an arbitrary path. It switches a single known file, `/swapfile`, which `tools/setup_swap.sh` created and registered `noauto`. Only the `pip` holder is granted: the build and apt units take their holds as root, from inside the unit.
 
-The post-install wrapper (`/usr/local/bin/mempaper-postinstall`) is scoped the same way: root-owned, no arguments, and it executes one fixed path inside the repository. It exists because the web updater can replace code but cannot change system configuration, so steps such as enabling `fstrim.timer` would otherwise only ever apply to fresh installs.
+The post-install wrapper (`/usr/local/bin/mempaper-postinstall`) is scoped the same way: root-owned, no arguments, and it executes one fixed root-owned script. It exists because the web updater can replace code but cannot change system configuration, so steps such as enabling `fstrim.timer` would otherwise only ever apply to fresh installs.
 
 ---
 

@@ -568,6 +568,20 @@ class UpdateSchedulerMixin:
                             subprocess.run(['git', 'checkout', f'refs/tags/{latest_tag}'], cwd=project_dir, capture_output=True, check=True)
                             needs_restart = True  # code changed → always restart
 
+                            # First: the reconcile below reads root's copy of
+                            # apt-requirements.txt.
+                            try:
+                                from routes.updates import refresh_root_helpers
+                                helper_mounts = remount_for_apt()
+                                try:
+                                    refresh_root_helpers(
+                                        project_dir, self.translations,
+                                        lambda line, header=False: print(f"   {line}"))
+                                finally:
+                                    restore_mounts(helper_mounts)
+                            except Exception as e:
+                                print(f"⚠️ Auto-update: helper refresh skipped: {e}")
+
                             if apt_deps_changed:
                                 apt_req_file = os.path.join(project_dir, 'apt-requirements.txt')
                                 if os.path.exists(apt_req_file):

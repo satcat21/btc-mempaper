@@ -14,6 +14,12 @@
 #
 # After that a release changing this file re-applies itself through the web
 # updater, via the refresh wrapper installed below.
+#
+# Root never runs or reads code from the checkout afterwards: the service user
+# can write there, so that would make it root. The files listed in
+# root_files.txt are copied to /usr/local/lib/mempaper, owned by root, and the
+# wrappers use those. Running this by hand from a checkout is the one moment
+# the checkout is trusted, including the release key in pubkey.asc.
 
 set -e
 
@@ -77,7 +83,14 @@ SUDOERS_FILE="/etc/sudoers.d/mempaper"
 # turn a syntax error into a device with no grants at all.
 LEGACY_SUDOERS_FILE="/etc/sudoers.d/mempaper-wifi"
 APT_INSTALL_WRAPPER="/usr/local/bin/mempaper-apt-install"
-PROJECT_DIR="$(dirname "${SCRIPT_DIR}")"
+ROOT_LIB="/usr/local/lib/mempaper"
+# verify_release.py runs this from a staging directory and says where the
+# checkout is. sudo clears the environment, so the service user cannot.
+PROJECT_DIR="${MEMPAPER_PROJECT_DIR:-$(dirname "${SCRIPT_DIR}")}"
+if [ "${PROJECT_DIR}" = "${ROOT_LIB}" ]; then
+    echo "❌  Run this from the mempaper checkout, not from ${ROOT_LIB}."
+    exit 1
+fi
 NMCLI_BIN="$(which nmcli    2>/dev/null || echo /usr/bin/nmcli)"
 IW_BIN="$(which iw          2>/dev/null || echo /usr/sbin/iw)"
 IPTABLES_BIN="$(which iptables 2>/dev/null || echo /usr/sbin/iptables)"
@@ -95,14 +108,55 @@ CHMOD_BIN="$(which chmod    2>/dev/null || echo /bin/chmod)"
 MKDIR_BIN="$(which mkdir    2>/dev/null || echo /bin/mkdir)"
 RM_BIN="$(which rm         2>/dev/null || echo /bin/rm)"
 
+# --- Root-owned copies --------------------------------------------------------
+# Built beside the live directory and swapped in, so an interrupted run leaves
+# either the old set or the new one.
+SOURCE_DIR="$(dirname "${SCRIPT_DIR}")"
+rm -rf "${ROOT_LIB}.new"
+install -d -m 755 -o root -g root "${ROOT_LIB}.new"
+while IFS= read -r _path || [ -n "${_path}" ]; do
+    _path="${_path%$'\r'}"
+    case "${_path}" in ''|'#'*) continue ;; esac
+    case "${_path}" in *.sh) _mode=755 ;; *) _mode=644 ;; esac
+    install -D -m "${_mode}" -o root -g root "${SOURCE_DIR}/${_path}" "${ROOT_LIB}.new/${_path}"
+done < "${SCRIPT_DIR}/root_files.txt"
+# The release these came from. verify_release.py refuses anything older, since
+# an old release is validly signed too and may have a hole that is now closed.
+RELEASE="${MEMPAPER_RELEASE:-$(sudo -u "${SERVICE_USER}" git -C "${PROJECT_DIR}" \
+    describe --tags --abbrev=0 2>/dev/null || true)}"
+printf '%s\n' "${RELEASE}" > "${ROOT_LIB}.new/release"
+chmod 644 "${ROOT_LIB}.new/release"
+find "${ROOT_LIB}.new" -type d -exec chmod 755 {} +
+rm -rf "${ROOT_LIB}.old"
+[ ! -d "${ROOT_LIB}" ] || mv "${ROOT_LIB}" "${ROOT_LIB}.old"
+mv "${ROOT_LIB}.new" "${ROOT_LIB}"
+rm -rf "${ROOT_LIB}.old"
+echo "✅  Root-owned helper files installed: ${ROOT_LIB}"
+
+# verify_release.py checks signatures with gpgv.
+if ! command -v gpgv >/dev/null 2>&1; then
+    echo "📦  Installing gpgv for release verification..."
+    apt-get install -y gpgv >/dev/null 2>&1 \
+        || echo "⚠️  Could not install gpgv — web updates cannot refresh these helpers without it"
+fi
+
+# The login banner runs in every admin's shell, so it must not be a file the
+# service user can edit. Only links that exist are moved: the banner is optional.
+for _link in /etc/profile.d/mempaper-motd.sh /usr/local/bin/mempaper; do
+    [ ! -L "${_link}" ] || ln -sfn "${ROOT_LIB}/tools/mempaper-motd.sh" "${_link}"
+done
+
 # Install apt wrapper script — installs only packages from apt-requirements.txt,
 # accepts no arguments so the sudoers rule cannot be exploited to install arbitrary packages.
+#
+# Reads the root-owned copy: apt-get also accepts a path to a .deb, so a list the
+# service user could edit would let it install its own package as root.
 #
 # Only the APT_REQ path is interpolated from here; the body goes through a quoted
 # heredoc so its own $variables survive into the generated script unescaped.
 {
     echo '#!/bin/bash'
-    echo "APT_REQ=\"${PROJECT_DIR}/apt-requirements.txt\""
+    echo "APT_REQ=\"${ROOT_LIB}/apt-requirements.txt\""
     cat <<'WRAPPER'
 # No terminal here whether this was reached from the web updater or from cron,
 # and debconf announces all three frontends it cannot use before giving up on
@@ -647,7 +701,8 @@ echo "✅  swap switch installed: ${SWAP_HELPER}"
 UPGRADE_PYTHON_WRAPPER="/usr/local/bin/mempaper-upgrade-python"
 cat > "${UPGRADE_PYTHON_WRAPPER}" <<WRAPPER
 #!/bin/bash
-exec bash "${PROJECT_DIR}/tools/upgrade_python.sh" --force --no-restart
+export MEMPAPER_PROJECT_DIR="${PROJECT_DIR}" MEMPAPER_SERVICE_USER="${SERVICE_USER}"
+exec bash "${ROOT_LIB}/tools/upgrade_python.sh" --force --no-restart
 WRAPPER
 chown root:root "${UPGRADE_PYTHON_WRAPPER}"
 chmod 755 "${UPGRADE_PYTHON_WRAPPER}"
@@ -655,42 +710,28 @@ echo "✅  Python upgrade wrapper installed: ${UPGRADE_PYTHON_WRAPPER}"
 
 # Install post-install wrapper — applies system configuration (periodic TRIM and
 # anything else added later) that the web updater cannot apply on its own.
-# Scoped the same way: no arguments, one fixed script path inside the repo, so
-# its contents travel with the release while the grant stays narrow.
+# Scoped the same way: no arguments, one fixed root-owned script.
 POSTINSTALL_WRAPPER="/usr/local/bin/mempaper-postinstall"
 cat > "${POSTINSTALL_WRAPPER}" <<WRAPPER
 #!/bin/bash
-exec bash "${PROJECT_DIR}/tools/postinstall.sh"
+exec bash "${ROOT_LIB}/tools/postinstall.sh"
 WRAPPER
 chown root:root "${POSTINSTALL_WRAPPER}"
 chmod 755 "${POSTINSTALL_WRAPPER}"
 echo "✅  Post-install wrapper installed: ${POSTINSTALL_WRAPPER}"
 
-# Install permissions-refresh wrapper — re-runs *this* script for the service
-# user it was originally installed for.
+# Install permissions-refresh wrapper — brings the root-owned files, these
+# wrappers and the sudoers set up to the checked-out release.
 #
-# Without it, every change to this file needs an SSH session as a sudo-capable
-# user, and until someone does that the device keeps running the old wrappers
-# and the old sudoers set. That is how a release ships a new grant to every
-# device and the grant to none of them: the web updater checks out code that
-# expects a wrapper which was never regenerated. The apt-install wrapper below
-# is written by this script, so a change to how packages are declared - version
-# pins, say - lands as new file content that nothing on the device reads.
-#
-# The service user is baked in at generation time rather than passed as an
-# argument, so the sudoers rule below needs no wildcard and the grant cannot be
-# redirected at another account.
-#
-# On privilege: this grants no reach that is not already granted. The
-# post-install and Python-upgrade wrappers directly above both exec a script
-# inside PROJECT_DIR as root, and PROJECT_DIR is writable by the service user -
-# so anything able to write there already had root by way of those two. This
-# adds a third door to a room that is already open, and in exchange the
-# permission set stops silently drifting out of date on every device.
+# The web updater runs as the service user and calls this after a checkout, so a
+# release can ship a new wrapper or grant without an SSH session. It takes no
+# arguments, and the checkout only supplies data: verify_release.py installs a
+# release's files if the key in the root-owned pubkey.asc signed its tag, and
+# then runs that release's copy of this script.
 REFRESH_PERMS_WRAPPER="/usr/local/bin/mempaper-refresh-permissions"
 cat > "${REFRESH_PERMS_WRAPPER}" <<WRAPPER
 #!/bin/bash
-exec bash "${PROJECT_DIR}/tools/install_permissions.sh" "${SERVICE_USER}"
+exec /usr/bin/python3 -I "${ROOT_LIB}/tools/verify_release.py" "${PROJECT_DIR}" "${SERVICE_USER}"
 WRAPPER
 chown root:root "${REFRESH_PERMS_WRAPPER}"
 chmod 755 "${REFRESH_PERMS_WRAPPER}"
@@ -783,14 +824,8 @@ SUDOERS
     fi
 fi
 
-# Record which revision of this script produced the wrappers currently on disk.
-# The app compares this against the hash of the file in the repo, so it can say
-# "the helper scripts are out of date" instead of failing obscurely later, and
-# the web updater uses the same comparison to decide whether a refresh is due.
-PERMS_STAMP="/usr/local/bin/.mempaper-permissions-stamp"
-sha256sum "${SCRIPT_DIR}/install_permissions.sh" 2>/dev/null | awk '{print $1}' \
-    > "${PERMS_STAMP}" || true
-chmod 644 "${PERMS_STAMP}" 2>/dev/null || true
+# The updater compares the files in ROOT_LIB directly, so no stamp is needed.
+rm -f /usr/local/bin/.mempaper-permissions-stamp
 
 # Install WiFi clear wrapper — removes ALL saved client WiFi profiles including
 # netplan-managed ones (Pi Imager creates these as netplan-wlan0-SSID).
@@ -893,6 +928,78 @@ chown root:root "${HAS_SAVED_WIFI_WRAPPER}"
 chmod 755 "${HAS_SAVED_WIFI_WRAPPER}"
 echo "✅  Saved-WiFi-check wrapper installed: ${HAS_SAVED_WIFI_WRAPPER}"
 
+# Hotspot config wrapper — run as root by the hostapd and dnsmasq units before
+# they start. The app writes both files as the service user, and dnsmasq's
+# dhcp-script names a program it runs as root, so the daemons never read those
+# files directly: this copies one to a root-only path if every setting in it is
+# one the app uses.
+HOTSPOT_CONFIG_WRAPPER="/usr/local/bin/mempaper-hotspot-config"
+{
+    echo '#!/bin/bash'
+    echo "CACHE=\"${PROJECT_DIR}/cache\""
+    cat <<'WRAPPER'
+# Usage: mempaper-hotspot-config hostapd|dnsmasq
+set -u
+umask 077
+case "${1:-}" in
+    hostapd) SRC="${CACHE}/mempaper-hostapd.conf" ;;
+    dnsmasq) SRC="${CACHE}/mempaper-captive-dns.conf" ;;
+    *) echo "usage: $0 hostapd|dnsmasq" >&2; exit 2 ;;
+esac
+RUN=/run/mempaper-hotspot
+install -d -m 700 -o root -g root "$RUN"
+TMP="$(mktemp "${RUN}/.$1.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
+# The copy is what gets checked, so the source cannot change in between.
+cat "$SRC" > "$TMP" || exit 1
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case "$1:${line%%=*}" in
+        *:) [ -z "$line" ] && continue ;;
+        hostapd:interface|hostapd:driver|hostapd:ssid|hostapd:hw_mode|hostapd:channel|\
+        hostapd:country_code|hostapd:ieee80211d|hostapd:ieee80211n|hostapd:wmm_enabled|\
+        hostapd:auth_algs|hostapd:wpa|hostapd:wpa_key_mgmt|hostapd:rsn_pairwise|\
+        hostapd:wpa_passphrase|hostapd:ignore_broadcast_ssid) continue ;;
+        dnsmasq:interface|dnsmasq:bind-dynamic|dnsmasq:address|dnsmasq:no-resolv|\
+        dnsmasq:dhcp-range|dnsmasq:dhcp-option) continue ;;
+    esac
+    # The number only: the line may be from any file the source links to.
+    echo "$1 config line ${n}: setting not allowed" >&2
+    exit 1
+done < "$TMP"
+mv "$TMP" "${RUN}/$1.conf"
+WRAPPER
+} > "${HOTSPOT_CONFIG_WRAPPER}"
+chown root:root "${HOTSPOT_CONFIG_WRAPPER}"
+chmod 755 "${HOTSPOT_CONFIG_WRAPPER}"
+echo "✅  Hotspot config wrapper installed: ${HOTSPOT_CONFIG_WRAPPER}"
+
+# Network override wrapper — writes the two small config files a WiFi reset
+# needs. Their contents are fixed here: cloud-init runs commands it finds in its
+# config at boot, as root, so the service user must not supply the text.
+NET_OVERRIDE_WRAPPER="/usr/local/bin/mempaper-net-override"
+cat > "${NET_OVERRIDE_WRAPPER}" <<'WRAPPER'
+#!/bin/bash
+# Usage: mempaper-net-override cloud-init-off|wlan0-unmanaged
+set -eu
+case "${1:-}" in
+    cloud-init-off)
+        mkdir -p /etc/cloud/cloud.cfg.d
+        echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+        ;;
+    wlan0-unmanaged)
+        mkdir -p /etc/NetworkManager/conf.d
+        printf '[keyfile]\nunmanaged-devices=interface-name:wlan0\n' \
+            > /etc/NetworkManager/conf.d/99-mempaper-wlan0-unmanaged.conf
+        ;;
+    *) echo "usage: $0 cloud-init-off|wlan0-unmanaged" >&2; exit 2 ;;
+esac
+WRAPPER
+chown root:root "${NET_OVERRIDE_WRAPPER}"
+chmod 755 "${NET_OVERRIDE_WRAPPER}"
+echo "✅  Network override wrapper installed: ${NET_OVERRIDE_WRAPPER}"
+
 cat > "${SUDOERS_FILE}" <<EOF
 # mempaper sudoers rules — generated by tools/install_permissions.sh
 # Rules are scoped to the exact commands mempaper runs. See docs/SECURITY_GUIDE.md.
@@ -924,22 +1031,24 @@ Defaults:${SERVICE_USER} !syslog, !pam_session
 # may already run, and cannot name a program or a package.
 Defaults:${SERVICE_USER} env_keep += "DEBIAN_FRONTEND"
 
+# The network commands below are matched by regular expression (^...$) rather
+# than with '*', which in sudoers also matches spaces and so lets a caller append
+# options of its own. iptables has one that runs a program (--modprobe).
+
 # WiFi management via NetworkManager.
-# nmcli uses many subcommands so kept broad; it does not execute arbitrary code.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${NMCLI_BIN}
+# nmcli uses many subcommands so kept broad. NOEXEC because on a terminal it
+# pages its output through 'less', which can start a shell.
+${SERVICE_USER} ALL=(root) NOPASSWD: NOEXEC: ${NMCLI_BIN}
 
 # Passive WiFi scan during AP mode (read-only — no network changes possible)
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IW_BIN} dev * scan passive
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IW_BIN} ^dev [a-zA-Z0-9_-]+ scan passive$
 
 # Captive-portal NAT rules: redirect HTTP/HTTPS ports to Flask
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t nat -A PREROUTING *
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t nat -D PREROUTING *
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} ^-t nat -[AD] PREROUTING -i [a-zA-Z0-9_-]+ -p tcp --dport (80|443) -j REDIRECT --to-port [0-9]+$
 # Captive-portal filter rules: block DNS-over-TLS leakage from clients
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t filter -I FORWARD *
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t filter -D FORWARD *
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} ^-t filter -[ID] FORWARD -i [a-zA-Z0-9_-]+ -p tcp --dport 853 -j REJECT$
 # Captive-portal INPUT rules: allow hotspot clients through to Flask port (Trixie nftables firewall)
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t filter -I INPUT *
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} -t filter -D INPUT *
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IPTABLES_BIN} ^-t filter -[ID] INPUT -i [a-zA-Z0-9_-]+ -p (tcp|udp) --dport [0-9]+ -j ACCEPT$
 
 # Hotspot DHCP: stop/start system dnsmasq at runtime so NM can bind port 53/67.
 # Without these, the sudo call fails silently and dnsmasq keeps port 53, preventing
@@ -953,8 +1062,8 @@ ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} start dnsmasq.service
 # native nftables 'inet filter input' chain (Debian Trixie default policy drop).
 # iptables-nft rules go into a separate 'ip filter' namespace and do NOT protect
 # against the inet filter DROP — only direct nft commands do.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} insert rule inet filter input iifname * accept
-${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} delete rule inet filter input handle *
+${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} ^insert rule inet filter input iifname [a-zA-Z0-9_-]+ accept$
+${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} ^delete rule inet filter input handle [0-9]+$
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} -a list chain inet filter input
 
 # Dependency health check: validates a self-contained ruleset (own throwaway
@@ -962,18 +1071,12 @@ ${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} -a list chain inet filter input
 # filter input' chain, which doesn't exist outside of active hotspot mode.
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${NFT_BIN} -c -f -
 
-# DHCP option 114 (RFC 8910): write captive portal URL into NM's dnsmasq-shared.d
-# so Android 11+ detects the portal immediately via DHCP instead of HTTP probing.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${MKDIR_BIN} -p /etc/NetworkManager/dnsmasq-shared.d
-${SERVICE_USER} ALL=(root) NOPASSWD: ${TEE_BIN} /etc/NetworkManager/dnsmasq-shared.d/mempaper-captive.conf
-${SERVICE_USER} ALL=(root) NOPASSWD: ${RM_BIN} -f /etc/NetworkManager/dnsmasq-shared.d/mempaper-captive.conf
-
 # Setup hotspot: interface handoff between NetworkManager (station mode) and
 # hostapd (AP mode). mempaper releases the interface before starting hostapd
 # and hands it back to NM when the hotspot tears down.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} link set * up
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} addr add * dev *
-${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} addr flush dev *
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} ^link set [a-zA-Z0-9_-]+ up$
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} ^addr add [0-9./]+ dev [a-zA-Z0-9_-]+$
+${SERVICE_USER} ALL=(root) NOPASSWD: ${IP_BIN} ^addr flush dev [a-zA-Z0-9_-]+$
 
 # WiFi radio unblock: lifts a persisted software rfkill soft-block at startup
 # (e.g. NetworkManager.state's WirelessEnabled saved as false across a
@@ -1070,8 +1173,7 @@ ${SERVICE_USER} ALL=(root) NOPASSWD: ${POSTINSTALL_WRAPPER}
 # Permissions refresh — re-runs install_permissions.sh for this same user,
 # so a release that changes a wrapper or adds a sudoers grant reaches the device
 # through the web updater instead of waiting for someone to SSH in as pi.
-# The service user is compiled into the wrapper, so there is no argument to
-# abuse. See the note beside the wrapper for why this adds no new reach.
+# Only a release signed with the installed key is accepted; see the wrapper.
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${REFRESH_PERMS_WRAPPER}
 
 # WiFi profile clear wrapper — deletes all saved client WiFi profiles including
@@ -1086,31 +1188,25 @@ ${SERVICE_USER} ALL=(root) NOPASSWD: ${HAS_SAVED_WIFI_WRAPPER}
 
 # Pre-declare / undo wlan0 as NetworkManager-unmanaged around a factory
 # reset, so hotspot bring-up doesn't need to wait for NM's D-Bus readiness.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${MKDIR_BIN} -p /etc/NetworkManager/conf.d
-${SERVICE_USER} ALL=(root) NOPASSWD: ${TEE_BIN} /etc/NetworkManager/conf.d/99-mempaper-wlan0-unmanaged.conf
+${SERVICE_USER} ALL=(root) NOPASSWD: ${NET_OVERRIDE_WRAPPER} wlan0-unmanaged
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${RM_BIN} -f /etc/NetworkManager/conf.d/99-mempaper-wlan0-unmanaged.conf
 
 # Disable cloud-init's per-boot network re-application after a WiFi clear —
 # Raspberry Pi Imager's NoCloud datasource re-injects the original WiFi
 # network from /boot/firmware/ on every boot otherwise, silently undoing the
 # clear above before the app's own "no saved networks" check ever runs.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${MKDIR_BIN} -p /etc/cloud/cloud.cfg.d
-${SERVICE_USER} ALL=(root) NOPASSWD: ${TEE_BIN} /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+${SERVICE_USER} ALL=(root) NOPASSWD: ${NET_OVERRIDE_WRAPPER} cloud-init-off
 
 # Service control
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} start mempaper.service
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} stop mempaper.service
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} restart mempaper.service
-${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} enable mempaper.service
-${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} daemon-reload
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} reboot
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${SYSTEMCTL_BIN} poweroff
 
-# Service file self-update: mempaper can regenerate and install its own unit file.
-# tee is scoped to the exact service file path only.
-${SERVICE_USER} ALL=(root) NOPASSWD: ${TEE_BIN} /etc/systemd/system/mempaper.service
-
-# SSH key management for pi user (web GUI provisioning of admin SSH access)
+# SSH key management for pi user (web GUI provisioning of admin SSH access).
+# This one is admin access by design: whoever controls the service user can log
+# in as pi, and pi can usually sudo. Delete these five lines to give that up.
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${MKDIR_BIN} -p /home/pi/.ssh
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${TEE_BIN} /home/pi/.ssh/authorized_keys
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${CHMOD_BIN} 700 /home/pi/.ssh
@@ -1238,13 +1334,11 @@ echo "✅  System hostapd masked (mempaper-hostapd.service owns the setup hotspo
 # hotspot. Neither is enabled — mempaper_app.py controls them directly via
 # 'systemctl start|stop|restart' (see sudoers rules above).
 #
-# __PROJECT_DIR__ is substituted here rather than hardcoded in the template:
-# these units read their hostapd/dnsmasq config from <project>/cache/, the
-# same path mempaper_app.py writes it to (not /tmp — mempaper.service's
-# ProtectSystem=strict+PrivateTmp would put a /tmp write in a namespace
-# private to that service, invisible to these independent units).
-sed "s|__PROJECT_DIR__|${PROJECT_DIR}|g" "${SCRIPT_DIR}/mempaper-hostapd.service" > /etc/systemd/system/mempaper-hostapd.service
-sed "s|__PROJECT_DIR__|${PROJECT_DIR}|g" "${SCRIPT_DIR}/mempaper-dnsmasq.service" > /etc/systemd/system/mempaper-dnsmasq.service
+# They read their config through mempaper-hotspot-config, which takes it from
+# <project>/cache/. Not /tmp: mempaper.service's PrivateTmp would put a /tmp
+# write in a namespace private to that service, invisible to these units.
+install -m 644 "${SCRIPT_DIR}/mempaper-hostapd.service" /etc/systemd/system/mempaper-hostapd.service
+install -m 644 "${SCRIPT_DIR}/mempaper-dnsmasq.service" /etc/systemd/system/mempaper-dnsmasq.service
 # Package work that runs for hours lives in a unit of its own, so restarting
 # mempaper.service cannot kill it. Not enabled: mempaper writes a queue and
 # starts it on demand.

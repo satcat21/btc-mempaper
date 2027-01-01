@@ -30,7 +30,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+# Set by mempaper-upgrade-python, which runs the root-owned copy of this script.
+PROJECT_DIR="${MEMPAPER_PROJECT_DIR:-$(dirname "$SCRIPT_DIR")}"
 SERVICE_USER="${MEMPAPER_SERVICE_USER:-mempaper}"
 VENV_DIR="${PROJECT_DIR}/.venv"
 VERSION_FILE="${SCRIPT_DIR}/python_version"

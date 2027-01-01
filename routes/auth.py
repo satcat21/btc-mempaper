@@ -19,19 +19,11 @@ def register(self):
     """Register the auth routes."""
     from mempaper_app import _safe_error
 
-    @self.app.route('/api/login', methods=['POST', 'OPTIONS'])
+    @self.app.route('/api/login', methods=['POST'])
     @require_rate_limit(self.auth_manager)
     @require_not_locked(self.auth_manager)
     def login():
         """Handle login requests."""
-
-        # Handle CORS preflight
-        if request.method == 'OPTIONS':
-            response = jsonify({'status': 'ok'})
-            response.headers['Access-Control-Allow-Origin'] = '*'
-            response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-            response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-            return response
 
         try:
             # Try to parse JSON

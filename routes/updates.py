@@ -7,7 +7,6 @@ from flask import request
 from managers.auth_manager import require_auth
 from utils.apt_requirements import package_names, parse_apt_requirements, pinned_versions
 from utils.mounts import remount_readonly
-import hashlib
 import json
 import os
 import re
@@ -489,6 +488,66 @@ def _flag_pillow_rebuild(project_dir, before, emit):
     emit('Pillow will be rebuilt from source after restart ('
          + ', '.join(moved) + ' changed)', header=True)
     return moved
+
+
+ROOT_LIB = '/usr/local/lib/mempaper'
+REFRESH_WRAPPER = '/usr/local/bin/mempaper-refresh-permissions'
+
+
+def root_helpers_stale(project_dir):
+    """True when root's copies of the helper files differ from this checkout.
+
+    tools/root_files.txt lists them. Comparing contents rather than releases
+    also catches a device that missed an earlier refresh.
+    """
+    try:
+        with open(os.path.join(project_dir, 'tools', 'root_files.txt'), encoding='utf-8') as f:
+            paths = [ln.strip() for ln in f if ln.strip() and not ln.startswith('#')]
+        for path in paths:
+            with open(os.path.join(project_dir, path), 'rb') as ours, \
+                 open(os.path.join(ROOT_LIB, path), 'rb') as roots:
+                if ours.read() != roots.read():
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def refresh_root_helpers(project_dir, translations, emit):
+    """Bring the sudo wrappers, grants and root-owned scripts to this release.
+
+    Root accepts them only from a signed release tag and refuses to go back to
+    an older one (tools/verify_release.py), so this can fail on a fork, an
+    untagged checkout or a downgrade. The update goes on with the helpers that
+    are installed, and the log says what to run over SSH.
+
+    Skipped when nothing differs: rewriting /etc on every update costs writes
+    on devices that keep / read-only. Returns True when the helpers are current.
+    """
+    if not root_helpers_stale(project_dir):
+        return True
+    if os.path.exists(REFRESH_WRAPPER):
+        emit((translations or {}).get('refreshing_permissions',
+                                      'Refreshing helper scripts and sudo permissions...'),
+             header=True)
+        try:
+            subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'],
+                           timeout=10, capture_output=True)
+            proc = subprocess.Popen(['sudo', REFRESH_WRAPPER], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
+            for line in proc.stdout:
+                emit(_clean_line(line))
+            if proc.wait() == 0:
+                return True
+        except (subprocess.SubprocessError, OSError) as e:
+            emit(f'Warning: {e}')
+    # An absolute path and the account name: the checkout is in the service
+    # user's home, and that user cannot run this itself.
+    user = os.environ.get('USER', 'mempaper')
+    emit('Warning: helper scripts were not updated. If this version is the one you want, '
+         f'run over SSH as a user that can sudo: cd {project_dir} && '
+         f'sudo bash tools/install_permissions.sh {user}', header=True)
+    return False
 
 
 def _run_postinstall(wrapper, translations, emit):
@@ -1091,6 +1150,12 @@ def register(self):
                 )
                 _emit('update_output', {'line': self.translations.get('checked_out', 'Checked out {tag}').format(tag=tag), 'phase': 'git', 'header': True})
 
+                # Before anything below that runs as root: the Python upgrade, the
+                # apt reconcile and the post-install step all read root's copies
+                # of this release's files.
+                refresh_root_helpers(project_dir, self.translations,
+                                     _line_emitter(_emit, 'update_output', 'apt'))
+
                 # Check if the new release requires a different Python minor.
                 # The venv is bound to the installed minor — a mismatch means
                 # pip install will fail or install incompatible wheels.
@@ -1163,83 +1228,6 @@ def register(self):
                                 return
                     except (ValueError, OSError):
                         pass  # malformed file — ignore and proceed
-
-                # ── Refresh the sudo wrappers and sudoers set ───────────────
-                # tools/install_permissions.sh generates every helper this
-                # updater calls — mempaper-apt-install above all — plus the
-                # sudoers grants that make them reachable. When a release
-                # changes it, the device keeps running the previous generation
-                # until someone SSHes in as a sudo-capable user, which meant a
-                # release could ship a new grant to every device and the grant
-                # to none of them. Re-run it from here instead, and do it before
-                # the apt step below so the same update uses the new wrapper
-                # rather than the next one.
-                #
-                # Only when something actually changed: regenerating sudoers on
-                # every update is a write to /etc for no reason, and this runs
-                # on devices where / is remounted read-only between updates.
-                perms_wrapper = '/usr/local/bin/mempaper-refresh-permissions'
-
-                def _perms_stale():
-                    """True when the wrappers on disk did not come from this script.
-
-                    install_permissions.sh records its own hash when it runs, so
-                    the stamp says which revision produced what is installed.
-                    Comparing against that catches both cases: a release that
-                    changes the script, and a device that missed a refresh and
-                    would otherwise never be offered another. Comparing the file
-                    between two releases only caught the first, so a device that
-                    skipped one stayed behind for good - which is how devices
-                    ended up without the systemd unit that release installs.
-                    """
-                    script = os.path.join(project_dir, 'tools',
-                                          'install_permissions.sh')
-                    try:
-                        with open(script, 'rb') as fh:
-                            want = hashlib.sha256(fh.read()).hexdigest()
-                    except OSError:
-                        return True
-                    try:
-                        with open('/usr/local/bin/.mempaper-permissions-stamp') as fh:
-                            return fh.read().strip() != want
-                    except OSError:
-                        return True
-
-                perms_changed = _perms_stale()
-                if perms_changed and os.path.exists(perms_wrapper):
-                    _emit('update_output', {'line': self.translations.get('refreshing_permissions', 'Refreshing helper scripts and sudo permissions...'), 'phase': 'apt', 'header': True})
-                    try:
-                        subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], timeout=10, capture_output=True)
-                        proc = subprocess.Popen(
-                            ['sudo', perms_wrapper],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1
-                        )
-                        for line in proc.stdout:
-                            _emit('update_output', {'line': _clean_line(line), 'phase': 'apt'})
-                        proc.wait()
-                        if proc.returncode != 0:
-                            _emit('update_output', {'line': f'Warning: permissions refresh exited {proc.returncode} — some helpers may be stale', 'phase': 'apt', 'header': True})
-                    except Exception as perm_err:
-                        _emit('update_output', {'line': f'Warning: {perm_err}', 'phase': 'apt'})
-                elif perms_changed:
-                    # The device predates the refresh wrapper. It cannot install
-                    # the wrapper from here — that needs root — so this is the
-                    # one remaining case that still wants an SSH session, and it
-                    # happens exactly once per device.
-                    # Absolute path and a cd, because neither is guessable from
-                    # an admin shell: install.sh *moves* the repo into the
-                    # service user's home, so it is not under the admin's ~, and
-                    # the service user cannot run this at all — it is a system
-                    # account with no password and no sudo-group membership, and
-                    # the scoped sudoers set grants specific commands, not bash.
-                    _user = os.environ.get('USER', 'mempaper')
-                    _emit('update_output', {
-                        'line': f'Helper scripts changed in this release but {perms_wrapper} is not installed yet. '
-                                f'Over SSH, as a user that can sudo, run once: '
-                                f'cd {project_dir} && sudo bash tools/install_permissions.sh {_user} '
-                                f'— future releases will apply themselves.',
-                        'phase': 'apt', 'header': True})
 
                 # Install apt dependencies when the declared set changed, or when
                 # anything it declares is not actually on the device.

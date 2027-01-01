@@ -367,7 +367,12 @@ To **add a new OS** (e.g. Forky/Debian 14): add `forky=14` to the file and push.
 
 ### Step 3 — Push a release
 
-Tag and push normally. When users update via the web UI:
+Tag and push normally, with a **signed** tag (`git tag -s`) named `vX.Y.Z`. Devices
+refuse the root helper files of a release without a valid signature; see
+[Root runs only its own files](SECURITY_GUIDE.md#root-runs-only-its-own-files).
+A script that root runs must be listed in `tools/root_files.txt`.
+
+When users update via the web UI:
 
 1. The update flow reads `tools/python_version` and detects a mismatch with the running interpreter
 2. Runs `sudo /usr/local/bin/mempaper-upgrade-python` (a scoped wrapper installed by `install_permissions.sh`)

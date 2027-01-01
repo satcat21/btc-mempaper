@@ -612,9 +612,8 @@ Shows block height, mempool status, meme count, service uptime and display info
 on SSH login, and installs the same script as a `mempaper` command:
 
 ```bash
-sudo chmod +x tools/mempaper-motd.sh
-sudo ln -sf /home/mempaper/btc-mempaper/tools/mempaper-motd.sh /etc/profile.d/mempaper-motd.sh
-sudo ln -sf /home/mempaper/btc-mempaper/tools/mempaper-motd.sh /usr/local/bin/mempaper
+sudo ln -sf /usr/local/lib/mempaper/tools/mempaper-motd.sh /etc/profile.d/mempaper-motd.sh
+sudo ln -sf /usr/local/lib/mempaper/tools/mempaper-motd.sh /usr/local/bin/mempaper
 ```
 
 ---

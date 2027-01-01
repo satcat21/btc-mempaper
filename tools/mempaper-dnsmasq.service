@@ -13,7 +13,10 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/dnsmasq --no-daemon --conf-file=__PROJECT_DIR__/cache/mempaper-captive-dns.conf
+# mempaper writes the config as its own user; this hands over a checked copy.
+ExecStartPre=/usr/local/bin/mempaper-hotspot-config dnsmasq
+ExecStart=/usr/sbin/dnsmasq --no-daemon --conf-file=/run/mempaper-hotspot/dnsmasq.conf
+ExecStopPost=-/usr/bin/rm -f /run/mempaper-hotspot/dnsmasq.conf
 Restart=on-failure
 RestartSec=2
 StandardOutput=journal

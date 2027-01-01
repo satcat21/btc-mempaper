@@ -433,6 +433,22 @@ class RecoveryMixin:
         self._disable_cloudinit_network_config()
         self._write_wlan0_unmanaged_override()
 
+    def _write_net_override(self, name, path, content):
+        """Write one of the two config files a WiFi reset needs, as root.
+
+        The wrapper holds the contents itself and takes only the name. Where it
+        is not installed, the sudoers set still has the grants for writing the
+        file directly.
+        """
+        wrapper = '/usr/local/bin/mempaper-net-override'
+        if os.path.exists(wrapper):
+            return subprocess.run(['sudo', wrapper, name],
+                                  capture_output=True, text=True, timeout=10)
+        subprocess.run(['sudo', 'mkdir', '-p', os.path.dirname(path)],
+                       capture_output=True, timeout=10)
+        return subprocess.run(['sudo', 'tee', path], input=content,
+                              capture_output=True, text=True, timeout=10)
+
     def _disable_cloudinit_network_config(self):
         """Stop cloud-init from re-applying network config (incl. saved WiFi) on every boot.
 
@@ -444,14 +460,9 @@ class RecoveryMixin:
         above is silently undone by cloud-init on the very next boot, before
         _has_saved_wifi_connections() ever gets a chance to see "no networks".
         """
-        conf_dir  = '/etc/cloud/cloud.cfg.d'
-        conf_path = f'{conf_dir}/99-disable-network-config.cfg'
-        subprocess.run(['sudo', 'mkdir', '-p', conf_dir], capture_output=True, timeout=10)
-        r = subprocess.run(
-            ['sudo', 'tee', conf_path],
-            input='network: {config: disabled}\n',
-            capture_output=True, text=True, timeout=10,
-        )
+        r = self._write_net_override(
+            'cloud-init-off', '/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg',
+            'network: {config: disabled}\n')
         if r.returncode == 0:
             print('🧹 Disabled cloud-init network re-application (WiFi clear survives reboot now)')
         else:
@@ -472,16 +483,12 @@ class RecoveryMixin:
 
     def _write_wlan0_unmanaged_override(self):
         """Mark wlan0 unmanaged for NetworkManager, effective next reboot."""
-        conf_dir = os.path.dirname(self._WLAN0_UNMANAGED_CONF)
         was_readonly = self._is_root_readonly()
         if was_readonly:
             subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
-        subprocess.run(['sudo', 'mkdir', '-p', conf_dir], capture_output=True, timeout=10)
-        r = subprocess.run(
-            ['sudo', 'tee', self._WLAN0_UNMANAGED_CONF],
-            input='[keyfile]\nunmanaged-devices=interface-name:wlan0\n',
-            capture_output=True, text=True, timeout=10,
-        )
+        r = self._write_net_override(
+            'wlan0-unmanaged', self._WLAN0_UNMANAGED_CONF,
+            '[keyfile]\nunmanaged-devices=interface-name:wlan0\n')
         if was_readonly:
             from utils.mounts import remount_readonly
             remount_readonly('/')

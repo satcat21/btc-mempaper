@@ -6,29 +6,17 @@ from managers.auth_manager import request_is_https
 from flask import request
 from flask import send_file
 from werkzeug.utils import safe_join
-import traceback
 
 
 def register(self):
     """Register the static assets routes."""
-    # Add CORS headers to all responses (MUST BE FIRST)
     @self.app.after_request
-    def add_cors_headers(response):
-        """Add CORS headers to allow cross-origin requests."""
-        try:
-            # Get the origin from the request, or use wildcard if not present
-            origin = request.headers.get('Origin')
-            if origin:
-                response.headers['Access-Control-Allow-Origin'] = origin
-                response.headers['Access-Control-Allow-Credentials'] = 'true'
-            else:
-                response.headers['Access-Control-Allow-Origin'] = '*'
-            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
-            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
-        except Exception as e:
-            print(f"❌ Error adding CORS headers: {type(e).__name__}: {str(e)}")
-            traceback.print_exc()
+    def add_response_headers(response):
+        """Add the cache policy and security headers to every response.
 
+        No CORS headers: the pages and the API share one origin, and allowing
+        others would let any website open on the LAN read from this device.
+        """
         # Code (JS, CSS) is revalidated on every load; icons and fonts are
         # cached for 24 hours. The URLs carry no version, so a day-long cache
         # kept running the previous release's scripts against the updated

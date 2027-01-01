@@ -1,0 +1,23 @@
+# Files of a release that root runs or installs from.
+#
+# install_permissions.sh copies them to /usr/local/lib/mempaper, owned by root,
+# and everything sudo can reach uses those copies. The checkout belongs to the
+# service user, so a script root ran from there would be a way to become root.
+#
+# One path per line, relative to the repository. A file that one of these reads
+# or runs has to be listed as well.
+apt-requirements.txt
+pubkey.asc
+tools/90-mempaper-wifi.rules
+tools/install_permissions.sh
+tools/mempaper-apt@.service
+tools/mempaper-build.service
+tools/mempaper-dnsmasq.service
+tools/mempaper-hostapd.service
+tools/mempaper-motd.sh
+tools/postinstall.sh
+tools/python_version
+tools/root_files.txt
+tools/setup_swap.sh
+tools/upgrade_python.sh
+tools/verify_release.py

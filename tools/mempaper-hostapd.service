@@ -13,7 +13,10 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/hostapd __PROJECT_DIR__/cache/mempaper-hostapd.conf
+# mempaper writes the config as its own user; this hands over a checked copy.
+ExecStartPre=/usr/local/bin/mempaper-hotspot-config hostapd
+ExecStart=/usr/sbin/hostapd /run/mempaper-hotspot/hostapd.conf
+ExecStopPost=-/usr/bin/rm -f /run/mempaper-hotspot/hostapd.conf
 Restart=on-failure
 RestartSec=2
 StandardOutput=journal

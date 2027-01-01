@@ -1377,9 +1377,10 @@ else
 fi
 
 # ── SSH login overview (MOTD) ─────────────────────────────────────────────────
-MOTD_SCRIPT="${SCRIPT_DIR}/tools/mempaper-motd.sh"
+# The root-owned copy from install_permissions.sh: this runs in every admin's
+# login shell, so the service user must not be able to edit it.
+MOTD_SCRIPT="/usr/local/lib/mempaper/tools/mempaper-motd.sh"
 MOTD_LINK="/etc/profile.d/mempaper-motd.sh"
-sudo chmod +x "$MOTD_SCRIPT"
 if sudo ln -sf "$MOTD_SCRIPT" "$MOTD_LINK" 2>/dev/null; then
     ok "SSH login overview installed (${MOTD_LINK})"
 else
