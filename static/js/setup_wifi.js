@@ -99,31 +99,14 @@ function validateForm() {
     var adminConfirm  =  document.getElementById('admin-confirm').value   || '';
     var confirmHint   =  document.getElementById('admin-confirm-hint');
 
-    var valid = true;
-
-    if (username.length < 3) valid = false;
-    if (!_pwRules(adminPassword).every(function(r) { return r.ok; })) valid = false;
-
-    // Password match check (only show mismatch when confirm field has input)
-    if (adminConfirm.length > 0 && adminPassword !== adminConfirm) {
-        valid = false;
-        if (confirmHint) {
-            confirmHint.textContent = t('setup_admin_passwords_no_match') || 'Passwords do not match';
-            confirmHint.style.display = 'block';
-        }
-    } else if (adminConfirm.length > 0 && adminPassword === adminConfirm) {
-        if (confirmHint) {
-            confirmHint.textContent = '';
-            confirmHint.style.display = 'none';
-        }
-    } else {
-        // Confirm empty — still invalid but don't show mismatch hint
-        if (adminConfirm.length === 0) valid = false;
-        if (confirmHint) {
-            confirmHint.textContent = '';
-            confirmHint.style.display = 'none';
-        }
+    // An empty confirmation is not valid yet, but no mismatch either
+    var mismatch = adminConfirm.length > 0 && adminPassword !== adminConfirm;
+    if (confirmHint) {
+        confirmHint.textContent = mismatch ? t('setup_admin_passwords_no_match') || 'Passwords do not match' : '';
+        confirmHint.style.display = mismatch ? 'block' : 'none';
     }
+    var valid = username.length >= 3 && adminConfirm === adminPassword
+        && _pwRules(adminPassword).every(function(r) { return r.ok; });
 
     connectBtn.disabled = !valid;
 }
@@ -310,6 +293,31 @@ function pollConnectStatus(progress) {
     });
 }
 
+// Creates the admin account while the page asks for one, which it does only on
+// the first setup. Throws an error with the message to show.
+async function createFirstAdmin() {
+    const adminSection = document.getElementById('admin-setup-section');
+    if (!adminSection || adminSection.style.display === 'none') return;
+
+    const username = (document.getElementById('admin-username').value || '').trim();
+    const password = document.getElementById('admin-password').value || '';
+    const confirmed = document.getElementById('admin-confirm').value || '';
+    if (!username) throw new Error('Please enter an admin username.');
+    if (username.length < 3) throw new Error('Username must be at least 3 characters.');
+    if (!_pwRules(password).every(r => r.ok)) {
+        throw new Error(t('password_too_short') || 'Password must be at least 16 characters');
+    }
+    if (password !== confirmed) throw new Error(t('passwords_do_not_match') || 'Passwords do not match');
+
+    const res = await fetch('/api/setup/create_admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, confirm_password: confirmed }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to create admin user');
+}
+
 async function connectWifi() {
     const ssidSelection = getSelectedSsid();
     const ssid = ssidSelection.ssid;
@@ -321,50 +329,12 @@ async function connectWifi() {
         return;
     }
 
-    // --- Admin account creation (first-time only) ---
-    const adminSection = document.getElementById('admin-setup-section');
-    if (adminSection && adminSection.style.display !== 'none') {
-        const username       = (document.getElementById('admin-username').value  || '').trim();
-        const adminPassword  =  document.getElementById('admin-password').value  || '';
-        const adminConfirm   =  document.getElementById('admin-confirm').value   || '';
-
-        if (!username) {
-            setMessage('Please enter an admin username.', true);
-            return;
-        }
-        if (username.length < 3) {
-            setMessage('Username must be at least 3 characters.', true);
-            return;
-        }
-        if (!_pwRules(adminPassword).every(function(r) { return r.ok; })) {
-            setMessage(t('password_too_short') || 'Password must be at least 16 characters', true);
-            return;
-        }
-        if (adminPassword !== adminConfirm) {
-            setMessage(t('passwords_do_not_match') || 'Passwords do not match', true);
-            return;
-        }
-
-        try {
-            const adminRes = await fetch('/api/setup/create_admin', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    username,
-                    password:         adminPassword,
-                    confirm_password: adminConfirm,
-                }),
-            });
-            const adminData = await adminRes.json().catch(() => ({}));
-            if (!adminRes.ok || !adminData.success) {
-                throw new Error(adminData.message || 'Failed to create admin user');
-            }
-        } catch (e) {
-            setMessage(e.message || 'Admin account creation failed', true);
-            return;
-        }
+    try {
+        await createFirstAdmin();
+    } catch (e) {
+        setMessage(e.message || 'Admin account creation failed', true);
+        return;
     }
-    // --- End admin creation ---
 
     const connectBtn = document.getElementById('connect-button');
     connectBtn.disabled = true;
@@ -374,17 +344,12 @@ async function connectWifi() {
 
     try {
         const language = (document.getElementById('language-select') || {}).value || 'en';
-        let res;
-        try {
-            res = await fetch('/api/setup/wifi/connect', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ssid, password, hidden, language }),
-            });
-        } catch (e) {
-            // If even this request fails the hotspot may already be down — still poll
-        }
-
+        // If even this request fails the hotspot may already be down — still poll
+        const res = await fetch('/api/setup/wifi/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ssid, password, hidden, language }),
+        }).catch(() => null);
         if (res && !res.ok) {
             const data = await res.json().catch(() => ({}));
             throw new Error(data.message || 'Request failed');

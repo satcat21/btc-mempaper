@@ -545,93 +545,62 @@ function _reloadAfterRestart(tag, isReboot) {
 // Rebuild HTML for info_text fields that contain multiple translation strings.
 // Called from setLanguage() so the HTML reflects the newly selected language.
 function _buildInfoHtml(builder, t) {
-    if (builder === 'donation_webhook') {
-        const title  = t['webhook_options_title']      || 'Choose how to receive donations:';
-        const aTitle = t['webhook_option_a_title']     || 'Option A — Direct webhook';
-        const aSub   = t['webhook_option_a_subtitle']  || '(same network)';
-        const aDesc  = t['webhook_option_a_desc']      || 'In LNbits open <em>Pay Links</em> &rarr; <em>New Pay Link</em> &rarr; <em>Advanced options</em> &rarr; <em>Webhook URL</em> and enter:';
-        const aNote  = t['webhook_option_a_note']      || 'Click to copy &middot; Only works if mempaper is reachable from your wallet server.';
-        const bTitle = t['webhook_option_b_title']     || 'Option B — Self-hosted webhook-tester';
-        const bSub   = t['webhook_option_b_subtitle']  || '(works over the internet)';
-        const bStep1 = t['webhook_option_b_step1']     || 'Deploy <a href="https://github.com/satcat21/event-hub" target="_blank" style="color:inherit">event-hub</a> on a server reachable from the internet.';
-        const bStep2 = t['webhook_option_b_step2']     || 'Create a session — note the token UUID. Set the LNbits Webhook URL to <code>https://your-host/{token}</code>.';
-        const bStep3 = t['webhook_option_b_step3']     || 'Paste the full WebSocket URL (e.g. <code>wss://your-host/ws/{token}</code>) in the field below.';
+    if (builder !== 'donation_webhook') return '';
+    const cfg = window.currentConfig || {};
+    return `<div style="margin-bottom:8px"><strong>${t.webhook_options_title || 'Choose how to receive donations:'}</strong></div>`
+        + _directWebhookHtml(cfg.donation_webhook_token || '', t)
+        + _webhookRelayHtml((cfg.webhook_relay_ws_url || '').trim(), t);
+}
 
-        const cfg = window.currentConfig || window.configData || {};
-        const origin = window.location.origin;
-        const webhookToken = cfg.donation_webhook_token || '';
+const _WEBHOOK_ACTIVE_BADGE = '<span style="font-size:.75em;font-weight:600;color:#22c55e;border:1px solid #22c55e;border-radius:4px;padding:1px 6px;vertical-align:middle;margin-left:6px">Active</span>';
 
-        // Derive LAN IP URL when it differs from the current hostname (same-LAN setup)
-        const lanIp = window._mpaLanIp || '';
-        const curHostname = window.location.hostname;
-        const portStr = window.location.port ? `:${window.location.port}` : '';
-        const lanOrigin = lanIp && lanIp !== curHostname
-            ? `${window.location.protocol}//${lanIp}${portStr}` : '';
+function _copyableUrlHtml(url, label) {
+    const display = label ? `<span style="font-size:.75em;opacity:.6;margin-right:5px">${label}</span>` : '';
+    return `<div style="margin-top:4px">${display}<code class="info-copyable" onclick="navigator.clipboard.writeText(this.textContent).then(()=>this.classList.add('copied'))" title="Click to copy">${_escHtml(url)}</code></div>`;
+}
 
-        // Derive the LNbits HTTP URL for Option B from the configured WebSocket URL:
-        // wss://host/ws/{token}  →  https://host/{token}
-        const relayWsUrl = (cfg.webhook_relay_ws_url || '').trim();
-        const optionBActive = !!relayWsUrl;
-        const optionBLnbitsUrl = relayWsUrl
-            ? relayWsUrl.replace(/^wss?:\/\//, 'https://').replace(/\/ws\//, '/')
-            : '';
-
-        const copySnippet = (url, label) => {
-            const display = label ? `<span style="font-size:.75em;opacity:.6;margin-right:5px">${label}</span>` : '';
-            return `<div style="margin-top:4px">${display}<code class="info-copyable" onclick="navigator.clipboard.writeText(this.textContent).then(()=>this.classList.add('copied'))" title="Click to copy">${url}</code></div>`;
-        };
-
-        const activeBadge = `<span style="font-size:.75em;font-weight:600;color:#22c55e;border:1px solid #22c55e;border-radius:4px;padding:1px 6px;vertical-align:middle;margin-left:6px">Active</span>`;
-
-        let html = `<div style="margin-bottom:8px"><strong>${title}</strong></div>`;
-
-        // Option A — always shown; token makes URL unguessable and secure
-        html += `<div style="border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:10px 12px;margin-bottom:10px">`;
-        html += `<div style="font-weight:600;margin-bottom:4px">${aTitle} <small style="opacity:.65;font-weight:400">${aSub}</small>`;
-        if (webhookToken) html += activeBadge;
-        html += `</div>`;
-        html += `<div style="margin-bottom:6px;font-size:.9em">${aDesc}</div>`;
-
-        if (webhookToken) {
-            const domainUrl = `${origin}/api/donation-webhook/${webhookToken}`;
-            const aLanLabel = t['webhook_option_a_lan_label'] || 'LAN (same network):';
-            const aDomainLabel = t['webhook_option_a_domain_label'] || 'Domain / internet:';
-            if (lanOrigin) {
-                // Show both: domain URL and LAN IP URL
-                const lanUrl = `${lanOrigin}/api/donation-webhook/${webhookToken}`;
-                html += copySnippet(lanUrl, aLanLabel);
-                html += copySnippet(domainUrl, aDomainLabel);
-            } else {
-                html += copySnippet(domainUrl);
-            }
-        } else {
-            // Token not yet generated — service restart needed
-            const noToken = t['webhook_no_token'] || 'Token not yet generated. Restart the mempaper service to generate it.';
-            html += `<div style="font-size:.85em;color:var(--danger,#ef4444);margin:4px 0">${noToken}</div>`;
-        }
-
-        html += `<div style="font-size:.8em;opacity:.6;margin-top:6px">${aNote}</div>`;
-        html += `</div>`;
-
-        // Option B
-        html += `<div style="border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:10px 12px">`;
-        html += `<div style="font-weight:600;margin-bottom:6px">${bTitle} <small style="opacity:.65;font-weight:400">${bSub}</small>`;
-        if (optionBActive) html += activeBadge;
-        html += `</div>`;
-        if (optionBActive) {
-            const checkIcon = `<span style="display:inline-block;width:14px;height:14px;background-color:#22c55e;-webkit-mask-image:url('/static/icons/check.svg');mask-image:url('/static/icons/check.svg');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:-2px;margin-right:4px"></span>`;
-            const bConfigured = t['webhook_option_b_configured'] || 'Relay configured — use this URL in LNbits:';
-            html += `<div style="margin-bottom:6px;font-size:.9em">${checkIcon}${bConfigured}</div>`;
-            html += copySnippet(optionBLnbitsUrl);
-        } else {
-            html += `<ol style="margin:0;padding-left:1.4em;font-size:.9em;line-height:1.7">`;
-            html += `<li>${bStep1}</li><li>${bStep2}</li><li>${bStep3}</li>`;
-            html += `</ol>`;
-        }
-        html += `</div>`;
-        return html;
+// The token makes the URL unguessable, so this option is always shown.
+function _directWebhookHtml(token, t) {
+    const { origin, protocol, hostname, port } = window.location;
+    const path = `/api/donation-webhook/${token}`;
+    const lanIp = window._mpaLanIp || '';
+    let urls;
+    if (!token) {
+        urls = `<div style="font-size:.85em;color:var(--danger,#ef4444);margin:4px 0">${t.webhook_no_token || 'Token not yet generated. Restart the mempaper service to generate it.'}</div>`;
+    } else if (lanIp && lanIp !== hostname) {
+        urls = _copyableUrlHtml(`${protocol}//${lanIp}${port ? ':' + port : ''}${path}`, t.webhook_option_a_lan_label || 'LAN (same network):')
+            + _copyableUrlHtml(origin + path, t.webhook_option_a_domain_label || 'Domain / internet:');
+    } else {
+        urls = _copyableUrlHtml(origin + path);
     }
-    return '';
+    return '<div style="border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:10px 12px;margin-bottom:10px">'
+        + `<div style="font-weight:600;margin-bottom:4px">${t.webhook_option_a_title || 'Option A — Direct webhook'} <small style="opacity:.65;font-weight:400">${t.webhook_option_a_subtitle || '(same network)'}</small>${token ? _WEBHOOK_ACTIVE_BADGE : ''}</div>`
+        + `<div style="margin-bottom:6px;font-size:.9em">${t.webhook_option_a_desc || 'In LNbits open <em>Pay Links</em> &rarr; <em>New Pay Link</em> &rarr; <em>Advanced options</em> &rarr; <em>Webhook URL</em> and enter:'}</div>`
+        + urls
+        + `<div style="font-size:.8em;opacity:.6;margin-top:6px">${t.webhook_option_a_note || 'Click to copy &middot; Only works if mempaper is reachable from your wallet server.'}</div>`
+        + '</div>';
+}
+
+function _webhookRelayHtml(relayWsUrl, t) {
+    let body;
+    if (relayWsUrl) {
+        // wss://host/ws/{token}  →  https://host/{token}
+        const lnbitsUrl = relayWsUrl.replace(/^wss?:\/\//, 'https://').replace(/\/ws\//, '/');
+        const checkIcon = `<span style="display:inline-block;width:14px;height:14px;background-color:#22c55e;-webkit-mask-image:url('/static/icons/check.svg');mask-image:url('/static/icons/check.svg');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:-2px;margin-right:4px"></span>`;
+        body = `<div style="margin-bottom:6px;font-size:.9em">${checkIcon}${t.webhook_option_b_configured || 'Relay configured — use this URL in LNbits:'}</div>`
+            + _copyableUrlHtml(lnbitsUrl);
+    } else {
+        const steps = [
+            t.webhook_option_b_step1 || 'Deploy <a href="https://github.com/satcat21/event-hub" target="_blank" style="color:inherit">event-hub</a> on a server reachable from the internet.',
+            t.webhook_option_b_step2 || 'Create a session — note the token UUID. Set the LNbits Webhook URL to <code>https://your-host/{token}</code>.',
+            t.webhook_option_b_step3 || 'Paste the full WebSocket URL (e.g. <code>wss://your-host/ws/{token}</code>) in the field below.',
+        ];
+        body = `<ol style="margin:0;padding-left:1.4em;font-size:.9em;line-height:1.7">${steps.map(step => `<li>${step}</li>`).join('')}</ol>`;
+    }
+    return '<div style="border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:10px 12px">'
+        + `<div style="font-weight:600;margin-bottom:6px">${t.webhook_option_b_title || 'Option B — Self-hosted webhook-tester'} <small style="opacity:.65;font-weight:400">${t.webhook_option_b_subtitle || '(works over the internet)'}</small>${relayWsUrl ? _WEBHOOK_ACTIVE_BADGE : ''}</div>`
+        + body
+        + '</div>';
 }
 
 // Apply a language switch without page reload — fully synchronous, no network request.
@@ -1011,11 +980,11 @@ function getConfigSocket() {
                     .then(r => r.json())
                     .then(h => {
                         window._restartPending = { oldStarted: h.started, tag: data.tag };
-                        _showRestartCountdown(title, data.estimated_seconds || 25, data.tag, null, null, h.started);
+                        _showRestartCountdown(title, data.estimated_seconds || 25, { updateTag: data.tag, oldStarted: h.started });
                     })
                     .catch(() => {
                         window._restartPending = { oldStarted: null, tag: data.tag };
-                        _showRestartCountdown(title, data.estimated_seconds || 25, data.tag);
+                        _showRestartCountdown(title, data.estimated_seconds || 25, { updateTag: data.tag });
                     });
             });
         } else {

@@ -246,342 +246,202 @@ function _renderCategorySection(category, section) {
     delete section.dataset.lazy;
     window._lazySectionRenderMap?.delete(category.id);
 
-        const title = document.createElement('div');
-        title.className = 'section-title';
+    const toggleKey = getSectionToggleKey(category.id);
+    section.appendChild(_createSectionTitle(category, section, toggleKey));
 
-        // Handle icon: if it's a path (starts with /), create an img tag, otherwise use as text
-        let iconHtml;
-        if (category.icon && category.icon.startsWith('/')) {
-            iconHtml = `<img src="${category.icon}" alt="${category.label}" class="section-icon" style="width: 24px; height: 24px; margin-right: 10px; vertical-align: middle; transform: translateY(-2px);">`;
-        } else {
-            iconHtml = category.icon || '';
-        }
+    let advanced = null;
+    const addAdvanced = (...elements) => {
+        advanced ??= _createAdvancedContainer();
+        advanced.querySelector('.advanced-section-content').append(...elements);
+    };
+    _addSectionFields(category.id, section, toggleKey, addAdvanced);
+    _addSectionExtras(category.id, section, addAdvanced);
+    if (PREVIEW_SECTIONS[category.id]) _addSectionPreview(category.id, section);
+    if (advanced) section.appendChild(advanced);
 
-        const titleText = document.createElement('span');
-        titleText.innerHTML = `${iconHtml} ${category.label}`;
-        title.appendChild(titleText);
+    if (section.childElementCount === 1 && !toggleKey) {
+        document.querySelector(`.section-nav-pill[data-target="${section.id}"]`)?.remove();
+        section.remove();
+    }
+}
 
-        const enableToggleKey = getSectionToggleKey(category.id);
-        if (enableToggleKey) {
-            const toggleContainer = document.createElement('div');
-            toggleContainer.className = 'section-toggle';
+function _createSectionTitle(category, section, toggleKey) {
+    const title = document.createElement('div');
+    title.className = 'section-title';
+    // An icon is either the path of an image or text.
+    const icon = category.icon?.startsWith('/')
+        ? `<img src="${category.icon}" alt="${category.label}" class="section-icon" style="width: 24px; height: 24px; margin-right: 10px; vertical-align: middle; transform: translateY(-2px);">`
+        : category.icon || '';
+    const titleText = document.createElement('span');
+    titleText.innerHTML = `${icon} ${category.label}`;
+    title.appendChild(titleText);
+    if (toggleKey) title.appendChild(_createSectionToggle(toggleKey, section));
+    return title;
+}
 
-            const toggleSwitch = document.createElement('div');
-            toggleSwitch.className = 'section-toggle-switch';
-            toggleSwitch.setAttribute('data-toggle-key', enableToggleKey);
-            toggleSwitch.setAttribute('data-config-key', enableToggleKey);
+/** The switch in a section's title that turns its block on and off. */
+function _createSectionToggle(key, section) {
+    const toggle = document.createElement('div');
+    toggle.className = 'section-toggle-switch';
+    toggle.dataset.toggleKey = key;
+    toggle.dataset.configKey = key;
+    toggle.getValue = () => toggle.classList.contains('enabled');
 
-            // Add getValue method for compatibility with form collection
-            toggleSwitch.getValue = function() {
-                return toggleSwitch.classList.contains('enabled');
-            };
+    const show = (on) => {
+        toggle.classList.toggle('enabled', on);
+        section.classList.toggle('section-disabled', !on);
+    };
+    show(!!currentConfig[key]);
 
-            // Set initial state
-            const isEnabled = currentConfig[enableToggleKey];
-            if (isEnabled) {
-                toggleSwitch.classList.add('enabled');
+    toggle.addEventListener('click', async () => {
+        const on = !toggle.getValue();
+        if (on && _revealsAddresses(key) && _isPublicMempool() && !await _showPrivacyWarning()) return;
+        show(on);
+        currentConfig[key] = on;
+    });
+
+    const container = document.createElement('div');
+    container.className = 'section-toggle';
+    container.appendChild(toggle);
+    return container;
+}
+
+// Whether turning this on sends the user's addresses to the mempool instance.
+function _revealsAddresses(toggleKey) {
+    if (toggleKey === 'show_wallet_balances_block') return true;
+    return toggleKey === 'show_bitaxe_block'
+        && (currentConfig.block_reward_addresses_table || []).some(e => e.address?.trim());
+}
+
+function _addSectionFields(categoryId, section, toggleKey, addAdvanced) {
+    // The toggle is in the title. Fields without an order come last.
+    Object.entries(configSchema)
+        .filter(([key, field]) => field.category === categoryId && key !== toggleKey)
+        .sort(([, a], [, b]) => (a.order ?? 999) - (b.order ?? 999))
+        .forEach(([key, field]) => {
+            try {
+                const formGroup = createFormField(key, field, currentConfig[key]);
+                if (field.always_visible) formGroup.classList.add('form-group--always-visible');
+                if (field.advanced) addAdvanced(formGroup);
+                else section.appendChild(formGroup);
+            } catch (error) {
+                console.error(`Error creating field ${key}:`, error);
             }
-
-            toggleSwitch.addEventListener('click', async function() {
-                const newValue = !toggleSwitch.classList.contains('enabled');
-
-                // Privacy gate: warn when enabling wallet monitoring with a public mempool
-                if (newValue && enableToggleKey === 'show_wallet_balances_block' && _isPublicMempool()) {
-                    const accepted = await _showPrivacyWarning();
-                    if (!accepted) return; // user declined — keep toggle off
-                }
-
-                // Privacy gate: warn when enabling bitaxe stats with block reward addresses on a public mempool
-                if (newValue && enableToggleKey === 'show_bitaxe_block' && _isPublicMempool()) {
-                    const addrs = currentConfig.block_reward_addresses_table || [];
-                    if (addrs.length > 0 && addrs.some(e => e.address && e.address.trim())) {
-                        const accepted = await _showPrivacyWarning();
-                        if (!accepted) return;
-                    }
-                }
-
-                toggleSwitch.classList.toggle('enabled', newValue);
-
-                currentConfig[enableToggleKey] = newValue;
-
-                section.classList.toggle('section-disabled', !newValue);
-
-            });
-
-            toggleContainer.appendChild(toggleSwitch);
-            title.appendChild(toggleContainer);
-
-            // Set initial disabled state if needed
-            if (!isEnabled) {
-                section.classList.add('section-disabled');
-            }
-        }
-
-        section.appendChild(title);
-
-        const _previewCategories = ['price_stats', 'countdown', 'halving', 'network_stats', 'difficulty', 'bitaxe_stats', 'wallet_monitoring', 'donation'];
-        const _sectionColorKeys = {
-            price_stats:       ['color_btc_price_light',   'color_btc_price_dark'],
-            countdown:         ['color_countdown_light',   'color_countdown_dark'],
-            halving:           ['color_halving_light',     'color_halving_dark'],
-            network_stats:     ['color_network_light',     'color_network_dark'],
-            difficulty:        ['color_difficulty_light',  'color_difficulty_dark'],
-            bitaxe_stats:      ['color_bitaxe_stats_light','color_bitaxe_stats_dark'],
-            wallet_monitoring: ['color_wallets_light',     'color_wallets_dark'],
-            donation:          ['color_donation_light',    'color_donation_dark'],
-        };
-
-        let fieldsAdded = 0;
-        let advancedContainer = null;
-
-        // Add fields for this category (skip the enable/disable toggle as it's now in header)
-        // Sort by order property if present, otherwise preserve original order
-        const categoryFields = Object.entries(configSchema)
-            .filter(([key, field]) => field.category === category.id && key !== enableToggleKey)
-            .sort((a, b) => (a[1].order ?? 999) - (b[1].order ?? 999));
-        categoryFields.forEach(([key, field]) => {
-                try {
-                    const formGroup = createFormField(key, field, currentConfig[key]);
-                    if (field.always_visible) {
-                        formGroup.classList.add('form-group--always-visible');
-                    }
-
-                    if (field.advanced) {
-                        // Create collapsible advanced container on first advanced field
-                        if (!advancedContainer) {
-                            advancedContainer = _createAdvancedContainer();
-                        }
-                        advancedContainer.querySelector('.advanced-section-content').appendChild(formGroup);
-                    } else {
-                        section.appendChild(formGroup);
-                    }
-                    fieldsAdded++;
-                } catch (error) {
-                    console.error(`Error creating field ${key}:`, error);
-                }
         });
+}
 
-        // Append user credentials + SSH access into the General advanced section
-        if (category.id === 'general') {
-            if (!advancedContainer) {
-                advancedContainer = _createAdvancedContainer();
-                section.appendChild(advancedContainer);
-            }
-            const advancedContent = advancedContainer.querySelector('.advanced-section-content');
-            if (configCurrentUser) {
-                advancedContent.appendChild(createCurrentUserUsernameField());
-                advancedContent.appendChild(createCurrentUserPasswordField());
-                fieldsAdded += 2;
-            }
-            advancedContent.appendChild(createSshAccessSection());
-            // Last in the section, and the section is behind a fold: the one
-            // control here that destroys the device's contents should take
-            // some deliberate scrolling to reach.
-            advancedContent.appendChild(createFactoryResetSection());
-            fieldsAdded += 2;
+/** Parts of a section that are no settings. */
+function _addSectionExtras(categoryId, section, addAdvanced) {
+    if (categoryId === 'general') {
+        if (configCurrentUser) addAdvanced(createCurrentUserUsernameField(), createCurrentUserPasswordField());
+        // The reset is last in a section behind a fold: the one control here
+        // that destroys the device's contents should take some deliberate
+        // scrolling to reach.
+        addAdvanced(createSshAccessSection(), createFactoryResetSection());
+    } else if (categoryId === 'meme_management' || categoryId === 'opsec') {
+        addAdvanced(createScpSection(categoryId === 'opsec' ? 'opsec' : 'memes'));
+    } else if (categoryId === 'wifi') {
+        section.appendChild(createWifiSection());
+    } else if (categoryId === 'updates') {
+        section.append(createSoftwareUpdateSection(), createSystemUpdateSection(), createDeviceControlSection());
+    }
+}
+
+/** Rows of [color picker | preview card], one per theme, that follow the edits. */
+function _addSectionPreview(categoryId, section) {
+    const t = window.translations || {};
+    const { color, data: dataKey, refresh } = PREVIEW_SECTIONS[categoryId];
+    const wrapper = document.createElement('div');
+    wrapper.dataset.previewSection = categoryId;
+    wrapper.style.width = '100%';
+    section.appendChild(wrapper);
+
+    // The color fields move into the rows once, here. Updates only replace the
+    // cards next to them, so a field being typed in keeps its focus.
+    const slots = [
+        ['light', 'rgba(255,255,255,.04)', t.holiday_color_light_theme || 'Light Theme'],
+        ['dark',  'rgba(0,0,0,.04)',       t.holiday_color_dark_theme  || 'Dark Theme'],
+    ].map(([theme, background, themeLabel]) => {
+        const field = section.querySelector(`[data-config-key="${color}_${theme}"]`)?.closest('.form-group');
+        if (!field) return null;
+        const label = field.querySelector('.form-label');
+        if (label) label.textContent = `${label.textContent.trim()} (${themeLabel})`;
+        field.style.cssText += ';flex:1 1 0;min-width:0;';
+        const slot = document.createElement('div');
+        slot.className = `preview-card-${theme}`;
+        slot.style.cssText = 'flex:1 1 0;min-width:0;';
+        const row = document.createElement('div');
+        row.className = 'preview-color-row';
+        row.style.cssText = `margin-bottom:10px;padding:12px 14px;border-radius:8px;background:${background};`;
+        row.append(field, slot);
+        wrapper.appendChild(row);
+        return slot;
+    });
+
+    const update = () => {
+        const cards = _buildSectionPreview(categoryId);
+        slots.forEach((slot, i) => slot?.replaceChildren(cards[i]));
+        const data = window._previewData[dataKey];
+        if (data) window[refresh](data);
+    };
+    // Published so a setting in *another* section can refresh this one:
+    // number_format lives under General but repunctuates every figure.
+    (window._previewRefreshers ||= {})[categoryId] = update;
+    update();
+    _watchPreviewFields(section, update);
+}
+
+/** The field an event came from. It may fire on an element inside the field. */
+function _eventField(e) {
+    return e.target?.closest?.('[data-config-key]');
+}
+
+function _watchPreviewFields(section, update) {
+    let debounce = null;
+    section.addEventListener('change', (e) => {
+        const field = _eventField(e);
+        const key = field?.dataset.configKey;
+        if (!key) return;
+        window._pendingConfigOverrides[key] = _fieldValue(field);
+        // Leaving a color's text field: its value is recorded, and the card is
+        // redrawn with the next change.
+        if (e.target.type === 'text' && e.target.closest('.color-input-container')) return;
+        clearTimeout(debounce);
+        if (key === 'btc_price_currency' || key === 'wallet_balance_currency') {
+            _fetchPreviewCurrencies().finally(update);
+        } else {
+            update();
         }
+    }, true);
 
-        // The copy commands sit in an Advanced block under the image grid.
-        if (category.id === 'meme_management' || category.id === 'opsec') {
-            const advanced = document.createElement('div');
-            advanced.className = 'advanced-section';
+    // Dragging a color: delayed, to avoid excessive repaints.
+    section.addEventListener('input', (e) => {
+        const field = _eventField(e);
+        const key = field?.dataset.configKey;
+        if (!key?.startsWith('color_')) return;
+        window._pendingConfigOverrides[key] = _fieldValue(field);
+        // Not while the hex text field is being typed in. Some mobile browsers
+        // then also fire an event on the swatch, when its value is synced.
+        const textField = e.target.closest('.color-input-container')?.querySelector('input[type="text"]');
+        if (textField && (e.target === textField || document.activeElement === textField)) return;
+        clearTimeout(debounce);
+        debounce = setTimeout(update, 60);
+    }, true);
+}
 
-            const advToggle = document.createElement('div');
-            advToggle.className = 'advanced-section-toggle';
-            advToggle.innerHTML = `<span class="advanced-section-arrow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" fill="currentColor" class="advanced-chevron-icon"><path d="M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z"/></svg></span> ${window.translations?.advanced_settings || 'Advanced'}`;
-            advToggle.addEventListener('click', () => {
-                advanced.classList.toggle('advanced-section--open');
-            });
-
-            const advContent = document.createElement('div');
-            advContent.className = 'advanced-section-content';
-            advContent.appendChild(createScpSection(category.id === 'opsec' ? 'opsec' : 'memes'));
-
-            advanced.appendChild(advToggle);
-            advanced.appendChild(advContent);
-            section.appendChild(advanced);
-            fieldsAdded += 1;
-        }
-
-        // Populate the WiFi section
-        if (category.id === 'wifi') {
-            section.appendChild(createWifiSection());
-            fieldsAdded += 1;
-        }
-
-        if (category.id === 'updates') {
-            section.appendChild(createSoftwareUpdateSection());
-            section.appendChild(createSystemUpdateSection());
-            section.appendChild(createDeviceControlSection());
-            fieldsAdded += 3;
-        }
-
-
-        // Build side-by-side [color picker | preview card] rows for info sections.
-        // Color form-group elements are physically moved into the rows so the
-        // layout matches createDateColorGroup / createHolidayColorGroup.
-        if (_previewCategories.includes(category.id)) {
-            const _previewWrapper = document.createElement('div');
-            _previewWrapper.dataset.previewSection = category.id;
-            _previewWrapper.style.width = '100%';
-            section.appendChild(_previewWrapper);
-
-            // ── One-time layout setup ────────────────────────────────────────────
-            // Move the two color-picker form-groups into _previewWrapper ONCE,
-            // next to fixed slot divs that will hold the preview cards.
-            // Doing this here (not inside _reorganize) means form-groups are never
-            // detached during user interaction → no focus loss on mobile.
-            const colorKeys = _sectionColorKeys[category.id];
-            const _tr = window.translations || {};
-            if (colorKeys) {
-                const lel = section.querySelector(`[data-config-key="${colorKeys[0]}"]`);
-                const del = section.querySelector(`[data-config-key="${colorKeys[1]}"]`);
-                const lightFG = lel?.closest('.form-group') ?? null;
-                const darkFG  = del?.closest('.form-group') ?? null;
-                [
-                    [lightFG, 'rgba(255,255,255,.04)', _tr.holiday_color_light_theme || 'Light Theme', 'preview-card-light'],
-                    [darkFG,  'rgba(0,0,0,.04)',        _tr.holiday_color_dark_theme  || 'Dark Theme',  'preview-card-dark'],
-                ].forEach(([fg, rowBg, themeLabel, slotClass]) => {
-                    if (!fg) return;
-                    const formLabel = fg.querySelector('.form-label');
-                    if (formLabel) {
-                        // Store the schema base text on the label element so the suffix
-                        // can be reliably applied even if this block runs more than once.
-                        if (!formLabel.dataset.baseLabel) {
-                            formLabel.dataset.baseLabel = formLabel.textContent.trim();
-                        }
-                        formLabel.textContent = `${formLabel.dataset.baseLabel} (${themeLabel})`;
-                    }
-                    fg.style.cssText += ';flex:1 1 0;min-width:0;';
-                    const slot = document.createElement('div');
-                    slot.className = slotClass;
-                    slot.style.cssText = 'flex:1 1 0;min-width:0;';
-                    const row = document.createElement('div');
-                    row.className = 'preview-color-row';
-                    row.style.cssText = `margin-bottom:10px;padding:12px 14px;border-radius:8px;background:${rowBg};`;
-                    row.appendChild(fg);    // moved once — never touched again by _reorganize
-                    row.appendChild(slot);
-                    _previewWrapper.appendChild(row);
-                });
-            }
-
-            // ── _reorganize: only refreshes preview card content ─────────────────
-            // Fills (or replaces the inner content of) the slot divs above.
-            // Never removes or re-inserts form-groups → safe while typing.
-            const _reorganize = () => {
-                let built = null;
-                try { built = _buildSectionPreview(category.id, section); } catch(err) {}
-                const lightCard = built?.querySelector('.preview-theme-light');
-                const darkCard  = built?.querySelector('.preview-theme-dark');
-
-                if (lightCard || darkCard) {
-                    [['preview-card-light', lightCard], ['preview-card-dark', darkCard]].forEach(([cls, card]) => {
-                        if (!card) return;
-                        const slot = _previewWrapper.querySelector('.' + cls);
-                        if (slot) { slot.innerHTML = ''; slot.appendChild(card); }
-                    });
-                } else if (built) {
-                    // Fallback (no colorKeys): show preview without side-by-side layout.
-                    _previewWrapper.innerHTML = '';
-                    built.style.cssText = 'display:flex;gap:16px;margin:10px 0;flex-wrap:wrap;';
-                    _previewWrapper.appendChild(built);
-                }
-
-                // Re-apply live data (closures updated by _buildSectionPreview above).
-                const pd = window._previewData;
-                if (!pd) return;
-                const refreshMap = {
-                    price_stats:       [pd.price,     window._refreshPricePreview],
-                    bitaxe_stats:      [pd.bitaxe,    window._refreshBitaxePreview],
-                    wallet_monitoring: [pd.wallet,    window._refreshWalletPreview],
-                    donation:          [pd.donation,  window._refreshDonationPreview],
-                    countdown:         [pd.countdown, window._refreshCountdownPreview],
-                    halving:           [pd.halving,   window._refreshHalvingPreview],
-                    network_stats:     [pd.network,   window._refreshNetworkPreview],
-                    difficulty:        [pd.difficulty, window._refreshDifficultyPreview],
-                };
-                const entry = refreshMap[category.id];
-                if (entry && entry[0] && entry[1]) entry[1](entry[0]);
-            };
-
-            // Published so a setting in *another* section can refresh this one.
-            // number_format lives under General but repunctuates every figure in
-            // every preview card, and _reorganize is otherwise a closure that
-            // nothing outside this section can reach.
-            (window._previewRefreshers ||= {})[category.id] = _reorganize;
-
-            _reorganize();
-
-            let _previewDebounce = null;
-            // Structural changes (selects, toggles) → immediate rebuild.
-            // Walk up from e.target in case the event fires on an inner element
-            // (e.g. the hidden <input> inside a custom select container).
-            section.addEventListener('change', (e) => {
-                const keyEl = e.target?.dataset?.configKey
-                    ? e.target
-                    : e.target?.closest('[data-config-key]');
-                const key = keyEl?.dataset?.configKey;
-                if (!key) return;
-                const val = keyEl.getValue ? keyEl.getValue()
-                          : keyEl.type === 'checkbox' ? keyEl.checked
-                          : keyEl.type === 'number'   ? _numFieldValue(keyEl)
-                          : keyEl.value;
-                window._pendingConfigOverrides[key] = val;
-                // Text field blur in a color picker: skip _reorganize (same logic as input
-                // listener). The input listener already updated _pendingConfigOverrides live;
-                // _reorganize will run on the next swatch interaction or section change.
-                if (e.target.type === 'text' && e.target.closest('.color-input-container')) return;
-                clearTimeout(_previewDebounce);
-                if (key === 'btc_price_currency' || key === 'wallet_balance_currency') {
-                    const _cfg2 = { ...(window.currentConfig || {}), ...(window._pendingConfigOverrides || {}) };
-                    const _params = new URLSearchParams();
-                    _params.set('price_currency', _cfg2['btc_price_currency'] || 'USD');
-                    _params.set('wallet_currency', _cfg2['wallet_balance_currency'] || 'EUR');
-                    fetch('/api/config/preview-data?' + _params)
-                        .then(r => r.ok ? r.json() : null)
-                        .then(d => {
-                            if (d?.price) window._previewData.price = d.price;
-                            if (d?.wallet) window._previewData.wallet = d.wallet;
-                            _reorganize();
-                        })
-                        .catch(() => { _reorganize(); });
-                    return;
-                }
-                _reorganize();
-            }, true);
-
-            // Color drag → debounced rebuild to avoid excessive repaints.
-            section.addEventListener('input', (e) => {
-                const keyEl = e.target?.dataset?.configKey
-                    ? e.target
-                    : e.target?.closest('[data-config-key]');
-                const key = keyEl?.dataset?.configKey;
-                if (!key || !key.startsWith('color_')) return;
-                window._pendingConfigOverrides[key] = keyEl.getValue ? keyEl.getValue() : keyEl.value;
-                // Skip _reorganize while the user is actively typing in the hex text field.
-                // Also skip when the native color swatch fires an input event caused by the
-                // text↔swatch sync (some mobile browsers fire a synthetic input on the color
-                // input when its value is set programmatically while the text field has focus).
-                const container = e.target.closest('.color-input-container');
-                if (container) {
-                    if (e.target.type === 'text') return;
-                    const textEl = container.querySelector('input[type="text"]');
-                    if (textEl && document.activeElement === textEl) return;
-                }
-                clearTimeout(_previewDebounce);
-                _previewDebounce = setTimeout(_reorganize, 60);
-            }, true);
-        }
-
-        // Append advanced container at the very end — after preview rows and all other content
-        if (advancedContainer && !advancedContainer.parentElement) {
-            section.appendChild(advancedContainer);
-        }
-
-        if (fieldsAdded === 0 && !enableToggleKey) {
-            document.querySelector(`.section-nav-pill[data-target="${section.id}"]`)?.remove();
-            section.remove();
-        }
+/** Price and wallet total in the currencies chosen on the page. */
+async function _fetchPreviewCurrencies() {
+    const cfg = { ...(window.currentConfig || {}), ...(window._pendingConfigOverrides || {}) };
+    const params = new URLSearchParams({
+        price_currency: cfg.btc_price_currency || 'USD',
+        wallet_currency: cfg.wallet_balance_currency || 'EUR',
+    });
+    try {
+        const resp = await fetch('/api/config/preview-data?' + params);
+        const data = resp.ok ? await resp.json() : null;
+        if (data?.price) window._previewData.price = data.price;
+        if (data?.wallet) window._previewData.wallet = data.wallet;
+    } catch (_) { /* the cards keep what they show */ }
 }
 
 // Settings whose effect is not confined to their own section.
@@ -599,9 +459,7 @@ function _installGlobalPreviewListener() {
     if (window._globalPreviewListenerInstalled) return;
     window._globalPreviewListenerInstalled = true;
     document.addEventListener('change', (e) => {
-        const el = e.target?.dataset?.configKey
-            ? e.target
-            : e.target?.closest?.('[data-config-key]');
+        const el = _eventField(e);
         const key = el?.dataset?.configKey;
         if (!key || !_GLOBAL_PREVIEW_KEYS.includes(key)) return;
         // Record it first: every preview reads the pending overrides, so the
@@ -631,8 +489,7 @@ function renderConfigurationForm() {
     container.innerHTML = ''; // Clear any existing content
     const grid = document.createElement('div');
     grid.className = 'config-grid';
-    
-    
+
     if (!categories || categories.length === 0) {
         console.error('No categories found!');
         container.innerHTML = '<p style="color: red;">Error: No configuration categories found</p>';
@@ -702,49 +559,44 @@ function renderConfigurationForm() {
             loadCachedWalletBalances(walletTable);
         }
     }, 100); // Small delay to ensure DOM is fully updated
-    
 
     _fetchPreviewData(1);
 }
 
 // Fetch live preview data — retry with backoff
 function _fetchPreviewData(attempt) {
+    const again = (delay) => {
+        if (attempt < 6) setTimeout(() => _fetchPreviewData(attempt + 1), delay);
+    };
     fetch('/api/config/preview-data')
         .then(r => r.ok ? r.json() : null)
-        .then(d => {
-            if (!d) return;
-            const fields = ['price','bitaxe','wallet','donation','countdown','halving','network','difficulty'];
-            fields.forEach(k => { if (d[k]) window._previewData[k] = d[k]; });
-            if (d.block_hash) {
-                window._previewData.latestBlockHash = d.block_hash;
-                if (window._refreshDateHashPreview)    window._refreshDateHashPreview(d.block_hash);
-                if (window._refreshHolidayHashPreview) window._refreshHolidayHashPreview(d.block_hash);
-            }
-            if (d.price      && window._refreshPricePreview)      window._refreshPricePreview(d.price);
-            if (d.bitaxe     && window._refreshBitaxePreview)     window._refreshBitaxePreview(d.bitaxe);
-            if (d.wallet     && window._refreshWalletPreview)     window._refreshWalletPreview(d.wallet);
-            if (d.donation   && window._refreshDonationPreview)   window._refreshDonationPreview(d.donation);
-            if (d.countdown  && window._refreshCountdownPreview)  window._refreshCountdownPreview(d.countdown);
-            if (d.halving    && window._refreshHalvingPreview)    window._refreshHalvingPreview(d.halving);
-            if (d.network    && window._refreshNetworkPreview)    window._refreshNetworkPreview(d.network);
-            if (d.difficulty && window._refreshDifficultyPreview) window._refreshDifficultyPreview(d.difficulty);
-
-            const pd = window._previewData;
-            const cfg = window.currentConfig || {};
-            const stillMissing =
-                !pd.price ||
-                !pd.network ||
-                (cfg.show_countdown_block !== false && !pd.countdown) ||
-                (cfg.show_halving_block   !== false && !pd.halving) ||
-                (cfg.show_bitaxe_block !== false && cfg.bitaxe_enabled !== false && !pd.bitaxe);
-
-            if (stillMissing && attempt < 6) {
-                setTimeout(() => _fetchPreviewData(attempt + 1), Math.min(1500 * attempt, 10000));
-            }
+        .then(data => {
+            if (!data) return;
+            _takePreviewData(data);
+            if (_previewDataMissing()) again(Math.min(1500 * attempt, 10000));
         })
-        .catch(() => {
-            if (attempt < 6) setTimeout(() => _fetchPreviewData(attempt + 1), 3000);
-        });
+        .catch(() => again(3000));
+}
+
+function _takePreviewData(data) {
+    if (data.block_hash) {
+        window._previewData.latestBlockHash = data.block_hash;
+        window._refreshDateHashPreview?.(data.block_hash);
+        window._refreshHolidayHashPreview?.(data.block_hash);
+    }
+    const sections = Object.values(PREVIEW_SECTIONS).filter(({ data: key }) => data[key]);
+    // All of it first: the wallet card converts with the price.
+    for (const { data: key } of sections) window._previewData[key] = data[key];
+    for (const { data: key, refresh } of sections) window[refresh]?.(data[key]);
+}
+
+function _previewDataMissing() {
+    const { price, network, countdown, halving, bitaxe } = window._previewData;
+    const cfg = window.currentConfig || {};
+    return !price || !network
+        || (cfg.show_countdown_block !== false && !countdown)
+        || (cfg.show_halving_block !== false && !halving)
+        || (cfg.show_bitaxe_block !== false && cfg.bitaxe_enabled !== false && !bitaxe);
 }
 
 // Reload the block-height color scale after a block. Everything in that payload
@@ -851,8 +703,7 @@ function _mpaShowLogModal(checks, heading) {
     // check-specific colors.
     const overlay = document.createElement('div');
     overlay.className = 'confirm-modal-overlay visible';
-    document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-    document.body.classList.add('modal-open');
+    lockPageScroll();
 
     const box = document.createElement('div');
     box.className = 'confirm-modal-dialog has-detail';
@@ -860,10 +711,7 @@ function _mpaShowLogModal(checks, heading) {
 
     function close() {
         overlay.remove();
-        document.body.classList.remove('modal-open');
-        const sy = document.documentElement.style.getPropertyValue('--scroll-y');
-        document.documentElement.style.removeProperty('--scroll-y');
-        window.scrollTo(0, parseInt(sy || '0') * -1);
+        unlockPageScroll();
     }
 
     const title = document.createElement('h3');
@@ -1491,7 +1339,6 @@ function createFormField(key, field, value) {
     return formGroup;
 }
 
-
 function createColorInput(value) {
     const container = document.createElement('div');
     container.className = 'color-input-container';
@@ -1546,7 +1393,6 @@ function createColorInput(value) {
 
     return container;
 }
-
 
 function _formatSpecificDate(date, lang) {
     try {

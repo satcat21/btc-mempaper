@@ -26,6 +26,9 @@
         window.scrollTo(0, parseInt(scrollY || '0') * -1);
     }
 
+    window.lockPageScroll = lockScroll;
+    window.unlockPageScroll = unlockScroll;
+
     function createOverlay() {
         const overlay = document.createElement('div');
         overlay.className = 'confirm-modal-overlay';

@@ -248,6 +248,49 @@
         return toast;
     };
 
+    // A mined block. Shown again with more data for the same block, it updates
+    // the toast that is already there. Pool and hash come from the mempool
+    // server, so they are only ever added as text.
+    window.showBlockToast = function (block) {
+        const row = (label, ...values) => {
+            const line = document.createElement('div');
+            line.style.marginTop = '4px';
+            const name = document.createElement('span');
+            name.style.opacity = '0.8';
+            name.textContent = label + ': ';
+            line.append(name, ...values);
+            return line;
+        };
+        const styled = (text, css) => {
+            const el = document.createElement('span');
+            el.style.cssText = css;
+            el.textContent = text;
+            return el;
+        };
+        const isDark = document.body.classList.contains('dark-mode');
+        const title = 'New Block ' + _fmtNum(block.block_height);
+        const body = [
+            row('Time', new Date(block.timestamp * 1000).toLocaleTimeString()),
+            row('Hash', styled(block.block_hash, 'font-family:monospace;font-size:12px;')),
+            row('Pool', String(block.pool_name)),
+            row('Reward',
+                styled(_fmtFixed(block.total_reward_btc, 8) + ' BTC', 'font-weight:500;color:' + (isDark ? '#90EE90' : '#15803D') + ';'),
+                styled(' (+' + _fmtFixed(block.total_fees_btc, 4) + ' fees)', 'font-size:12px;opacity:0.7;')),
+            row('Median Fee', _fmtFixed(block.median_fee_sat_vb, 1) + ' sat/vB'),
+        ];
+
+        const id = 'toast-' + block.block_height;
+        const shown = document.getElementById(id);
+        if (shown) {
+            shown.update(title, body);
+            return;
+        }
+        const toast = _buildLiveToast(title, body, '#F7931A', 30000);
+        toast.id = id;
+        toast.style.minWidth = '320px';
+        toast.style.maxWidth = '400px';
+    };
+
     // Type-to-color map for showNotification
     var _notifyColors = {
         success: '#28a745',

@@ -506,11 +506,11 @@ function setupModals() {
         confirmDeleteBtn.onclick = () => {
             if (memeToDelete) {
                 // Close straight away rather than holding the dialog open for
-                // the round trip. deleteMeme() hides the thumbnail at once and
+                // the round trip. deleteImage() hides the thumbnail at once and
                 // only speaks up if the delete fails.
                 const filename = memeToDelete;
                 hideDeleteModal();
-                deleteMeme(filename);
+                deleteImage('memes', filename);
             }
         };
     }
@@ -640,12 +640,7 @@ function buildActionButton(iconName, label, extraClass, onClick) {
 function renderMemeThumbBody(memeDiv, meme) {
     const actions = document.createElement('div');
     actions.className = 'meme-actions';
-    actions.append(
-        buildActionButton('download', window.translations?.download_meme || 'Download', '',
-            () => downloadMeme(meme.filename)),
-        buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
-            () => showDeleteModal(meme.filename))
-    );
+    actions.append(..._tileButtons('memes', meme.filename));
 
     // Shown on hover rather than painted across the bottom of the picture:
     // the thumbnail is 100px and the caption was covering the part of the meme
@@ -668,8 +663,20 @@ const MEDIA_UPLOAD = {
         barId: 'progress-bar',
         statusId: 'upload-status',
         countId: 'meme-image-count',
+        gridId: 'memes-list',
+        urlPrefix: '/static/memes/',
+        renameUrl: '/api/rename-meme',
+        texts: {
+            empty: ['no_memes_uploaded', 'No memes uploaded yet'],
+            deleteFailed: ['meme_delete_failed', 'Failed to delete meme'],
+            renamed: ['meme_renamed_successfully', 'Meme renamed successfully'],
+            renameFailed: ['meme_rename_failed', 'Failed to rename meme'],
+        },
+        download: name => downloadMeme(name),
+        askDelete: name => showDeleteModal(name),
+        open: (name, url) => openMemeModal(name, url, currentModalMeme?.tags || [], currentModalMeme?.apiTags || []),
         onStored: name => window.memeFilenameSet.add(name),
-        onDeleted: name => window.memeFilenameSet.delete(name),
+        onDeleted: name => { clearMemeCache(); window.memeFilenameSet.delete(name); },
         refresh: () => { clearMemeCache(); loadMemes(); },
     },
     opsec: {
@@ -680,11 +687,45 @@ const MEDIA_UPLOAD = {
         barId: 'opsec-progress-bar',
         statusId: 'opsec-upload-status',
         countId: 'opsec-image-count',
+        gridId: 'opsec-images-list',
+        urlPrefix: '/static/opsec/',
+        renameUrl: '/api/rename-opsec',
+        texts: {
+            empty: ['no_opsec_images', 'No OPSec images uploaded yet'],
+            deleteFailed: ['opsec_image_delete_failed', 'Failed to delete OPSec image'],
+            renamed: ['opsec_image_renamed_successfully', 'OPSec image renamed successfully'],
+            renameFailed: ['opsec_image_rename_failed', 'Failed to rename OPSec image'],
+        },
+        download: name => downloadOpsecImage(name),
+        askDelete: name => showOpsecDeleteModal(name),
+        open: (name, url) => openOpsecModal(name, url),
         onStored: () => {},
         onDeleted: () => {},
         refresh: () => loadOpsecImages(),
     },
 };
+
+function _mediaText(kind, name) {
+    const [key, fallback] = MEDIA_UPLOAD[kind].texts[name];
+    return window.translations?.[key] || fallback;
+}
+
+/** The grid's image for a stored file and the tile around it, if it is loaded. */
+function _findTile(kind, filename) {
+    const img = document.querySelector(
+        `#${MEDIA_UPLOAD[kind].gridId} img[data-filename="${CSS.escape(filename)}"]`);
+    return { img, tile: img?.closest('.meme-thumbnail') };
+}
+
+function _tileButtons(kind, filename) {
+    const cfg = MEDIA_UPLOAD[kind];
+    return [
+        buildActionButton('download', window.translations?.download_meme || 'Download', '',
+            () => cfg.download(filename)),
+        buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
+            () => cfg.askDelete(filename)),
+    ];
+}
 
 async function fetchStoredFilenames(kind) {
     const response = await fetch(`/api/media-filenames/${kind}`);
@@ -983,6 +1024,41 @@ function showDuplicateReview(kind, duplicates, localFiles) {
     });
 }
 
+/** The files to upload under free names, asking about each name already taken. */
+async function _settleNames(files, storedNames, cfg) {
+    const taken = new Set(storedNames);
+    const queue = [];
+    for (const file of files) {
+        let name = file.name;
+        if (taken.has(name)) {
+            // The thumbnail URL is built from the server's own copy of the name;
+            // a clash with an earlier file of this batch has no thumbnail yet.
+            const storedMatch = storedNames.find(n => n === file.name);
+            const existingSource = storedMatch ? { url: assetUrl(cfg.thumbPrefix, storedMatch) } : null;
+            name = await showNameConflictDialog(
+                file, existingSource, suggestFreeName(file.name, taken), taken);
+            if (name === null) continue;
+        }
+        taken.add(name);
+        queue.push(name === file.name ? file : new File([file], name, { type: file.type }));
+    }
+    return { queue, skipped: files.length - queue.length };
+}
+
+/** Upload one file. Returns the name it was stored under, or null if it failed. */
+async function _uploadImage(url, file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+        const result = await (await fetch(url, { method: 'POST', body: formData })).json();
+        if (result.success) return result.filename;
+        console.error(`Failed to upload ${file.name}:`, result.message);
+    } catch (error) {
+        console.error(`Error uploading ${file.name}:`, error);
+    }
+    return null;
+}
+
 // Name conflicts are settled before uploading, while the user still has the
 // file in hand. Content duplicates need a hash of every stored image, which is
 // slow on a Pi, so the files are uploaded first and duplicates are offered for
@@ -1013,75 +1089,41 @@ async function uploadImageBatch(kind, files) {
     setProgress(0);
     setStatus(t.upload_checking_names || 'Checking file names...');
 
-    let storedNames = [];
-    try {
-        storedNames = await fetchStoredFilenames(kind);
-    } catch (error) {
+    const storedNames = await fetchStoredFilenames(kind).catch(error => {
         // The server never overwrites a stored file, so uploading without the
         // check only loses the chance to pick a name; clashes get a _1 suffix.
         console.warn('Could not load stored file names:', error);
-    }
-    const taken = new Set(storedNames);
-
-    const queue = [];
-    let skipped = 0;
-    for (const file of imageFiles) {
-        let name = file.name;
-        if (taken.has(name)) {
-            // The thumbnail URL is built from the server's own copy of the name;
-            // a clash with an earlier file of this batch has no thumbnail yet.
-            const storedMatch = storedNames.find(n => n === file.name);
-            const existingSource = storedMatch ? { url: assetUrl(cfg.thumbPrefix, storedMatch) } : null;
-            name = await showNameConflictDialog(
-                file, existingSource, suggestFreeName(file.name, taken), taken);
-            if (name === null) {
-                skipped++;
-                continue;
-            }
-        }
-        taken.add(name);
-        queue.push(name === file.name ? file : new File([file], name, { type: file.type }));
-    }
+        return [];
+    });
+    const { queue, skipped } = await _settleNames(imageFiles, storedNames, cfg);
 
     // Keyed by the name the server stored each file under, which can differ
     // from the requested one after sanitising.
     const stored = new Map();
-    let failed = 0;
     for (let i = 0; i < queue.length; i++) {
         const file = queue[i];
         setStatus((t.upload_uploading_progress || 'Uploading {current}/{total}: {filename}...')
             .replace('{current}', i + 1).replace('{total}', queue.length).replace('{filename}', file.name));
         setProgress(i / queue.length);
 
-        const formData = new FormData();
-        formData.append('file', file);
-        try {
-            const response = await fetch(cfg.uploadUrl, { method: 'POST', body: formData });
-            const result = await response.json();
-            if (result.success) {
-                stored.set(result.filename, file);
-                cfg.onStored(result.filename);
-                _adjustImageCount(cfg.countId, +1);
-            } else {
-                failed++;
-                console.error(`Failed to upload ${file.name}:`, result.message);
-            }
-        } catch (error) {
-            failed++;
-            console.error(`Error uploading ${file.name}:`, error);
+        const storedName = await _uploadImage(cfg.uploadUrl, file);
+        if (storedName) {
+            stored.set(storedName, file);
+            cfg.onStored(storedName);
+            _adjustImageCount(cfg.countId, +1);
         }
     }
+    const failed = queue.length - stored.size;
     setProgress(1);
 
     let duplicates = [];
     if (stored.size > 0) {
         cfg.refresh();
         setStatus(t.upload_checking_duplicates || 'Checking for duplicates...');
-        try {
-            duplicates = await findUploadedDuplicates(kind, [...stored.keys()]);
-        } catch (error) {
+        duplicates = await findUploadedDuplicates(kind, [...stored.keys()]).catch(error => {
             console.warn('Duplicate check failed:', error);
-        }
+            return [];
+        });
     }
 
     if (statusText) _renderUploadSummary(statusText, stored.size, failed, skipped);
@@ -1161,121 +1203,79 @@ function _renderUploadSummary(statusEl, uploaded, failed, skipped) {
     });
 }
 
-// Delete meme function
-//
 // The thumbnail disappears the moment the delete is confirmed - that is the
 // confirmation, so success raises no toast. It is hidden rather than removed
 // until the server answers, so a failed delete can put it back exactly where
 // it was, with an error toast saying why.
-async function deleteMeme(filename) {
-    const memesList = document.getElementById('memes-list');
-    const memeDiv = memesList
-        ?.querySelector(`img[data-filename="${CSS.escape(filename)}"]`)
-        ?.closest('.meme-thumbnail');
-    if (memeDiv) memeDiv.style.display = 'none';
+async function deleteImage(kind, filename) {
+    const cfg = MEDIA_UPLOAD[kind];
+    const { tile } = _findTile(kind, filename);
+    if (tile) tile.style.display = 'none';
     // The count beside the heading falls with the thumbnail, not after the
     // round trip, and goes back up if the delete fails.
-    _adjustImageCount('meme-image-count', -1);
+    _adjustImageCount(cfg.countId, -1);
 
-    const restore = (message) => {
-        if (memeDiv) memeDiv.style.display = '';
-        _adjustImageCount('meme-image-count', +1);
-        showNotification(message, 'error');
-    };
+    const error = await _mediaRequest(assetUrl(cfg.deletePrefix, filename), { method: 'DELETE' },
+                                      _mediaText(kind, 'deleteFailed'));
+    if (error) {
+        if (tile) tile.style.display = '';
+        _adjustImageCount(cfg.countId, +1);
+        showNotification(error, 'error');
+        return;
+    }
 
-    try {
-        const response = await fetch(`/api/delete-meme/${encodeURIComponent(filename)}`, {
-            method: 'DELETE'
-        });
-        const result = await response.json();
-
-        if (!result.success) {
-            restore(result.message || window.translations.meme_delete_failed);
-            return;
-        }
-
-        clearMemeCache();
-        window.memeFilenameSet.delete(filename);
-        if (!memeDiv) return;
-        memeDiv.remove();
-        if (memeLoader && memeLoader.totalMemes > 0) {
-            memeLoader.totalMemes--;
-        }
-        if (memesList && !memesList.querySelector('.meme-thumbnail')
-                && !memesList.querySelector('.load-more-btn')) {
-            memesList.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">${window.translations.no_memes_uploaded}</p>`;
-        }
-    } catch (error) {
-        restore(window.translations.meme_delete_failed + ': ' + error.message);
+    cfg.onDeleted(filename);
+    tile?.remove();
+    const grid = document.getElementById(cfg.gridId);
+    // A sentinel in the grid means that there are more pages to load.
+    if (grid && !grid.querySelector('.meme-thumbnail, .meme-scroll-sentinel')) {
+        const empty = document.createElement('p');
+        empty.style.cssText = 'grid-column: 1/-1; text-align: center; color: var(--text-secondary);';
+        empty.textContent = _mediaText(kind, 'empty');
+        grid.replaceChildren(empty);
     }
 }
 
-async function renameMeme(oldFilename, newFilename) {
+/** Send a request that answers {success, message}. Returns the error text, or null. */
+async function _mediaRequest(url, options, failedText) {
     try {
-        const response = await fetch('/api/rename-meme', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                old_filename: oldFilename,
-                new_filename: newFilename
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (result.success) {
-            showNotification(window.translations.meme_renamed_successfully || 'Meme renamed successfully', 'success');
-            clearMemeCache();
-            window.memeFilenameSet.delete(oldFilename);
-            window.memeFilenameSet.add(newFilename);
-            
-            // Update the meme element in the DOM without reloading
-            const memesList = document.getElementById('memes-list');
-            if (memesList) {
-                const imgElement = memesList.querySelector(`img[data-filename="${oldFilename}"]`);
-                if (imgElement) {
-                    const memeDiv = imgElement.closest('.meme-thumbnail');
-                    if (memeDiv) {
-                        imgElement.dataset.filename = newFilename;
-                        
-                        // Update URL if needed
-                        const newUrl = assetUrl('/static/memes/', newFilename);
-                        imgElement.dataset.url = newUrl;
-                        if (imgElement.src && !imgElement.src.includes('data:image/svg')) {
-                            imgElement.src = newUrl;
-                        }
-                        
-                        // Update the filename display
-                        const filenameDiv = memeDiv.querySelector('.meme-filename');
-                        if (filenameDiv) {
-                            filenameDiv.textContent = newFilename;
-                        }
-                        
-                        const actionsDiv = memeDiv.querySelector('.meme-actions');
-                        if (actionsDiv) {
-                            actionsDiv.replaceChildren(
-                                buildActionButton('download', window.translations?.download_meme || 'Download', '',
-                                    () => downloadMeme(newFilename)),
-                                buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
-                                    () => showDeleteModal(newFilename))
-                            );
-                        }
-                        
-                        // Update onclick for the image (preserve tags from current modal)
-                        const currentTags = currentModalMeme?.tags || [];
-                        const currentApiTags = currentModalMeme?.apiTags || [];
-                        imgElement.onclick = () => openMemeModal(newFilename, newUrl, currentTags, currentApiTags);
-                    }
-                }
-            }
-        } else {
-            showNotification(result.message || window.translations.meme_rename_failed || 'Failed to rename meme', 'error');
-        }
+        const result = await (await fetch(url, options)).json();
+        return result.success ? null : result.message || failedText;
     } catch (error) {
-        showNotification((window.translations.meme_rename_failed || 'Failed to rename meme') + ': ' + error.message, 'error');
+        return failedText + ': ' + error.message;
     }
+}
+
+/** Rename a stored image and its tile in the grid. Returns whether it worked. */
+async function renameImage(kind, oldFilename, newFilename) {
+    const cfg = MEDIA_UPLOAD[kind];
+    const error = await _mediaRequest(cfg.renameUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ old_filename: oldFilename, new_filename: newFilename })
+    }, _mediaText(kind, 'renameFailed'));
+    if (error) {
+        showNotification(error, 'error');
+        return false;
+    }
+    showNotification(_mediaText(kind, 'renamed'), 'success');
+    cfg.onDeleted(oldFilename);
+    cfg.onStored(newFilename);
+
+    const { img, tile } = _findTile(kind, oldFilename);
+    if (!tile) return true;
+    const thumbUrl = assetUrl(cfg.thumbPrefix, newFilename);
+    const waiting = img.classList.contains('meme-lazy') && !img.classList.contains('loaded');
+    if (img.dataset.url) img.dataset.url = thumbUrl;
+    if (!waiting) img.src = thumbUrl;
+    img.dataset.filename = newFilename;
+    for (const el of [img, tile]) if (el.title === oldFilename) el.title = newFilename;
+    tile.querySelector('.meme-filename').textContent = newFilename;
+    tile.querySelector('.meme-actions').replaceChildren(..._tileButtons(kind, newFilename));
+    const open = cfg.open;
+    const url = assetUrl(cfg.urlPrefix, newFilename);
+    img.onclick = () => open(newFilename, url);
+    return true;
 }
 
 function startRenameInModal() {
@@ -1376,8 +1376,7 @@ async function saveRenameInModal() {
         return;
     }
 
-    // Perform the rename
-    await renameMeme(oldFilename, newFilename);
+    if (!await renameImage('memes', oldFilename, newFilename)) return;
 
     currentModalMeme.filename = newFilename;
     currentModalMeme.url = assetUrl('/static/memes/', newFilename);
@@ -1472,9 +1471,7 @@ const memeCache = new MemeCache();
 // Lazy loading implementation
 class MemeLoader {
     constructor() {
-        this.loadedPages = new Set();
         this.isLoading = false;
-        this.totalMemes = 0;
         this.perPage = 50;
         this.observer = null;
         this.setupIntersectionObserver();
@@ -1537,11 +1534,6 @@ class MemeLoader {
             if (untagged) url += '&untagged=1';
             const response = await fetch(url);
             const data = await response.json();
-            this.totalMemes = data.total;
-            // Only mark page as loaded if fetch succeeded and no search filter
-            if (!search && !untagged && data && data.memes && data.memes.length > 0) {
-                this.loadedPages.add(page);
-            }
             return data;
         } catch (error) {
             console.error('Failed to load memes page:', page, error);
@@ -1625,8 +1617,7 @@ async function loadMemes(search = '') {
         } else {
             memesList.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">${window.translations.no_memes_uploaded}</p>`;
         }
-        
-        
+
     } catch (error) {
         if (thisGen !== memeLoadGeneration) return;
         console.error('Failed to load memes:', error);
@@ -1755,8 +1746,7 @@ async function loadConfiguration() {
         if (currentConfig.color_mode_dark !== undefined) {
             applyDarkMode(currentConfig.color_mode_dark);
         }
-        
-        
+
         renderConfigurationForm();
         // Start tracking unsaved changes after a short delay (let form render settle)
         setTimeout(_initDirtyTracking, 300);

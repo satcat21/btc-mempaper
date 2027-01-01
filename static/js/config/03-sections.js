@@ -278,29 +278,21 @@ function createCurrentUserPasswordInterface() {
 /** Lightweight line-by-line markdown→HTML for release notes. */
 function _renderReleaseMarkdown(md) {
     if (!md) return '';
-    const lines = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').split('\n');
+    const escaped = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     let html = '';
     let inList = false;
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const hMatch = line.match(/^(#{1,4})\s+(.*)/);
-        const liMatch = line.match(/^[-*]\s+(.*)/);
-        if (hMatch) {
-            if (inList) { html += '</ul>'; inList = false; }
-            const lvl = hMatch[1].length;
-            html += `<h${lvl}>${_inlineMd(hMatch[2])}</h${lvl}>`;
-        } else if (liMatch) {
-            if (!inList) { html += '<ul>'; inList = true; }
-            html += `<li>${_inlineMd(liMatch[1])}</li>`;
-        } else if (line.trim() === '') {
-            if (inList) { html += '</ul>'; inList = false; }
-        } else {
-            if (inList) { html += '</ul>'; inList = false; }
-            html += `<p>${_inlineMd(line)}</p>`;
-        }
+    for (const line of escaped.split('\n')) {
+        const item = line.match(/^[-*]\s+(.*)/);
+        if (!!item !== inList) html += inList ? '</ul>' : '<ul>';
+        inList = !!item;
+        html += item ? `<li>${_inlineMd(item[1])}</li>` : _renderMarkdownLine(line);
     }
-    if (inList) html += '</ul>';
-    return html;
+    return inList ? html + '</ul>' : html;
+}
+function _renderMarkdownLine(line) {
+    const heading = line.match(/^(#{1,4})\s+(.*)/);
+    if (heading) return `<h${heading[1].length}>${_inlineMd(heading[2])}</h${heading[1].length}>`;
+    return line.trim() === '' ? '' : `<p>${_inlineMd(line)}</p>`;
 }
 function _inlineMd(s) {
     return s
@@ -363,7 +355,6 @@ function createWifiSection() {
     scanResults.className = 'wifi-scan-results';
     scanResults.style.display = 'none';
     section.appendChild(scanResults);
-
 
     // Wire up events after a tick (elements need to be in DOM)
     setTimeout(() => _initWifiEvents(), 0);
@@ -621,7 +612,6 @@ function _deleteWifi(uuid) {
             });
     });
 }
-
 
 function _addWifi(ssid, password, hidden) {
     const t = window.translations || {};
@@ -918,6 +908,18 @@ function _setUpdateLoading(el, on) {
     el?.classList.toggle('loading', !!on);
 }
 
+function _showInstalledVersion(versionEl, { success, current_tag: tag, current_commit: commit, message }) {
+    if (!versionEl) return;
+    if (success) {
+        versionEl.textContent = tag ? `${tag} (${commit})` : commit;
+        versionEl.title = '';
+    } else {
+        console.error('Failed to load current version:', message);
+        versionEl.textContent = window.translations?.version_unknown || 'unknown';
+        versionEl.title = message || '';
+    }
+}
+
 async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer, refresh = false) {
     // The installed version comes with the page where the server had it ready.
     // The release list is the one from the last check, unless `refresh` asks
@@ -937,18 +939,7 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer, r
 
     const versionData = await versionPromise;
     _setUpdateLoading(versionEl, false);
-    if (versionEl) {
-        if (versionData.success) {
-            const tag = versionData.current_tag;
-            const commit = versionData.current_commit;
-            versionEl.textContent = tag ? `${tag} (${commit})` : commit;
-            versionEl.title = '';
-        } else {
-            console.error('Failed to load current version:', versionData.message);
-            versionEl.textContent = window.translations?.version_unknown || 'unknown';
-            versionEl.title = versionData.message || '';
-        }
-    }
+    _showInstalledVersion(versionEl, versionData);
     // Recorded before the dropdown is filled, so the first _syncInstallButton
     // below already knows what is running. A checkout that is not exactly on
     // a tag leaves this empty, which correctly means "nothing matches" and
@@ -1009,87 +1000,84 @@ function _clearReleaseSelectColor(event) {
 let _announcedUpdateTag = null;
 
 function _renderReleases(releasesData, versionData, selectEl, updateBtn, notesContainer, announce = false) {
-    if (releasesData.success && releasesData.repo_url) {
-        const repoLink = document.getElementById('update-repo-link');
-        if (repoLink) {
-            // The server knows where its own release list lives, and on a
-            // host that keeps none there is no such page at all - neither of
-            // which can be worked out here from a platform's name.
-            repoLink.href = releasesData.releases_url || releasesData.repo_url;
-            repoLink.textContent = (window.translations?.view_on_platform || 'View on {platform}').replace('{platform}', releasesData.platform || 'GitHub');
-            repoLink.style.display = '';
-        }
-    }
-
-    // Populate release dropdown
-    if (releasesData.success && releasesData.releases.length > 0) {
-        selectEl.innerHTML = '';
-        const releases = releasesData.releases.filter(r => !r.draft);
-
-        const latestTag = releases[0]?.tag;
-        const hasUpdate = versionData.success && latestTag && versionData.current_tag !== latestTag;
-
-        const latestLabel = window.translations?.latest_release_label || 'latest release';
-
-        releases.forEach((rel, i) => {
-            const opt = document.createElement('option');
-            opt.value = rel.tag;
-            const date = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '';
-            const pre = rel.prerelease ? ' (pre-release)' : '';
-            const isLatest = i === 0;
-            const isCurrent = versionData.success && versionData.current_tag === rel.tag;
-            const latestSuffix = isLatest ? ` (${latestLabel})` : '';
-            opt.textContent = `${rel.name || rel.tag}${pre}${latestSuffix} — ${date}`;
-            // Bold + orange for newest uninstalled release; bold only for current installed
-            if (isLatest && hasUpdate) {
-                opt.style.fontWeight = 'bold';
-                opt.style.color = '#f7931a';
-            } else if (isCurrent) {
-                opt.style.fontWeight = 'bold';
-            }
-            opt.dataset.body = rel.body || '';
-            opt.dataset.isNew = (isLatest && hasUpdate) ? '1' : '';
-            if (i === 0) opt.selected = true;
-            selectEl.appendChild(opt);
-        });
-
-        // Adding a listener that is already there does nothing.
-        selectEl.addEventListener('change', _styleReleaseSelect);
-        selectEl.addEventListener('blur', _styleReleaseSelect);
-        selectEl.addEventListener('focus', _clearReleaseSelectColor);
-        _styleReleaseSelect({ currentTarget: selectEl });
-
-        _syncInstallButton(selectEl, updateBtn);
-
-        if (releases[0]?.body && notesContainer) {
-            notesContainer.innerHTML = _renderReleaseMarkdown(releases[0].body);
-            notesContainer.style.display = '';
-        }
-
-        _showUpdateNavIndicator(hasUpdate, latestTag);
-
-        if (hasUpdate && (announce || latestTag !== _announcedUpdateTag)) {
-            _announcedUpdateTag = latestTag;
-            const t = window.translations || {};
-            const msg = (t.update_available_hint || 'Update {version} available').replace('{version}', latestTag);
-            const updateIcon = _mpaSvgIcon(
-                'M240-120v-80l40-40H160q-33 0-56.5-23.5T80-320v-440q0-33 23.5-56.5T160-840h320v80H160v440h640v-120h80v120q0 33-23.5 56.5T800-240H680l40 40v80H240Zm360-240L400-560l56-56 104 103v-327h80v327l104-103 56 56-200 200Z',
-                'currentColor', 16, 'margin-right:4px;'
-            );
-            _buildLiveToast(
-                [updateIcon, ' ' + (t.software_update || 'Software Update')],
-                [msg],
-                '#F7931A',
-                8000
-            );
-        }
-    } else if (releasesData.success) {
-        _setUpdateSelectMessage(selectEl, window.translations?.no_releases_found || 'No releases found');
-    } else {
+    const t = window.translations || {};
+    _showRepoLink(releasesData, t);
+    if (!releasesData.success) {
         _setUpdateSelectMessage(selectEl,
-            (window.translations?.releases_load_failed || 'Failed to load releases')
+            (t.releases_load_failed || 'Failed to load releases')
             + (releasesData.message ? ': ' + releasesData.message : ''));
+        return;
     }
+    const releases = releasesData.releases.filter(r => !r.draft);
+    if (!releases.length) {
+        _setUpdateSelectMessage(selectEl, t.no_releases_found || 'No releases found');
+        return;
+    }
+
+    const installedTag = versionData.success ? versionData.current_tag : undefined;
+    const latest = releases[0];
+    const hasUpdate = versionData.success && !!latest.tag && installedTag !== latest.tag;
+    selectEl.replaceChildren(...releases.map(rel => _releaseOption(rel, {
+        isLatest: rel === latest,
+        isNew: rel === latest && hasUpdate,
+        isInstalled: versionData.success && installedTag === rel.tag,
+    })));
+
+    // Adding a listener that is already there does nothing.
+    selectEl.addEventListener('change', _styleReleaseSelect);
+    selectEl.addEventListener('blur', _styleReleaseSelect);
+    selectEl.addEventListener('focus', _clearReleaseSelectColor);
+    _styleReleaseSelect({ currentTarget: selectEl });
+    _syncInstallButton(selectEl, updateBtn);
+
+    if (latest.body && notesContainer) {
+        notesContainer.innerHTML = _renderReleaseMarkdown(latest.body);
+        notesContainer.style.display = '';
+    }
+
+    _showUpdateNavIndicator(hasUpdate, latest.tag);
+    if (hasUpdate && (announce || latest.tag !== _announcedUpdateTag)) _announceUpdate(latest.tag);
+}
+
+function _showRepoLink({ success, repo_url: repoUrl, releases_url: releasesUrl, platform }, t) {
+    const repoLink = document.getElementById('update-repo-link');
+    if (!success || !repoUrl || !repoLink) return;
+    // The server knows where its own release list lives, and on a host that
+    // keeps none there is no such page at all - neither of which can be worked
+    // out here from a platform's name.
+    repoLink.href = releasesUrl || repoUrl;
+    repoLink.textContent = (t.view_on_platform || 'View on {platform}').replace('{platform}', platform || 'GitHub');
+    repoLink.style.display = '';
+}
+
+/** Bold is the installed release, bold and orange a newer one. */
+function _releaseOption(rel, { isLatest, isNew, isInstalled }) {
+    const opt = document.createElement('option');
+    opt.value = rel.tag;
+    const date = rel.published_at ? new Date(rel.published_at).toLocaleDateString() : '';
+    const pre = rel.prerelease ? ' (pre-release)' : '';
+    const latestSuffix = isLatest ? ` (${window.translations?.latest_release_label || 'latest release'})` : '';
+    opt.textContent = `${rel.name || rel.tag}${pre}${latestSuffix} — ${date}`;
+    if (isNew || isInstalled) opt.style.fontWeight = 'bold';
+    if (isNew) opt.style.color = '#f7931a';
+    opt.dataset.body = rel.body || '';
+    opt.dataset.isNew = isNew ? '1' : '';
+    opt.selected = isLatest;
+    return opt;
+}
+
+function _announceUpdate(tag) {
+    _announcedUpdateTag = tag;
+    const t = window.translations || {};
+    const icon = _mpaSvgIcon(
+        'M240-120v-80l40-40H160q-33 0-56.5-23.5T80-320v-440q0-33 23.5-56.5T160-840h320v80H160v440h640v-120h80v120q0 33-23.5 56.5T800-240H680l40 40v80H240Zm360-240L400-560l56-56 104 103v-327h80v327l104-103 56 56-200 200Z',
+        'currentColor', 16, 'margin-right:4px;'
+    );
+    _buildLiveToast(
+        [icon, ' ' + (t.software_update || 'Software Update')],
+        [(t.update_available_hint || 'Update {version} available').replace('{version}', tag)],
+        '#F7931A', 8000
+    );
 }
 
 function _setUpdateSelectMessage(selectEl, text) {
@@ -1190,18 +1178,6 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
     let finished = false;
     let last = { body: '', color: '#f7931a' };
 
-    function setScrollLock(on) {
-        if (on) {
-            document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-            document.body.classList.add('modal-open');
-        } else {
-            document.body.classList.remove('modal-open');
-            const y = document.documentElement.style.getPropertyValue('--scroll-y');
-            document.documentElement.style.removeProperty('--scroll-y');
-            window.scrollTo(0, parseInt(y || '0') * -1);
-        }
-    }
-
     function showToast(dismissMs) {
         if (toast && toast.isConnected) {
             toast.update(null, [last.body], last.color, dismissMs);
@@ -1214,7 +1190,7 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
         if (minimized) return;
         minimized = true;
         overlay.style.display = 'none';
-        setScrollLock(false);
+        unlockPageScroll();
         showToast(finished ? 8000 : 0);
     }
 
@@ -1222,7 +1198,7 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
         if (!minimized) return;
         minimized = false;
         overlay.style.display = '';
-        setScrollLock(true);
+        lockPageScroll();
         if (toast) toast.closeToast();
     }
 
@@ -1230,7 +1206,7 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
         overlay.classList.remove('visible');
         overlay.addEventListener('transitionend', () => overlay.remove(), { once: true });
         setTimeout(() => { if (overlay.parentNode) overlay.remove(); }, 350);
-        if (!minimized) setScrollLock(false);
+        if (!minimized) unlockPageScroll();
         minimized = false;
         if (toast) toast.closeToast();
     }
@@ -1281,8 +1257,7 @@ async function _performUpdate(tag, updateBtn) {
     // Show update progress modal
     const overlay = document.createElement('div');
     overlay.className = 'confirm-modal-overlay';
-    document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-    document.body.classList.add('modal-open');
+    lockPageScroll();
 
     const dialog = document.createElement('div');
     dialog.className = 'confirm-modal-dialog system-update-dialog';
@@ -1412,69 +1387,42 @@ async function _performUpdate(tag, updateBtn) {
             phaseBar.textContent = '';
             statusBar.textContent = '';
 
-            progressBar.innerHTML = '';
-            const countdown = document.createElement('div');
-            countdown.className = 'restart-countdown';
-            const countdownNumber = document.createElement('div');
-            countdownNumber.className = 'restart-countdown-number';
-            const estimatedSeconds = 25;
-            countdownNumber.textContent = _fmtCountdown(estimatedSeconds);
-            const countdownLabel = document.createElement('div');
-            countdownLabel.className = 'restart-countdown-label';
-            countdownLabel.textContent = t.waiting_for_service || 'Waiting for service...';
-            countdown.appendChild(countdownNumber);
-            countdown.appendChild(countdownLabel);
-            progressBar.appendChild(countdown);
-
-            const restartBar = document.createElement('div');
-            restartBar.className = 'restart-progress-bar';
-            const progressFill = document.createElement('div');
-            progressFill.className = 'restart-progress-fill';
-            restartBar.appendChild(progressFill);
-            progressBar.appendChild(restartBar);
+            const countdown = _createCountdown(25, t.waiting_for_service || 'Waiting for service...');
+            progressBar.replaceChildren(...countdown.elements);
             progressBar.classList.remove('update-progress-bar-container');
-
-            // Start countdown + polling (reuse shared logic)
-            let remaining = estimatedSeconds;
-            let polling = false;
-            const earlyPollStart = 10;
-            const interval = setInterval(() => {
-                remaining--;
-                if (remaining >= 0) {
-                    countdownNumber.textContent = _fmtCountdown(remaining);
-                    progressFill.style.transform = 'scaleX(' + (1 - remaining / estimatedSeconds) + ')';
-                    mini.report(countdownLabel.textContent + ' ' + _fmtCountdown(remaining));
-                }
-                if (remaining <= earlyPollStart && !polling) {
-                    polling = true;
-                    _pollForService(overlay, countdownNumber, countdownLabel, progressFill, interval, tag, data.rollback_tag, data.rollback_commit, oldStarted, updateBtn, undefined, mini);
-                }
-                if (remaining === 0) {
-                    countdownLabel.textContent = t.checking_service || 'Checking service...';
-                    countdownNumber.innerHTML = '<div class="restart-spinner"></div>';
-                    mini.report(countdownLabel.textContent);
-                }
-            }, 1000);
+            _watchRestart(countdown, {
+                overlay, mini, oldStarted, updateBtn, updateTag: tag,
+                rollbackTag: data.rollback_tag, rollbackCommit: data.rollback_commit,
+            }, 15);
         } else {
-            phaseBar.textContent = '';
-            statusBar.textContent = (window.translations?.update_failed || 'Update failed') + ': ' + (data.error || '');
-            statusBar.classList.add('system-update-error');
-            mini.fail(statusBar.textContent);
-            logArea.classList.remove('update-log-hidden');
-            logArea.classList.add('update-log-visible');
-            detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-            const closeBtn = document.createElement('button');
-            closeBtn.className = 'confirm-modal-btn confirm';
-            closeBtn.textContent = window.translations?.close || 'Close';
-            closeBtn.addEventListener('click', mini.close);
-            const buttons = document.createElement('div');
-            buttons.className = 'confirm-modal-buttons';
-            buttons.appendChild(closeBtn);
-            dialog.appendChild(buttons);
-            updateBtn.disabled = false;
-            updateBtn.textContent = window.translations?.update_now || 'Update';
-            _unlockAfterUpdate();
+            showFailure((window.translations?.update_failed || 'Update failed') + ': ' + (data.error || ''));
         }
+    }
+
+    function showFailure(status, logText) {
+        socket.off('update_output', onUpdateOutput);
+        socket.off('update_done', onUpdateDone);
+        _stopProgressBar();
+        phaseBar.textContent = '';
+        statusBar.textContent = status;
+        statusBar.classList.add('system-update-error');
+        mini.fail(status);
+        if (logText) logArea.textContent = logText;
+        logArea.classList.remove('update-log-hidden');
+        logArea.classList.add('update-log-visible');
+        detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
+
+        const closeBtn = document.createElement('button');
+        closeBtn.className = 'confirm-modal-btn confirm';
+        closeBtn.textContent = window.translations?.close || 'Close';
+        closeBtn.addEventListener('click', mini.close);
+        const buttons = document.createElement('div');
+        buttons.className = 'confirm-modal-buttons';
+        buttons.appendChild(closeBtn);
+        dialog.appendChild(buttons);
+        updateBtn.disabled = false;
+        updateBtn.textContent = window.translations?.update_now || 'Update';
+        _unlockAfterUpdate();
     }
 
     socket.on('update_output', onUpdateOutput);
@@ -1490,51 +1438,11 @@ async function _performUpdate(tag, updateBtn) {
         const data = await resp.json();
 
         if (!data.success) {
-            socket.off('update_output', onUpdateOutput);
-            socket.off('update_done', onUpdateDone);
-            _stopProgressBar();
-            logArea.textContent = data.message || 'Failed to start update';
-            logArea.classList.remove('update-log-hidden');
-            logArea.classList.add('update-log-visible');
-            detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-            statusBar.textContent = data.message || 'Failed';
-            statusBar.classList.add('system-update-error');
-            mini.fail(statusBar.textContent);
-            const closeBtn = document.createElement('button');
-            closeBtn.className = 'confirm-modal-btn confirm';
-            closeBtn.textContent = window.translations?.close || 'Close';
-            closeBtn.addEventListener('click', mini.close);
-            const buttons = document.createElement('div');
-            buttons.className = 'confirm-modal-buttons';
-            buttons.appendChild(closeBtn);
-            dialog.appendChild(buttons);
-            updateBtn.disabled = false;
-            updateBtn.textContent = window.translations?.update_now || 'Update';
-            _unlockAfterUpdate();
+            showFailure(data.message || 'Failed', data.message || 'Failed to start update');
         }
     } catch (err) {
         console.error('Update request failed:', err);
-        socket.off('update_output', onUpdateOutput);
-        socket.off('update_done', onUpdateDone);
-        _stopProgressBar();
-        logArea.textContent = 'Request failed: ' + err;
-        logArea.classList.remove('update-log-hidden');
-        logArea.classList.add('update-log-visible');
-        detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-        statusBar.textContent = 'Request failed';
-        statusBar.classList.add('system-update-error');
-        mini.fail(statusBar.textContent);
-        const closeBtn = document.createElement('button');
-        closeBtn.className = 'confirm-modal-btn confirm';
-        closeBtn.textContent = window.translations?.close || 'Close';
-        closeBtn.addEventListener('click', mini.close);
-        const buttons = document.createElement('div');
-        buttons.className = 'confirm-modal-buttons';
-        buttons.appendChild(closeBtn);
-        dialog.appendChild(buttons);
-        updateBtn.disabled = false;
-        updateBtn.textContent = window.translations?.update_now || 'Update';
-        _unlockAfterUpdate();
+        showFailure('Request failed', 'Request failed: ' + err);
     }
 }
 
@@ -1564,28 +1472,23 @@ async function _installDisplayDrivers(deviceId) {
     // Called from two save paths — ignore the second concurrent call
     if (_driverInstallInProgress) return;
     _driverInstallInProgress = true;
+    const t = window.translations || {};
 
-    // Show installing toast
-    const existing = document.getElementById('update-countdown-toast');
-    if (existing) existing.remove();
-
+    document.getElementById('update-countdown-toast')?.remove();
     const toast = document.createElement('div');
     toast.id = 'update-countdown-toast';
     toast.className = 'update-countdown-toast';
     toast.innerHTML = `
-        <div class="update-toast-title">${window.translations?.installing_display_drivers || 'Installing display drivers'}...</div>
-        <div class="update-toast-status" id="update-toast-status">${window.translations?.downloading_drivers || 'Downloading drivers for'} ${deviceId}</div>
+        <div class="update-toast-title">${t.installing_display_drivers || 'Installing display drivers'}...</div>
+        <div class="update-toast-status" id="update-toast-status">${t.downloading_drivers || 'Downloading drivers for'} ${deviceId}</div>
         <div class="update-toast-progress">
             <div class="update-toast-progress-bar" style="width:100%;transform:scaleX(0.3);transition:transform 10s linear;transform-origin:left"></div>
         </div>
-        <div class="update-toast-hint">${window.translations?.please_wait || 'Please wait'}</div>
+        <div class="update-toast-hint">${t.please_wait || 'Please wait'}</div>
     `;
     document.body.appendChild(toast);
-
-    requestAnimationFrame(() => {
-        const bar = toast.querySelector('.update-toast-progress-bar');
-        if (bar) bar.style.transform = 'scaleX(0.8)';
-    });
+    const bar = toast.querySelector('.update-toast-progress-bar');
+    requestAnimationFrame(() => { bar.style.transform = 'scaleX(0.8)'; });
 
     try {
         const resp = await fetch('/api/display/install-drivers', {
@@ -1593,61 +1496,50 @@ async function _installDisplayDrivers(deviceId) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ device_id: deviceId })
         });
-
         const data = await resp.json();
-        const statusEl = toast.querySelector('#update-toast-status');
-        const bar = toast.querySelector('.update-toast-progress-bar');
-
-        if (data.success) {
-            if (bar) bar.style.transform = 'scaleX(1)';
-
-            if (data.spi_required) {
-                const spiMsg = window.translations?.spi_not_enabled || 'SPI interface not enabled';
-                const spiCmd = 'sudo raspi-config nonint do_spi 0 && sudo reboot';
-                if (statusEl) statusEl.innerHTML =
-                    `${spiMsg}:<br><code style="font-size:0.8em">${spiCmd}</code>`;
-                toast.classList.add('update-toast-error');
-                toast.innerHTML += `
-                    <button class="update-toast-dismiss" onclick="this.closest('.update-countdown-toast').remove()">
-                        ${window.translations?.dismiss || 'Dismiss'}
-                    </button>
-                `;
-            } else if (data.restart_required) {
-                if (statusEl) statusEl.innerHTML = '<span class="update-spinner"></span> ' + (window.translations?.drivers_installed_restarting || 'Drivers installed! Service restarting...');
-                toast.classList.add('update-toast-success');
-                // Poll for service to come back, then reload
-                _startDriverHealthPolling(toast);
-            } else if (!data.installed) {
-                // Nothing was downloaded or installed — dismiss silently
-                toast.remove();
-            } else {
-                if (statusEl) statusEl.textContent = data.message;
-                toast.classList.add('update-toast-success');
-                setTimeout(() => toast.remove(), 3000);
-            }
-        } else {
-            if (bar) bar.style.transform = 'scaleX(1)';
-            if (statusEl) statusEl.textContent = data.message || 'Driver installation failed';
-            toast.classList.add('update-toast-error');
-            toast.innerHTML += `
-                <button class="update-toast-dismiss" onclick="this.closest('.update-countdown-toast').remove()">
-                    ${window.translations?.dismiss || 'Dismiss'}
-                </button>
-            `;
-        }
+        bar.style.transform = 'scaleX(1)';
+        _showDriverInstallResult(toast, data);
     } catch (err) {
         console.error('Driver install request failed:', err);
-        const statusEl = toast.querySelector('#update-toast-status');
-        if (statusEl) statusEl.textContent = 'Driver install request failed';
-        toast.classList.add('update-toast-error');
-        toast.innerHTML += `
-            <button class="update-toast-dismiss" onclick="this.closest('.update-countdown-toast').remove()">
-                ${window.translations?.dismiss || 'Dismiss'}
-            </button>
-        `;
+        _failDriverToast(toast, 'Driver install request failed');
     } finally {
         _driverInstallInProgress = false;
     }
+}
+
+function _showDriverInstallResult(toast, data) {
+    const t = window.translations || {};
+    const status = toast.querySelector('#update-toast-status');
+    if (!data.success) {
+        _failDriverToast(toast, data.message || 'Driver installation failed');
+    } else if (data.spi_required) {
+        const command = document.createElement('code');
+        command.style.fontSize = '0.8em';
+        command.textContent = 'sudo raspi-config nonint do_spi 0 && sudo reboot';
+        _failDriverToast(toast, `${t.spi_not_enabled || 'SPI interface not enabled'}:`,
+                         document.createElement('br'), command);
+    } else if (data.restart_required) {
+        status.innerHTML = '<span class="update-spinner"></span> ' + (t.drivers_installed_restarting || 'Drivers installed! Service restarting...');
+        toast.classList.add('update-toast-success');
+        _startDriverHealthPolling(toast);
+    } else if (!data.installed) {
+        toast.remove(); // the drivers were there already
+    } else {
+        status.textContent = data.message;
+        toast.classList.add('update-toast-success');
+        setTimeout(() => toast.remove(), 3000);
+    }
+}
+
+/** Turn the toast into an error that stays until it is dismissed. */
+function _failDriverToast(toast, ...message) {
+    toast.querySelector('#update-toast-status').replaceChildren(...message);
+    toast.classList.add('update-toast-error');
+    const dismiss = document.createElement('button');
+    dismiss.className = 'update-toast-dismiss';
+    dismiss.textContent = window.translations?.dismiss || 'Dismiss';
+    dismiss.addEventListener('click', () => toast.remove());
+    toast.appendChild(dismiss);
 }
 
 function _startDriverHealthPolling(toast) {
@@ -1669,13 +1561,7 @@ function _startDriverHealthPolling(toast) {
 
         if (attempts >= maxAttempts) {
             clearInterval(pollInterval);
-            if (statusEl) statusEl.textContent = window.translations?.service_not_responding || 'Service not responding';
-            toast.classList.add('update-toast-error');
-            toast.innerHTML += `
-                <button class="update-toast-dismiss" onclick="this.closest('.update-countdown-toast').remove()">
-                    ${window.translations?.dismiss || 'Dismiss'}
-                </button>
-            `;
+            _failDriverToast(toast, window.translations?.service_not_responding || 'Service not responding');
         }
     }, 2000);
 }
@@ -1746,41 +1632,39 @@ function _transportEls() {
 
 function _swapTransportSlot(torOn) {
     const cfg = window.currentConfig || (window.currentConfig = {});
-    const els = _transportEls();
+    const { rest, ws, https } = _transportEls();
     const leaving  = torOn ? 'clearnet' : 'tor';
     const entering = torOn ? 'tor' : 'clearnet';
 
-    // Stash whatever is on screen into the slot being left, so a port typed
-    // just before flipping the toggle is not thrown away.
-    if (els.rest) cfg[`mempool_rest_port_${leaving}`] = els.rest.value;
-    if (els.ws)   cfg[`mempool_ws_port_${leaving}`]   = els.ws.value;
-    if (leaving === 'clearnet' && els.https && typeof els.https.getValue === 'function') {
-        cfg.mempool_use_https_clearnet = !!els.https.getValue();
-    }
+    // Keep what is on screen in the slot being left, so a port typed just
+    // before flipping the toggle is not thrown away.
+    if (rest) cfg[`mempool_rest_port_${leaving}`] = rest.value;
+    if (ws)   cfg[`mempool_ws_port_${leaving}`]   = ws.value;
+    if (torOn && https?.getValue) cfg.mempool_use_https_clearnet = !!https.getValue();
 
-    const fb   = _TRANSPORT_SLOT_FALLBACK[entering];
-    const rest = cfg[`mempool_rest_port_${entering}`] ?? fb.rest;
-    const ws   = cfg[`mempool_ws_port_${entering}`]   ?? fb.ws;
-
-    // 'input' keeps any listener watching these fields (dirty-tracking, the
-    // Check Mempool button) in step with the programmatic change.
-    if (els.rest) { els.rest.value = rest; els.rest.dispatchEvent(new Event('input', { bubbles: true })); }
-    if (els.ws)   { els.ws.value   = ws;   els.ws.dispatchEvent(new Event('input', { bubbles: true })); }
+    const fallback = _TRANSPORT_SLOT_FALLBACK[entering];
+    const restPort = cfg[`mempool_rest_port_${entering}`] ?? fallback.rest;
+    _setPortField(rest, restPort);
+    _setPortField(ws, cfg[`mempool_ws_port_${entering}`] ?? fallback.ws);
 
     // Tor is always plain http — the onion address is the service's public key,
     // so the circuit already authenticates the endpoint.
-    if (els.https && typeof els.https.setValue === 'function') {
-        els.https.setValue(torOn ? false : (cfg.mempool_use_https_clearnet !== false));
-    }
+    const useHttps = !torOn && cfg.mempool_use_https_clearnet !== false;
+    https?.setValue?.(useHttps);
 
     const t = window.translations || {};
-    const scheme = torOn ? 'http' : ((cfg.mempool_use_https_clearnet !== false) ? 'https' : 'http');
-    const tpl = torOn
+    const message = torOn
         ? (t.tor_ports_switched || 'Tor enabled — using {scheme} on port {port}. Your previous settings are kept for when you switch back.')
         : (t.clearnet_ports_restored || 'Tor disabled — restored {scheme} on port {port}.');
-    if (typeof showNotification === 'function') {
-        showNotification(tpl.replace('{scheme}', scheme).replace('{port}', rest), 'info');
-    }
+    showNotification(message.replace('{scheme}', useHttps ? 'https' : 'http').replace('{port}', restPort), 'info');
+}
+
+// 'input' keeps any listener watching the field (dirty-tracking, the Check
+// Mempool button) in step with the programmatic change.
+function _setPortField(field, port) {
+    if (!field) return;
+    field.value = port;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // null until the first render, so the initial paint does not look like a toggle
@@ -2909,95 +2793,26 @@ function _buildResetChoice(offLabel, onLabel) {
     return row;
 }
 
-// Like _performShutdown, with a longer clock: the delivery image has to be
-// rendered and pushed to the panel before the power goes, and a full-screen
-// e-ink refresh on the 13.3 inch panel is most of a minute by itself.
 function _performFactoryReset(options) {
     const t = window.translations || {};
-
-    window._shuttingDown = true;
-    if (window.configSocket) {
-        window.configSocket.disconnect();
-    }
-
-    fetch('/api/system/factory-reset', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(options || {}),
-    }).catch(() => { /* the connection drops with the device */ });
-
-    const overlay = document.createElement('div');
-    overlay.className = 'confirm-modal-overlay';
-    document.documentElement.style.setProperty('--scroll-y', '-' + window.scrollY + 'px');
-    document.body.classList.add('modal-open');
-
-    const dialog = document.createElement('div');
-    dialog.className = 'confirm-modal-dialog';
-
-    const heading = document.createElement('h3');
-    heading.className = 'confirm-modal-title';
-    const headingIcon = document.createElement('img');
-    headingIcon.src = '/static/icons/reset.svg';
-    headingIcon.alt = '';
-    headingIcon.className = 'modal-title-icon';
-    heading.append(headingIcon, ' ', t.factory_reset || 'Factory Reset');
-
-    const countdown = document.createElement('div');
-    countdown.className = 'restart-countdown';
-
-    // An upper bound, not a wait. The device powers itself off as soon as the
-    // panel has finished - about five seconds after the last waveform, plus
-    // systemd's own shutdown - so on a 7.3" panel it is usually gone with
-    // ~40s still showing here. Measured at ~110s end to end there; the budget
-    // covers a 13.3" panel's slower full refresh and a cold first render.
-    // Reaching zero early is the one thing it must not do: that would invite
-    // pulling the plug mid-refresh.
-    const resetSeconds = 180;
-
-    const countdownNumber = document.createElement('div');
-    countdownNumber.className = 'restart-countdown-number';
-    countdownNumber.textContent = _fmtCountdown(resetSeconds);
-
-    const countdownLabel = document.createElement('div');
-    countdownLabel.className = 'restart-countdown-label';
-    countdownLabel.textContent = t.factory_reset_running ||
-        'Erasing, updating the panel, then powering off by itself. Leave the power ' +
-        'connected until the panel stops changing.';
-
-    const progressBar = document.createElement('div');
-    progressBar.className = 'restart-progress-bar';
-    const progressFill = document.createElement('div');
-    progressFill.className = 'restart-progress-fill';
-    progressBar.appendChild(progressFill);
-
-    countdown.appendChild(countdownNumber);
-    countdown.appendChild(countdownLabel);
-
-    dialog.appendChild(heading);
-    dialog.appendChild(countdown);
-    dialog.appendChild(progressBar);
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-
-    requestAnimationFrame(() => overlay.classList.add('visible'));
-
-    let remaining = resetSeconds;
-    const interval = setInterval(() => {
-        remaining--;
-        if (remaining >= 0) {
-            countdownNumber.textContent = _fmtCountdown(remaining);
-            progressFill.style.transform = 'scaleX(' + (1 - remaining / resetSeconds) + ')';
-        }
-        if (remaining <= 0) {
-            clearInterval(interval);
-            countdownNumber.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="restart-check-icon" viewBox="0 -960 960 960" fill="#28a745"><path d="M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z"/></svg>';
-            countdownNumber.classList.add('restart-countdown-success');
-            countdownLabel.textContent = t.factory_reset_done ||
-                'Safe to disconnect the power. Reconnect it to start setup mode.';
-            progressFill.style.transform = 'scaleX(1)';
-        }
-    }, 1000);
+    // An upper bound, not a wait. The delivery image has to be rendered and
+    // pushed to the panel first; the device then powers itself off, usually
+    // after about 110 s on a 7.3" panel. The rest covers a 13.3" panel's slower
+    // full refresh and a cold first render. Reaching zero early is the one
+    // thing it must not do: that would invite pulling the plug mid-refresh.
+    _powerOff(
+        fetch('/api/system/factory-reset', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options || {}),
+        }),
+        `<img src="/static/icons/reset.svg" alt="" class="modal-title-icon"> ${t.factory_reset || 'Factory Reset'}`,
+        180,
+        t.factory_reset_running ||
+            'Erasing, updating the panel, then powering off by itself. Leave the power ' +
+            'connected until the panel stops changing.',
+        t.factory_reset_done || 'Safe to disconnect the power. Reconnect it to start setup mode.');
 }
 
 function createDeviceControlSection() {
@@ -3088,82 +2903,98 @@ function createDeviceControlSection() {
 // it counts down to an estimated safe-to-unplug point and then stops, and tells
 // the rest of the page's reconnect logic to give up entirely (see _shuttingDown
 // guards on attemptConfigReconnect and the visibilitychange handler).
-function _performShutdown() {
-    const t = window.translations || {};
+const _DONE_ICON = '<svg xmlns="http://www.w3.org/2000/svg" class="restart-check-icon" viewBox="0 -960 960 960" fill="#28a745"><path d="M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z"/></svg>';
 
-    window._shuttingDown = true;
-    if (window.configSocket) {
-        window.configSocket.disconnect();
-    }
+/** Number, label and progress bar of a countdown, not yet running. */
+function _createCountdown(seconds, labelText) {
+    const div = (className, ...children) => {
+        const el = document.createElement('div');
+        el.className = className;
+        el.append(...children);
+        return el;
+    };
+    const number = div('restart-countdown-number', _fmtCountdown(seconds));
+    const label = div('restart-countdown-label', labelText);
+    const fill = div('restart-progress-fill');
 
-    fetch('/api/system/shutdown', { method: 'POST', credentials: 'same-origin' })
-        .catch(() => { /* connection will drop shortly regardless */ });
+    return {
+        seconds, number, label, fill,
+        elements: [div('restart-countdown', number, label), div('restart-progress-bar', fill)],
+        show(remaining) {
+            if (remaining < 0) return;
+            number.textContent = _fmtCountdown(remaining);
+            fill.style.transform = 'scaleX(' + (1 - remaining / seconds) + ')';
+        },
+        succeed(text) {
+            number.innerHTML = _DONE_ICON;
+            number.classList.add('restart-countdown-success');
+            label.textContent = text;
+            fill.style.transform = 'scaleX(1)';
+        },
+        fail(text) {
+            number.innerHTML = '<span style="display:inline-block;width:0.85em;height:0.85em;background-color:var(--danger,#ef4444);-webkit-mask-image:url(\'/static/icons/error.svg\');mask-image:url(\'/static/icons/error.svg\');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:middle"></span>';
+            number.classList.add('restart-countdown-error');
+            label.textContent = text;
+            fill.style.transform = 'scaleX(1)';
+            fill.classList.add('restart-progress-error');
+        },
+    };
+}
 
+/** Show a countdown in a modal of its own. `title` is markup. */
+function _openCountdownModal(title, countdown) {
     const overlay = document.createElement('div');
     overlay.className = 'confirm-modal-overlay';
-    document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-    document.body.classList.add('modal-open');
+    lockPageScroll();
 
     const dialog = document.createElement('div');
     dialog.className = 'confirm-modal-dialog';
-
     const heading = document.createElement('h3');
     heading.className = 'confirm-modal-title';
-    heading.innerHTML = `<img src="/static/icons/power_off.svg" alt="" class="modal-title-icon"> ${t.shutdown_device || 'Shutdown Device'}`;
-
-    const countdown = document.createElement('div');
-    countdown.className = 'restart-countdown';
-
-    // Estimated time for a clean shutdown to actually finish (services stopped,
-    // filesystems synced/unmounted) — generous relative to mempaper.service's own
-    // 10s TimeoutStopSec, to leave real margin before telling the user it's safe.
-    const shutdownSeconds = 30;
-
-    const countdownNumber = document.createElement('div');
-    countdownNumber.className = 'restart-countdown-number';
-    countdownNumber.textContent = _fmtCountdown(shutdownSeconds);
-
-    const countdownLabel = document.createElement('div');
-    countdownLabel.className = 'restart-countdown-label';
-    countdownLabel.textContent = t.shutting_down || 'Shutting down…';
-
-    const progressBar = document.createElement('div');
-    progressBar.className = 'restart-progress-bar';
-    const progressFill = document.createElement('div');
-    progressFill.className = 'restart-progress-fill';
-    progressBar.appendChild(progressFill);
-
-    countdown.appendChild(countdownNumber);
-    countdown.appendChild(countdownLabel);
-
-    dialog.appendChild(heading);
-    dialog.appendChild(countdown);
-    dialog.appendChild(progressBar);
+    heading.innerHTML = title;
+    dialog.append(heading, ...countdown.elements);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
 
     requestAnimationFrame(() => overlay.classList.add('visible'));
+    return overlay;
+}
 
-    let remaining = shutdownSeconds;
+/** Ask the device to power off and count down to when it can be unplugged. */
+function _powerOff(request, title, seconds, runningText, doneText) {
+    window._shuttingDown = true;
+    window.configSocket?.disconnect();
+    request.catch(() => { /* the connection drops with the device */ });
+
+    const countdown = _createCountdown(seconds, runningText);
+    _openCountdownModal(title, countdown);
+    let remaining = seconds;
     const interval = setInterval(() => {
         remaining--;
-        if (remaining >= 0) {
-            countdownNumber.textContent = _fmtCountdown(remaining);
-            progressFill.style.transform = 'scaleX(' + (1 - remaining / shutdownSeconds) + ')';
-        }
+        countdown.show(remaining);
         if (remaining <= 0) {
             clearInterval(interval);
-            countdownNumber.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="restart-check-icon" viewBox="0 -960 960 960" fill="#28a745"><path d="M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z"/></svg>';
-            countdownNumber.classList.add('restart-countdown-success');
-            countdownLabel.textContent = t.safe_to_disconnect || 'It is now safe to disconnect the power.';
-            progressFill.style.transform = 'scaleX(1)';
+            countdown.succeed(doneText);
         }
     }, 1000);
 }
 
+function _performShutdown() {
+    const t = window.translations || {};
+    // Generous for a clean shutdown (services stopped, filesystems unmounted)
+    // next to the 10 s TimeoutStopSec of mempaper.service, to leave a margin
+    // before telling the user it is safe.
+    _powerOff(
+        fetch('/api/system/shutdown', { method: 'POST', credentials: 'same-origin' }),
+        `<img src="/static/icons/power_off.svg" alt="" class="modal-title-icon"> ${t.shutdown_device || 'Shutdown Device'}`,
+        30,
+        t.shutting_down || 'Shutting down…',
+        t.safe_to_disconnect || 'It is now safe to disconnect the power.');
+}
+
 function _performSystemAction(apiUrl, title, estimatedSeconds, maxPollAttempts, pollStartSeconds) {
     // Show countdown modal immediately so the user sees feedback right away
-    _showRestartCountdown(title, estimatedSeconds, null, null, null, null, null, maxPollAttempts, pollStartSeconds);
+    _showRestartCountdown(title, estimatedSeconds, { maxAttempts: maxPollAttempts }, pollStartSeconds);
 
     // Fire the API call (response may never arrive if the service restarts)
     fetch(apiUrl, { method: 'POST', credentials: 'same-origin' })
@@ -3175,10 +3006,7 @@ function _performSystemAction(apiUrl, title, estimatedSeconds, maxPollAttempts, 
                 if (countdownOverlay) {
                     countdownOverlay.classList.remove('visible');
                     setTimeout(() => countdownOverlay.remove(), 200);
-                    document.body.classList.remove('modal-open');
-                    var _sy = document.documentElement.style.getPropertyValue('--scroll-y');
-                    document.documentElement.style.removeProperty('--scroll-y');
-                    window.scrollTo(0, parseInt(_sy || '0') * -1);
+                    unlockPageScroll();
                 }
                 showAlertModal({ title: data.error || 'Action failed' });
             }
@@ -3193,174 +3021,133 @@ function _fmtCountdown(secs) {
     return m + ':' + String(s).padStart(2, '0');
 }
 
-function _showRestartCountdown(title, estimatedSeconds, updateTag, rollbackTag, rollbackCommit, oldStarted, updateBtn, maxPollAttempts, pollStartSeconds) {
+/**
+ * Count down in a modal until the service is back, then reload.
+ *
+ * `restart` describes what to wait for, see _watchRestart().
+ */
+function _showRestartCountdown(title, estimatedSeconds, restart, pollStartSeconds) {
     const t = window.translations || {};
-    const overlay = document.createElement('div');
-    overlay.className = 'confirm-modal-overlay';
+    const countdown = _createCountdown(estimatedSeconds, t.waiting_for_service || 'Waiting for service...');
+    const overlay = _openCountdownModal(title, countdown);
+    // Independent of the estimate where the caller gives a start: a generous
+    // one (3 minutes for a reboot, for slow Wi-Fi) must not delay the first
+    // check of a device that is back sooner.
+    _watchRestart(countdown, { ...restart, overlay },
+                  pollStartSeconds ?? Math.max(estimatedSeconds - 10, 0));
+}
 
-    // Prevent background scrolling while modal is open
-    document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-    document.body.classList.add('modal-open');
-
-    const dialog = document.createElement('div');
-    dialog.className = 'confirm-modal-dialog';
-
-    const heading = document.createElement('h3');
-    heading.className = 'confirm-modal-title';
-    heading.innerHTML = title;
-
-    const countdown = document.createElement('div');
-    countdown.className = 'restart-countdown';
-
-    const countdownNumber = document.createElement('div');
-    countdownNumber.className = 'restart-countdown-number';
-    countdownNumber.textContent = _fmtCountdown(estimatedSeconds);
-
-    const countdownLabel = document.createElement('div');
-    countdownLabel.className = 'restart-countdown-label';
-    countdownLabel.textContent = t.waiting_for_service || 'Waiting for service...';
-
-    const progressBar = document.createElement('div');
-    progressBar.className = 'restart-progress-bar';
-    const progressFill = document.createElement('div');
-    progressFill.className = 'restart-progress-fill';
-    progressBar.appendChild(progressFill);
-
-    countdown.appendChild(countdownNumber);
-    countdown.appendChild(countdownLabel);
-
-    dialog.appendChild(heading);
-    dialog.appendChild(countdown);
-    dialog.appendChild(progressBar);
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-
-    requestAnimationFrame(() => overlay.classList.add('visible'));
-
-    let remaining = estimatedSeconds;
+/**
+ * Run a countdown and check for the restarted service from `pollStart` seconds on.
+ *
+ * `restart`: overlay, updateTag (the version to wait for), oldStarted (start
+ * time of the process being replaced), rollbackTag and rollbackCommit (named if
+ * it fails), updateBtn, maxAttempts, mini (the minimised form of the modal).
+ */
+function _watchRestart(countdown, restart, pollStart) {
+    const t = window.translations || {};
+    const { mini } = restart;
     let elapsed = 0;
     let polling = false;
-    // How long to let the countdown run before checking for real, as an elapsed
-    // time from the click — NOT relative to the countdown's own length. Polling
-    // start must stay independent of the displayed estimate: if it were pinned to
-    // "N seconds before the countdown ends", a long/generous estimate (e.g. a
-    // reboot's ~3 min, which allows for slow Wi-Fi reconnects) would delay the
-    // first real check for just as long, even on a run that actually comes back
-    // in a fraction of that time — the modal would sit there doing nothing
-    // while the device is already reachable.
-    const pollStartElapsed = pollStartSeconds != null ? pollStartSeconds : Math.max(estimatedSeconds - 10, 0);
-
     const interval = setInterval(() => {
-        remaining--;
         elapsed++;
-        if (remaining >= 0) {
-            countdownNumber.textContent = _fmtCountdown(remaining);
-            progressFill.style.transform = 'scaleX(' + (1 - remaining / estimatedSeconds) + ')';
-        }
+        const remaining = countdown.seconds - elapsed;
+        countdown.show(remaining);
+        if (remaining >= 0) mini?.report(countdown.label.textContent + ' ' + _fmtCountdown(remaining));
 
-        // Start early background polling once enough time has passed to make an
-        // attempt worthwhile — independent of when the countdown display ends.
-        if (elapsed >= pollStartElapsed && !polling) {
+        if (elapsed >= pollStart && !polling) {
             polling = true;
-            _pollForService(overlay, countdownNumber, countdownLabel, progressFill, interval, updateTag, rollbackTag, rollbackCommit, oldStarted, updateBtn, maxPollAttempts);
+            _pollForService(countdown, restart, () => clearInterval(interval));
         }
-
-        // Switch to spinner UI once countdown reaches 0 (only once to preserve animation)
         if (remaining === 0) {
-            countdownLabel.textContent = t.checking_service || 'Checking service...';
-            countdownNumber.innerHTML = '<div class="restart-spinner"></div>';
+            countdown.label.textContent = t.checking_service || 'Checking service...';
+            countdown.number.innerHTML = '<div class="restart-spinner"></div>';
+            mini?.report(countdown.label.textContent);
         }
     }, 1000);
 }
 
-function _pollForService(overlay, countdownNumber, countdownLabel, progressFill, countdownInterval, updateTag, rollbackTag, rollbackCommit, oldStarted, updateBtn, maxPollAttempts, mini) {
-    const t = window.translations || {};
+/**
+ * Ask whether the restarted service answers.
+ *
+ * Returns its health data, 'old' while the previous process or version still
+ * answers, or null if nothing does.
+ */
+async function _restartedHealth({ oldStarted, updateTag }, checkVersion) {
+    try {
+        const resp = await fetch('/api/health', { cache: 'no-store' });
+        if (!resp.ok) return null;
+        const health = await resp.json();
+        if (oldStarted && health.started && health.started <= oldStarted) return 'old';
+        if (updateTag && checkVersion && await _runsOtherVersion(updateTag)) return 'old';
+        return health;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function _runsOtherVersion(tag) {
+    try {
+        const resp = await fetch('/api/update/current', { cache: 'no-store' });
+        return resp.ok && (await resp.json()).current_tag !== tag;
+    } catch (_) {
+        return false; // not ready yet: the health answer is enough
+    }
+}
+
+function _pollForService(countdown, restart, stopCountdown) {
+    const maxAttempts = restart.maxAttempts || 60;
     let attempts = 0;
-    const maxAttempts = maxPollAttempts || 60;
-    let settled = false; // guards against duplicate terminal handling from throttled/queued ticks
+    let settled = false; // a slow answer may arrive after another one ended this
 
     const pollInterval = setInterval(async () => {
         if (settled) return;
         attempts++;
-        try {
-            const resp = await fetch('/api/health', { cache: 'no-store' });
-            if (settled) return; // another (overlapping) tick already reached a terminal state
-            if (resp.ok) {
-                const hData = await resp.json();
+        const health = await _restartedHealth(restart, attempts <= 10);
+        if (settled || health === 'old' || (!health && attempts < maxAttempts)) return;
 
-                // For update restarts: ensure this is a NEW process
-                if (oldStarted && hData.started && hData.started <= oldStarted) return;
-
-                // For update restarts: verify the new version (best-effort — skip on error, accept after 10 attempts)
-                if (updateTag && attempts <= 10) {
-                    try {
-                        const vResp = await fetch('/api/update/current', { cache: 'no-store' });
-                        if (vResp.ok) {
-                            const vData = await vResp.json();
-                            if (vData.current_tag !== updateTag) return;
-                        }
-                    } catch (_) { /* version endpoint not ready yet — accept health as sufficient */ }
-                }
-                if (settled) return; // another (overlapping) tick already reached a terminal state
-
-                settled = true;
-                clearInterval(pollInterval);
-                clearInterval(countdownInterval);
-                countdownNumber.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" class="restart-check-icon" viewBox="0 -960 960 960" fill="#28a745"><path d="M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z"/></svg>';
-                countdownNumber.classList.add('restart-countdown-success');
-                countdownLabel.textContent = t.service_back_online || 'Service is back online!';
-                progressFill.style.transform = 'scaleX(1)';
-                if (mini) mini.succeed(countdownLabel.textContent);
-                document.body.classList.remove('modal-open');
-                var _sy = document.documentElement.style.getPropertyValue('--scroll-y');
-                document.documentElement.style.removeProperty('--scroll-y');
-                window.scrollTo(0, parseInt(_sy || '0') * -1);
-                const isReboot = !!(window._pageLoadBootId && hData.boot_id && hData.boot_id !== window._pageLoadBootId);
-                setTimeout(() => _reloadAfterRestart(updateTag, isReboot), 500);
-                return;
-            }
-        } catch (_) {}
-
-        if (settled) return; // another (overlapping) tick already reached a terminal state
-        if (attempts >= maxAttempts) {
-            settled = true;
-            clearInterval(pollInterval);
-            clearInterval(countdownInterval);
-            countdownNumber.innerHTML = '<span style="display:inline-block;width:0.85em;height:0.85em;background-color:var(--danger,#ef4444);-webkit-mask-image:url(\'/static/icons/error.svg\');mask-image:url(\'/static/icons/error.svg\');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:middle"></span>';
-            countdownNumber.classList.add('restart-countdown-error');
-            countdownLabel.textContent = t.service_not_responding || 'Service not responding. Try refreshing manually.';
-            progressFill.style.transform = 'scaleX(1)';
-            progressFill.classList.add('restart-progress-error');
-            if (mini) mini.fail(countdownLabel.textContent);
-
-            const dialogEl = overlay.querySelector('.confirm-modal-dialog');
-
-            // For update failures: show SSH rollback info
-            if (updateTag && rollbackTag) {
-                _appendUpdateFailureInfo(dialogEl, rollbackTag, rollbackCommit);
-                if (updateBtn) {
-                    updateBtn.disabled = false;
-                    updateBtn.textContent = t.update_now || 'Update';
-                }
-                _unlockAfterUpdate();
-            }
-
-            const dismissBtn = document.createElement('button');
-            dismissBtn.className = 'confirm-modal-btn confirm';
-            dismissBtn.textContent = t.dismiss || 'Dismiss';
-            dismissBtn.style.marginTop = '16px';
-            dismissBtn.addEventListener('click', () => {
-                if (mini) { mini.close(); return; }
-                document.body.classList.remove('modal-open');
-                var _sy = document.documentElement.style.getPropertyValue('--scroll-y');
-                document.documentElement.style.removeProperty('--scroll-y');
-                window.scrollTo(0, parseInt(_sy || '0') * -1);
-                overlay.classList.remove('visible');
-                setTimeout(() => overlay.remove(), 200);
-            });
-            dialogEl.appendChild(dismissBtn);
-        }
+        settled = true;
+        clearInterval(pollInterval);
+        stopCountdown();
+        if (health) _restartSucceeded(countdown, restart, health);
+        else _restartFailed(countdown, restart);
     }, 1000);
+}
+
+function _restartSucceeded(countdown, { updateTag, mini }, health) {
+    countdown.succeed(window.translations?.service_back_online || 'Service is back online!');
+    mini?.succeed(countdown.label.textContent);
+    unlockPageScroll();
+    const isReboot = !!(window._pageLoadBootId && health.boot_id && health.boot_id !== window._pageLoadBootId);
+    setTimeout(() => _reloadAfterRestart(updateTag, isReboot), 500);
+}
+
+function _restartFailed(countdown, { overlay, updateTag, rollbackTag, rollbackCommit, updateBtn, mini }) {
+    const t = window.translations || {};
+    countdown.fail(t.service_not_responding || 'Service not responding. Try refreshing manually.');
+    mini?.fail(countdown.label.textContent);
+
+    const dialog = overlay.querySelector('.confirm-modal-dialog');
+    if (updateTag && rollbackTag) {
+        _appendUpdateFailureInfo(dialog, rollbackTag, rollbackCommit);
+        if (updateBtn) {
+            updateBtn.disabled = false;
+            updateBtn.textContent = t.update_now || 'Update';
+        }
+        _unlockAfterUpdate();
+    }
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.className = 'confirm-modal-btn confirm';
+    dismissBtn.textContent = t.dismiss || 'Dismiss';
+    dismissBtn.style.marginTop = '16px';
+    dismissBtn.addEventListener('click', () => {
+        if (mini) { mini.close(); return; }
+        unlockPageScroll();
+        overlay.classList.remove('visible');
+        setTimeout(() => overlay.remove(), 200);
+    });
+    dialog.appendChild(dismissBtn);
 }
 
 // `endpoint` selects which apt run this drives. Both stream the same
@@ -3375,8 +3162,7 @@ function _startSystemUpdate(btn, endpoint, heading_) {
     const overlay = document.createElement('div');
     overlay.className = 'confirm-modal-overlay';
     overlay.id = 'system-update-overlay';
-    document.documentElement.style.setProperty('--scroll-y', `-${window.scrollY}px`);
-    document.body.classList.add('modal-open');
+    lockPageScroll();
 
     const dialog = document.createElement('div');
     dialog.className = 'confirm-modal-dialog system-update-dialog';

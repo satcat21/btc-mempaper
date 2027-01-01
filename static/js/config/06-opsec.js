@@ -26,12 +26,7 @@ function createOpsecThumb(img) {
     const actionsEl = document.createElement('div');
     actionsEl.className = 'meme-actions';
     actionsEl.style.cssText = 'display:flex; justify-content:center; gap:4px; margin-top:4px;';
-    actionsEl.append(
-        buildActionButton('download', window.translations?.download_meme || 'Download', '',
-            () => downloadOpsecImage(img.filename)),
-        buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
-            () => showOpsecDeleteModal(img.filename))
-    );
+    actionsEl.append(..._tileButtons('opsec', img.filename));
 
     thumb.appendChild(imgEl);
     thumb.appendChild(nameEl);
@@ -133,37 +128,6 @@ function downloadOpsecImage(filename) {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-}
-
-async function deleteOpsecImage(filename) {
-    try {
-        const response = await fetch(`/api/delete-opsec/${encodeURIComponent(filename)}`, { method: 'DELETE' });
-        const result = await response.json();
-        if (result.success) {
-            showNotification(window.translations?.opsec_image_deleted_successfully || 'OPSec image deleted successfully!', 'success');
-            // Remove from DOM directly to preserve pagination state
-            const list = document.getElementById('opsec-images-list');
-            if (list) {
-                const imgEl = list.querySelector(`img[data-filename="${filename}"]`);
-                if (imgEl) {
-                    const thumb = imgEl.closest('.meme-thumbnail');
-                    if (thumb) thumb.remove();
-                    // If grid is now empty (only the load-more btn or nothing left), show empty message
-                    const remaining = list.querySelectorAll('.meme-thumbnail');
-                    if (remaining.length === 0) {
-                        const loadMoreBtn = list.querySelector('.load-more-btn');
-                        if (!loadMoreBtn) {
-                            list.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">${window.translations?.no_opsec_images || 'No OPSec images uploaded yet'}</p>`;
-                        }
-                    }
-                }
-            }
-        } else {
-            showNotification(result.message || window.translations?.opsec_image_delete_failed || 'Failed to delete OPSec image', 'error');
-        }
-    } catch (error) {
-        showNotification((window.translations?.opsec_image_delete_failed || 'Failed to delete OPSec image') + ': ' + error.message, 'error');
-    }
 }
 
 function createOpsecManagementInterface(field) {

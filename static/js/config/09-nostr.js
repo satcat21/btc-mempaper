@@ -830,44 +830,46 @@ async function refreshNostrStatus() {
     try {
         const resp = await fetch('/api/nostr-status');
         const data = await resp.json();
-        const s = data.status || {};
-        const errList = document.getElementById('nostr-fetch-errors');
-        const errors = s.running ? [] : (s.errors || []);
-        if (errList) {
-            errList.replaceChildren(...errors.map(e => {
-                const li = document.createElement('li');
-                li.textContent = _nostrErrorText(e);
-                return li;
-            }));
-            if (!errors.length) errList.style.display = 'none';
-        }
-        el.replaceChildren();
+        const status = data.status || {};
         _nostrShowLive(data.live);
-        if (errors.length && errList) {
-            // The count opens the list underneath: a tooltip is out of
-            // reach on a phone, and the reasons are what tell you what to fix.
-            // Red only when the fetch failed. A relay or two not answering
-            // while the rest delivered is a note, not an error.
-            const failed = s.message && s.message !== 'ok';
-            const toggle = document.createElement('a');
-            toggle.href = '#';
-            toggle.style.cssText = `color:${failed ? 'var(--danger)' : 'var(--text-secondary)'}; text-decoration:underline; cursor:pointer;`;
-            toggle.textContent = (failed
-                ? _nt('nostr_fetch_errors', '{count} error(s)')
-                : _nt('nostr_fetch_notes', '{count} source(s) not reached'))
-                .replace('{count}', errors.length);
-            toggle.addEventListener('click', (e) => {
-                e.preventDefault();
-                errList.style.display = errList.style.display === 'none' ? 'block' : 'none';
-            });
-            if (el.textContent) el.append(' — ');
-            el.append(toggle);
-        }
+        el.replaceChildren(..._nostrFetchErrors(status));
         el.parentElement.style.display = el.childNodes.length ? '' : 'none';
-        return s;
+        return status;
     } catch (err) {
         return null;
     }
+}
+
+// Fills the error list and returns the link that opens it: a tooltip is out of
+// reach on a phone, and the reasons are what tell you what to fix.
+function _nostrFetchErrors({ running, errors: found, message }) {
+    const list = document.getElementById('nostr-fetch-errors');
+    const errors = running ? [] : (found || []);
+    if (!list) return [];
+    list.replaceChildren(...errors.map(e => {
+        const li = document.createElement('li');
+        li.textContent = _nostrErrorText(e);
+        return li;
+    }));
+    if (!errors.length) {
+        list.style.display = 'none';
+        return [];
+    }
+    // Red only when the fetch failed. A relay or two not answering while the
+    // rest delivered is a note, not an error.
+    const failed = message && message !== 'ok';
+    const toggle = document.createElement('a');
+    toggle.href = '#';
+    toggle.style.cssText = `color:${failed ? 'var(--danger)' : 'var(--text-secondary)'}; text-decoration:underline; cursor:pointer;`;
+    toggle.textContent = (failed
+        ? _nt('nostr_fetch_errors', '{count} error(s)')
+        : _nt('nostr_fetch_notes', '{count} source(s) not reached'))
+        .replace('{count}', errors.length);
+    toggle.addEventListener('click', (e) => {
+        e.preventDefault();
+        list.style.display = list.style.display === 'none' ? 'block' : 'none';
+    });
+    return [toggle];
 }
 
 // Follows a fetch the server is running - the one a save starts - and

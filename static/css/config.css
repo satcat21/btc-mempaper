@@ -2175,37 +2175,6 @@ body.dark-mode .meme-filename {
 }
 
 /* ── Load More / Infinite Scroll Sentinel ───────────────────── */
-.load-more-btn {
-    background: var(--accent) !important;
-    color: #fff !important;
-    border: none !important;
-    border-radius: var(--radius-md) !important;
-    padding: 12px !important;
-    font-size: 0.875rem !important;
-    font-weight: 600 !important;
-    cursor: pointer !important;
-    transition: all var(--transition) !important;
-    box-shadow: 0 2px 8px rgba(247, 147, 26, 0.25) !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    gap: 8px !important;
-    margin: 8px !important;
-    grid-column: 1/-1 !important;
-}
-
-.load-more-btn:hover {
-    background: var(--accent-hover) !important;
-    transform: translateY(-1px) !important;
-    box-shadow: 0 4px 16px rgba(247, 147, 26, 0.35) !important;
-}
-
-.load-more-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed !important;
-    transform: none !important;
-}
-
 /* Meme infinite-scroll sentinel */
 .meme-scroll-sentinel {
     grid-column: 1 / -1;

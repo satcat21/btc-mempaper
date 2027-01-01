@@ -163,7 +163,7 @@ async function saveRenameInOpsecModal() {
     }
 
     const newFilename = newName + extension;
-    await renameOpsecImage(oldFilename, newFilename);
+    if (!await renameImage('opsec', oldFilename, newFilename)) return;
 
     currentModalOpsec.filename = newFilename;
     currentModalOpsec.url = assetUrl('/static/opsec/', newFilename);
@@ -197,54 +197,9 @@ function cancelRenameInOpsecModal() {
     saveBtn.classList.remove('rename-dirty', 'rename-clean');
 }
 
-async function renameOpsecImage(oldFilename, newFilename) {
-    try {
-        const response = await fetch('/api/rename-opsec', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ old_filename: oldFilename, new_filename: newFilename })
-        });
-        const result = await response.json();
-        if (result.success) {
-            showNotification(window.translations?.opsec_image_renamed_successfully || 'OPSec image renamed successfully', 'success');
-            // Update thumbnail in the grid
-            const img = document.querySelector(`#opsec-images-list img[data-filename="${oldFilename}"]`);
-            if (img) {
-                img.dataset.filename = newFilename;
-                img.src = assetUrl('/static/opsec/', newFilename);
-                img.title = newFilename;
-                const thumb = img.closest('.meme-thumbnail');
-                if (thumb) {
-                    const nameEl = thumb.querySelector('.meme-filename');
-                    if (nameEl) nameEl.textContent = newFilename;
-                    const actionsDiv = thumb.querySelector('.meme-actions');
-                    if (actionsDiv) {
-                        actionsDiv.replaceChildren(
-                            buildActionButton('download', window.translations?.download_meme || 'Download', '',
-                                () => downloadOpsecImage(newFilename)),
-                            buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
-                                () => showOpsecDeleteModal(newFilename))
-                        );
-                    }
-                    img.onclick = () => openOpsecModal(newFilename, assetUrl('/static/opsec/', newFilename));
-                }
-            }
-        } else {
-            showNotification(result.message || window.translations?.opsec_image_rename_failed || 'Failed to rename OPSec image', 'error');
-        }
-    } catch (error) {
-        showNotification((window.translations?.opsec_image_rename_failed || 'Failed to rename OPSec image') + ': ' + error.message, 'error');
-    }
-}
-
 function downloadOpsecFromModal() {
     if (currentModalOpsec) {
-        const a = document.createElement('a');
-        a.href = assetUrl('/api/download-opsec/', currentModalOpsec.filename);
-        a.download = currentModalOpsec.filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        downloadOpsecImage(currentModalOpsec.filename);
     }
 }
 
@@ -272,11 +227,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const opsecConfirmDelete = document.getElementById('opsec-confirm-delete');
     const opsecCancelDelete = document.getElementById('opsec-cancel-delete');
     if (opsecConfirmDelete) {
-        opsecConfirmDelete.addEventListener('click', async () => {
-            if (opsecToDelete) {
-                await deleteOpsecImage(opsecToDelete);
-                hideOpsecDeleteModal();
-            }
+        opsecConfirmDelete.addEventListener('click', () => {
+            if (!opsecToDelete) return;
+            const filename = opsecToDelete;
+            hideOpsecDeleteModal();
+            deleteImage('opsec', filename);
         });
     }
     if (opsecCancelDelete) {
@@ -293,82 +248,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function loadCachedWalletBalances(tbody) {
     try {
-        let walletEntries = [];
-        const rows = tbody.querySelectorAll('tr');
-        
-        // First check if we have config data with cached balances
-        const configToUse = window.currentConfig || currentConfig;
-        if (configToUse && configToUse.wallet_balance_addresses_with_comments) {
-            const configEntries = configToUse.wallet_balance_addresses_with_comments;
-            configEntries.forEach(entry => {
-                if (entry.address) {
-                    walletEntries.push({
-                        address: entry.address,
-                        comment: entry.comment || '',
-                        type: detectAddressType(entry.address),
-                        cached_balance: entry.cached_balance || 0.0  // Use cached balance from config
-                    });
-                }
-            });
-            
-        } else {
-            // Fallback: Try to get wallet entries from form inputs
-            rows.forEach((row, index) => {
-                const addressInput = row.querySelector('.wallet-address-input');
-                const commentInput = row.querySelector('.wallet-comment-input');
-                const address = addressInput ? addressInput.value.trim() : '';
-                const comment = commentInput ? commentInput.value.trim() : '';
-                 
-                if (address) {
-                    walletEntries.push({
-                        address: address,
-                        comment: comment,
-                        type: detectAddressType(address)
-                    });
-                }
-            });
-        }
-        
-        // If no entries from either source, try fallback API
-        if (walletEntries.length === 0) {
-            
-            try {
-                const testResponse = await fetch('/api/test-wallet-config');
-                if (testResponse.ok) {
-                    const testData = await testResponse.json();
-                    
-                    if (testData.success && testData.wallet_addresses_from_regular_config) {
-                        const apiEntries = testData.wallet_addresses_from_regular_config;
-                        apiEntries.forEach(entry => {
-                            if (entry.address) {
-                                walletEntries.push({
-                                    address: entry.address,
-                                    comment: entry.comment || '',
-                                    type: detectAddressType(entry.address)
-                                });
-                            }
-                        });
-                    }
-                }
-            } catch (apiError) {
-                console.error('Test API error:', apiError);
-            }
-        }
-        
-        if (walletEntries.length === 0) {
+        const configured = (window.currentConfig || currentConfig)?.wallet_balance_addresses_with_comments;
+        if (configured) {
+            // These come with the balances of the last scan.
+            const entries = configured.filter(entry => entry.address);
+            if (entries.length) await updateWalletTableWithEntries(tbody, entries);
             return;
         }
-         
-        // Check if we already have cached balances in the config
-        const hasBalancesInConfig = walletEntries.some(entry => entry.cached_balance !== undefined);
-        
-        if (hasBalancesInConfig) {
-            // Use cached balances directly from config
-            await updateWalletTableWithEntries(tbody, walletEntries);
-        } else {
-            await fetchAndUpdateBalances(tbody, walletEntries);
-        }
-        
+        const entries = [...tbody.querySelectorAll('tr')].map(row => {
+            const address = row.querySelector('.wallet-address-input')?.value.trim() || '';
+            const comment = row.querySelector('.wallet-comment-input')?.value.trim() || '';
+            return { address, comment, type: detectAddressType(address) };
+        }).filter(entry => entry.address);
+        if (entries.length) await fetchAndUpdateBalances(tbody, entries);
     } catch (error) {
         console.error('Error loading cached wallet balances:', error);
     }
@@ -394,7 +286,7 @@ async function updateWalletTableWithEntries(tbody, walletEntries) {
                 if (addressInput._refreshAddressMask) addressInput._refreshAddressMask();
             }
             if (commentInput && !commentInput.value) {
-                commentInput.value = entry.comment;
+                commentInput.value = entry.comment || '';
                             }
             
             const balanceDisplay = row.querySelector('.wallet-balance-display');
@@ -727,69 +619,47 @@ function setupConfigSocketHandlers() {
         // are worded here exactly as the live ones are, and `text` is the
         // server's own prose, kept as the fallback for a kind added later than
         // this code.
-        switch (evt.kind) {
-            case 'intro':
-                _wheelProgress = { index: 0, total: evt.total || 0, current: null };
-                return _appendWheelLog((t.wheel_rebuild_intro
-                        || 'Rebuilding {count} package(s) for {target}. This can take hours; leave the device powered on.')
-                    .replace('{count}', evt.total).replace('{target}', _wheelTarget || ''));
-            case 'skip':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_skipped || 'already built for this device'));
-            case 'wheel_ok':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_wheel_ok || 'installed a wheel for this device'));
-            case 'wheel_rejected':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_wheel_rejected || 'the published wheel does not suit this device either'));
-            case 'source':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_from_source || 'building from source, this can take hours'));
-            case 'built':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_ok || 'rebuilt'));
-            case 'failed':
-                return _appendWheelLog(evt.spec + ': '
-                    + (t.wheel_rebuild_fail || 'could not be built')
-                    + (evt.detail ? ' - ' + evt.detail : ''));
-            case 'stopped':
-                return _appendWheelLog(t.wheel_rebuild_stopped
-                    || 'Stopped. What is left is kept for next time.');
-            case 'finished':
-                return _appendWheelLog((t.wheel_rebuild_summary || '{done} done, {failed} failed')
-                    .replace('{done}', evt.done).replace('{failed}', evt.failed));
-            case 'output':
-                return _appendWheelLog(evt.line || evt.text || '');
-        }
-        if (evt.kind === 'wheel_rebuild_started') {
+        const intro = () => {
             _wheelProgress = { index: 0, total: evt.total || 0, current: null };
-            _appendWheelLog((t.wheel_rebuild_intro
+            return (t.wheel_rebuild_intro
                     || 'Rebuilding {count} package(s) for {target}. This can take hours; leave the device powered on.')
-                .replace('{count}', evt.total)
-                .replace('{target}', evt.target || ''));
-        } else if (evt.kind === 'wheel_rebuild_output') {
+                .replace('{count}', evt.total).replace('{target}', evt.target || _wheelTarget || '');
+        };
+        const about = text => `${evt.spec}: ${text}`;
+        const wording = {
+            intro,
+            wheel_rebuild_started: intro,
+            skip: () => about(t.wheel_rebuild_skipped || 'already built for this device'),
+            wheel_ok: () => about(t.wheel_rebuild_wheel_ok || 'installed a wheel for this device'),
+            wheel_rejected: () => about(t.wheel_rebuild_wheel_rejected || 'the published wheel does not suit this device either'),
+            source: () => about(t.wheel_rebuild_from_source || 'building from source, this can take hours'),
+            built: () => about(t.wheel_rebuild_ok || 'rebuilt'),
+            failed: () => about(t.wheel_rebuild_fail || 'could not be built') + (evt.detail ? ' - ' + evt.detail : ''),
+            stopped: () => t.wheel_rebuild_stopped || 'Stopped. What is left is kept for next time.',
+            finished: () => (t.wheel_rebuild_summary || '{done} done, {failed} failed')
+                .replace('{done}', evt.done).replace('{failed}', evt.failed),
             // Compiler and pip output: nothing here to translate or reword.
-            if (evt.line) _appendWheelLog(evt.line);
-        } else if (evt.kind === 'wheel_rebuild_progress') {
-            // 'building' announces the start of a package; the completion event
-            // for the same package carries ok/skipped. Only the latter advances
-            // the bar.
-            if (evt.building) {
-                _wheelProgress = { index: evt.index - 1, total: evt.total, current: evt.name };
-                _appendWheelLog((t.wheel_rebuild_progress || 'Rebuilding {name} ({index}/{total})...')
-                    .replace('{name}', evt.name)
-                    .replace('{index}', evt.index)
-                    .replace('{total}', evt.total));
-            } else {
-                _wheelProgress = { index: evt.index, total: evt.total, current: null };
-                _appendWheelLog(evt.name + ': '
-                    + (evt.skipped ? (t.wheel_rebuild_skipped || 'already built for this device')
-                       : evt.ok ? (t.wheel_rebuild_ok || 'rebuilt')
-                       : (t.wheel_rebuild_fail || 'could not be built')));
-            }
-        } else if (evt.text) {
-            _appendWheelLog(evt.text);
+            output: () => evt.line || evt.text || '',
+            wheel_rebuild_output: () => evt.line,
+            wheel_rebuild_progress: () => _wheelProgressText(evt, t),
+        };
+        const text = Object.hasOwn(wording, evt.kind) ? wording[evt.kind]() : evt.text;
+        if (text) _appendWheelLog(text);
+    }
+
+    // `building` announces the start of a package; the completion event for the
+    // same package carries ok/skipped. Only the latter advances the bar.
+    function _wheelProgressText(evt, t) {
+        if (evt.building) {
+            _wheelProgress = { index: evt.index - 1, total: evt.total, current: evt.name };
+            return (t.wheel_rebuild_progress || 'Rebuilding {name} ({index}/{total})...')
+                .replace('{name}', evt.name).replace('{index}', evt.index).replace('{total}', evt.total);
         }
+        _wheelProgress = { index: evt.index, total: evt.total, current: null };
+        let outcome = t.wheel_rebuild_fail || 'could not be built';
+        if (evt.skipped) outcome = t.wheel_rebuild_skipped || 'already built for this device';
+        else if (evt.ok) outcome = t.wheel_rebuild_ok || 'rebuilt';
+        return `${evt.name}: ${outcome}`;
     }
 
     // The build runs in a unit of its own, so there are no events to receive -
@@ -799,16 +669,19 @@ function setupConfigSocketHandlers() {
     let _wheelSeen = 0;
     let _wheelTarget = null;
 
-    async function _pollWheelStatus() {
-        let d;
+    async function _fetchWheelStatus() {
         try {
             const r = await fetch('/api/wheels/rebuild-status');
-            if (!r.ok) return;
-            d = await r.json();
+            const d = r.ok ? await r.json() : null;
+            return d?.success ? d : null;
         } catch (e) {
-            return;   // the dashboard is mid-restart; the next tick will do
+            return null;   // the dashboard is mid-restart; the next tick will do
         }
-        if (!d?.success) return;
+    }
+
+    async function _pollWheelStatus() {
+        const d = await _fetchWheelStatus();
+        if (!d) return;
 
         const events = d.events || [];
         if (events.length < _wheelSeen) _wheelSeen = 0;   // a new run started
@@ -818,29 +691,29 @@ function setupConfigSocketHandlers() {
         _wheelSeen = events.length;
 
         // `completed`, not `index`: the latter names the job in flight.
+        const inFlight = d.current ? 1 : 0;
         _wheelProgress = {
-            index: d.completed !== undefined
-                ? d.completed
-                : Math.max(0, (d.index || 0) - (d.current ? 1 : 0)),
+            index: d.completed ?? Math.max(0, (d.index || 0) - inFlight),
             total: d.total || 0,
             current: d.current,
         };
         if (d.running) {
             if (!_wheelToast) _showWheelToast(d.total || 0);
             if (d.current) _setWheelProgressLine(d.current, d.index, d.total);
-        } else if (_wheelToast) {
-            _wheelToast.remove();
-            _wheelToast = null;
+        } else {
+            _stopWatchingWheels();
         }
         _renderWheelProgress();
         _setWheelStopEnabled(!!d.running);
+    }
 
-        // Once nothing is running there is nothing left to watch. A run started
-        // later re-arms this from the socket event the app still sends.
-        if (!d.running && _wheelPollTimer) {
-            clearInterval(_wheelPollTimer);
-            _wheelPollTimer = null;
-        }
+    // Once nothing is running there is nothing left to watch. A run started
+    // later re-arms this from the socket event the app sends.
+    function _stopWatchingWheels() {
+        _wheelToast?.remove();
+        _wheelToast = null;
+        clearInterval(_wheelPollTimer);
+        _wheelPollTimer = null;
     }
 
     function _startWheelPolling() {
@@ -1030,19 +903,6 @@ function setupConfigSocketHandlers() {
         console.error('❌ [CONFIG] Block notification error:', data.error);
     });
 
-    window.addEventListener('storage', function(e) {
-        if (e.key === 'mempaper_block_notification') {
-            try {
-                const notificationData = JSON.parse(e.newValue);
-                if (notificationData && notificationData.timestamp > Date.now() - 5000) {
-                    showBlockToast(notificationData.data);
-                }
-            } catch (error) {
-                console.warn('Error parsing cross-page notification:', error);
-            }
-        }
-    });
-
     // Cleanup on page unload
     window.addEventListener('beforeunload', function() {
         unregisterPageForNotifications('config');
@@ -1065,60 +925,31 @@ function attemptConfigReconnect() {
 connectConfigSocket();
 
 function updateWalletBalancesFromWebSocket(balanceData) {
-    // Find all wallet tables on the page
-    const walletTables = document.querySelectorAll('.wallet-table tbody');
-    
-    walletTables.forEach(tbody => {
-        const rows = tbody.querySelectorAll('tr');
-        
-        rows.forEach(row => {
-            const addressInput = row.querySelector('.wallet-address-input');
-            const balanceDisplay = row.querySelector('.wallet-balance-display');
-            
-            if (addressInput && balanceDisplay) {
-                const address = addressInput.value.trim();
-                
-                if (address && balanceData) {
-                    let newBalance = null;
-                    
-                    // Check if address is in the balance data (using correct cache structure)
-                    if (address.startsWith('xpub') || address.startsWith('zpub') || address.startsWith('ypub')) {
-                        // Check xpub data (array format)
-                        const xpubEntries = balanceData.xpubs || [];
-                        for (const xpubEntry of xpubEntries) {
-                            if (xpubEntry.xpub === address) {
-                                newBalance = xpubEntry.balance_btc || 0.0;
-                                break;
-                            }
-                        }
-                    } else {
-                        // Check address balances (array format)
-                        const addressEntries = balanceData.addresses || [];
-                        for (const addressEntry of addressEntries) {
-                            if (addressEntry.address === address) {
-                                newBalance = addressEntry.balance_btc || 0.0;
-                                break;
-                            }
-                        }
-                    }
-                    
-                    if (newBalance !== null) {
-                        _setWalletBalanceText(balanceDisplay, `${newBalance.toFixed(8)}`);
-                        balanceDisplay.style.color = 'var(--accent)';
-                        balanceDisplay.style.opacity = '1';
-                        balanceDisplay.title = 'Real-time balance data';
-                        
-                        // Add a subtle animation to indicate the update
-                        balanceDisplay.style.transition = 'background-color 0.5s ease';
-                        balanceDisplay.style.backgroundColor = 'rgba(40, 167, 69, 0.2)';
-                        setTimeout(() => {
-                            balanceDisplay.style.backgroundColor = '';
-                        }, 2000);
-                    }
-                }
-            }
-        });
+    if (!balanceData) return;
+    document.querySelectorAll('.wallet-table tbody tr').forEach(row => {
+        const address = row.querySelector('.wallet-address-input')?.value.trim();
+        const display = row.querySelector('.wallet-balance-display');
+        const balance = address && display ? _balanceOf(address, balanceData) : null;
+        if (balance !== null) _flashWalletBalance(display, balance);
     });
+}
+
+/** The balance of an address or extended key, or null if the data has none. */
+function _balanceOf(address, { xpubs, addresses }) {
+    const entry = detectAddressType(address) === 'address'
+        ? addresses?.find(e => e.address === address)
+        : xpubs?.find(e => e.xpub === address);
+    return entry ? entry.balance_btc || 0 : null;
+}
+
+function _flashWalletBalance(display, balance) {
+    _setWalletBalanceText(display, balance.toFixed(8));
+    display.style.color = 'var(--accent)';
+    display.style.opacity = '1';
+    display.title = 'Real-time balance data';
+    display.style.transition = 'background-color 0.5s ease';
+    display.style.backgroundColor = 'rgba(40, 167, 69, 0.2)';
+    setTimeout(() => { display.style.backgroundColor = ''; }, 2000);
 }
 
 function setupNavigationButtons() {
@@ -1227,183 +1058,6 @@ function subscribeToBlockNotifications() {
 function unsubscribeFromBlockNotifications() {
     if (configSocket) {
         configSocket.emit('unsubscribe_block_notifications');
-    }
-}
-
-// Show block notification toast (adapted for config page)
-function showBlockToast(blockData) {
-    let toastContainer = document.getElementById('block-toast-container');
-    if (!toastContainer) {
-        toastContainer = document.createElement('div');
-        toastContainer.id = 'block-toast-container';
-        toastContainer.style.cssText = `
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            z-index: 100100;
-            font-family: 'Roboto', Arial, sans-serif;
-            isolation: isolate;
-        `;
-        document.body.appendChild(toastContainer);
-    }
-    // Ensure toast container is always last child so it paints above nav elements
-    if (toastContainer.nextSibling) document.body.appendChild(toastContainer);
-    
-    const blockHeight = blockData.block_height;
-    const toastId = `toast-${blockHeight}`;
-    
-    // Check if toast already exists for this block (for enrichment updates)
-    let toast = document.getElementById(toastId);
-    const isUpdate = toast !== null;
-    const isDark = document.body.classList.contains('dark-mode');
-
-    if (!toast) {
-        toast = document.createElement('div');
-        toast.id = toastId;
-        const toastBg = isDark ? 'rgba(30, 30, 36, 0.92)' : 'rgba(255, 255, 255, 0.95)';
-        const toastColor = isDark ? '#e8e8ec' : '#1a1a2e';
-        const toastBorder = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.1)';
-        const toastShadow = isDark
-            ? '0 8px 32px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255,255,255,0.06)'
-            : '0 8px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0,0,0,0.04)';
-        const closeBtnBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
-        const closeBtnColor = isDark ? '#9a9aaa' : '#555';
-        const closeBtnHoverBg = isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.12)';
-        toast.style.cssText = `
-            background: ${toastBg};
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            color: ${toastColor};
-            padding: 16px 20px;
-            border-radius: 14px;
-            box-shadow: ${toastShadow};
-            border: 1px solid ${toastBorder};
-            margin-bottom: 10px;
-            min-width: 320px;
-            max-width: 400px;
-            opacity: 0;
-            transform: translateX(100%);
-            transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-            position: relative;
-            font-size: 14px;
-            line-height: 1.4;
-        `;
-
-        const closeBtn = document.createElement('button');
-        closeBtn.innerHTML = '×';
-        closeBtn.setAttribute('aria-label', 'Close notification');
-        closeBtn.style.cssText = `
-            position: absolute;
-            top: 8px;
-            right: 8px;
-            background: ${closeBtnBg};
-            border: none;
-            color: ${closeBtnColor};
-            font-size: 18px;
-            cursor: pointer;
-            width: 28px;
-            height: 28px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 50%;
-            transition: background-color 0.2s;
-            font-weight: bold;
-            z-index: 1;
-            line-height: 1;
-        `;
-
-        const closeToast = () => {
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateX(100%)';
-            setTimeout(() => {
-                if (toast.parentNode) {
-                    toast.parentNode.removeChild(toast);
-                }
-            }, 400);
-        };
-
-        // Close button event listeners
-        closeBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            closeToast();
-        });
-        closeBtn.addEventListener('mouseenter', () => {
-            closeBtn.style.backgroundColor = closeBtnHoverBg;
-        });
-        closeBtn.addEventListener('mouseleave', () => {
-            closeBtn.style.backgroundColor = closeBtnBg;
-        });
-        
-        // Mobile-friendly: tap anywhere on toast to dismiss
-        toast.addEventListener('click', closeToast);
-        toast.style.cursor = 'pointer';
-        
-        toast.appendChild(closeBtn);
-        
-        // Store close function for auto-close
-        toast.closeToast = closeToast;
-    }
-    
-    // Format data (works for both new and enriched)
-    const timestamp = new Date(blockData.timestamp * 1000);
-    const timeString = timestamp.toLocaleTimeString();
-    const heightFormatted = _fmtNum(blockData.block_height);
-    const rewardFormatted = _fmtFixed(blockData.total_reward_btc, 8);
-    const feesFormatted = _fmtFixed(blockData.total_fees_btc, 4);
-    const medianFeeFormatted = _fmtFixed(blockData.median_fee_sat_vb, 1);
-    
-    let contentDiv = toast.querySelector('.toast-content');
-    if (!contentDiv) {
-        contentDiv = document.createElement('div');
-        contentDiv.className = 'toast-content';
-        contentDiv.style.cssText = 'margin-right: 30px;';
-        toast.appendChild(contentDiv);
-    }
-    
-    // Update content (works for both new and enriched data)
-    // Title/reward accents need to be darker & more saturated in light mode —
-    // the dark-mode gold/light-green pair reads fine on the dark glass card
-    // but is nearly illegible on the light card's near-white background.
-    const titleAccent = isDark ? '#FFD700' : '#B7791F';
-    const rewardAccent = isDark ? '#90EE90' : '#15803D';
-    contentDiv.innerHTML = `
-        <div style="font-weight: bold; font-size: 16px; margin-bottom: 8px; color: ${titleAccent};">
-            New Block ${heightFormatted}
-        </div>
-        <div style="margin-bottom: 4px;">
-            <span style="opacity: 0.8;">Time:</span> <span style="font-weight: 500;">${timeString}</span>
-        </div>
-        <div style="margin-bottom: 4px;">
-            <span style="opacity: 0.8;">Hash:</span> <span style="font-family: monospace; font-size: 12px;">${blockData.block_hash}</span>
-        </div>
-        <div style="margin-bottom: 4px;">
-            <span style="opacity: 0.8;">Pool:</span> <span style="font-weight: 500;">${blockData.pool_name}</span>
-        </div>
-        <div style="margin-bottom: 4px;">
-            <span style="opacity: 0.8;">Reward:</span> <span style="font-weight: 500; color: ${rewardAccent};">${rewardFormatted} BTC</span>
-            <span style="font-size: 12px; opacity: 0.7;">(+${feesFormatted} fees)</span>
-        </div>
-        <div>
-            <span style="opacity: 0.8;">Median Fee:</span> <span style="font-weight: 500;">${medianFeeFormatted} sat/vB</span>
-        </div>
-    `;
-    
-    if (!isUpdate) {
-        toastContainer.appendChild(toast);
-        
-        // Animate in
-        setTimeout(() => {
-            toast.style.opacity = '1';
-            toast.style.transform = 'translateX(0)';
-        }, 10);
-        
-        // Auto-close after 30 seconds
-        setTimeout(() => {
-            if (toast.closeToast) {
-                toast.closeToast();
-            }
-        }, 30000);
     }
 }
 
@@ -1524,5 +1178,4 @@ window.addEventListener('pageshow', (event) => {
         })
         .catch(() => { window.location.replace('/login'); });
 });
-
 

@@ -43,7 +43,6 @@ async function uploadOpsecFiles(files) {
     await uploadImageBatch('opsec', files);
 }
 
-
 // ── Unsaved-changes tracking ─────────────────────────────────────────────────
 let _savedSnapshot = '';
 
@@ -87,17 +86,19 @@ function _initDirtyTracking() {
     });
 }
 
+/** The value of a form field, or undefined for an empty number. */
+function _fieldValue(element) {
+    if (element.getValue) return element.getValue();
+    if (element.type === 'checkbox') return element.checked;
+    return element.type === 'number' ? _numFieldValue(element) : element.value;
+}
+
 /** Values of all settings on the page. Empty number fields are left out. */
 function _collectFormValues() {
     const values = {};
     document.querySelectorAll('[data-config-key]').forEach(element => {
-        const key = element.dataset.configKey;
-        if (element.getValue) values[key] = element.getValue();
-        else if (element.type === 'checkbox') values[key] = element.checked;
-        else if (element.type === 'number') {
-            const n = _numFieldValue(element);
-            if (n !== undefined) values[key] = n;
-        } else values[key] = element.value;
+        const value = _fieldValue(element);
+        if (value !== undefined) values[element.dataset.configKey] = value;
     });
     return values;
 }
@@ -384,67 +385,46 @@ function deleteMemeFromModal() {
 }
 
 async function saveMemeTags() {
-    if (!currentModalMeme) return;
-    const tagsContainer = document.getElementById('meme-modal-tags-container');
-    const tagsInput = tagsContainer?.querySelector('.tags-input');
-    if (!tagsInput) return;
+    const meme = currentModalMeme;
+    const tagsInput = document.querySelector('#meme-modal-tags-container .tags-input');
+    if (!meme || !tagsInput) return;
     const tags = tagsInput.getValue();
-    try {
-        const response = await fetch('/api/meme-tags', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ filename: currentModalMeme.filename, tags })
-        });
-        const result = await response.json();
-        if (result.success) {
-            const apiTags = currentModalMeme.apiTags || [];
-            const apiLower = new Set(apiTags.map(t => t.toLowerCase()));
-            const uniqueUserTags = tags.filter(t => !apiLower.has(t.toLowerCase()));
-            currentModalMeme.tags = [...apiTags, ...uniqueUserTags];
+    const t = window.translations || {};
+    const error = await _mediaRequest('/api/meme-tags', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: meme.filename, tags })
+    }, t.tags_save_failed || 'Failed to save tags');
+    if (error) {
+        showNotification(error, 'error');
+        return;
+    }
 
-            // currentModalMeme lives only while the modal is open. The grid's
-            // click handler carries its own copy of the tags, captured when the
-            // page loaded, and reopening a meme replays that copy - so a meme
-            // tagged here opens untagged the next time. Rebind that handler to
-            // what was just saved. Rebinding rather than reloading the grid:
-            // a reload returns to page one, which loses the reader's place in a
-            // library of thousands over a change to a single meme.
-            const _fn = currentModalMeme.filename;
-            const _url = currentModalMeme.url;
-            const _merged = currentModalMeme.tags;
-            const _gridImg = Array.from(
-                document.querySelectorAll('#memes-list img[data-filename]')
-            ).find(el => el.dataset.filename === _fn);
-            if (_gridImg) {
-                _gridImg.onclick = () => openMemeModal(_fn, _url, _merged, apiTags);
-            }
+    const apiTags = meme.apiTags || [];
+    const apiLower = new Set(apiTags.map(tag => tag.toLowerCase()));
+    meme.tags = [...apiTags, ...tags.filter(tag => !apiLower.has(tag.toLowerCase()))];
+    _updateTileTags(meme);
+    const saveBtn = document.getElementById('meme-modal-save-tags-btn');
+    saveBtn?.classList.remove('rename-dirty');
+    saveBtn?.classList.add('rename-clean');
+    showNotification(t.tags_saved || 'Tags saved', 'success');
+}
 
-            // The untagged filter asks the grid to show memes with nothing to
-            // match on, and this meme no longer is one - leaving it there means
-            // the list stops describing what it claims to. Removing it also
-            // gives the pass through an untagged library a visible end: the
-            // count falls with each meme tagged.
-            //
-            // Only when something was actually added. Clearing the last tag
-            // makes a meme untagged again, and it belongs on this list.
-            if (_gridImg && window.memeUntaggedOnly === true && _merged.length) {
-                const _tile = _gridImg.closest('.meme-thumbnail');
-                if (_tile) _tile.remove();
-                const _count = document.getElementById('meme-image-count');
-                const _n = parseInt((_count?.textContent || '').replace(/\D/g, ''), 10);
-                if (_count && Number.isFinite(_n) && _n > 0) {
-                    _count.textContent = `(${typeof _fmtNum === 'function' ? _fmtNum(_n - 1) : _n - 1})`;
-                }
-            }
+// The tile's click handler carries its own copy of the tags, captured when the
+// page loaded, so it is rebound to what was just saved. Reloading the grid
+// instead would return to page one, and lose the reader's place in a library of
+// thousands over a change to a single meme.
+function _updateTileTags({ filename, url, tags, apiTags }) {
+    const { img, tile } = _findTile('memes', filename);
+    if (!img) return;
+    img.onclick = () => openMemeModal(filename, url, tags, apiTags || []);
 
-            const saveBtn = document.getElementById('meme-modal-save-tags-btn');
-            if (saveBtn) { saveBtn.classList.remove('rename-dirty'); saveBtn.classList.add('rename-clean'); }
-            showNotification(window.translations?.tags_saved || 'Tags saved', 'success');
-        } else {
-            showNotification(result.message || window.translations?.tags_save_failed || 'Failed to save tags', 'error');
-        }
-    } catch (error) {
-        showNotification((window.translations?.tags_save_failed || 'Failed to save tags') + ': ' + error.message, 'error');
+    // The untagged filter shows memes with nothing to match on, and this one no
+    // longer is one, unless its last tag was just cleared. The count falls with
+    // each meme tagged, which gives the pass through a library a visible end.
+    if (window.memeUntaggedOnly === true && tags.length) {
+        tile?.remove();
+        _adjustImageCount('meme-image-count', -1);
     }
 }
 

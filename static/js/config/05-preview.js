@@ -43,338 +43,203 @@ function _buildSingleThemeCard(leftLabel, leftVal, rightLabel, rightVal, dataCol
     return card;
 }
 
-function _buildSectionPreview(categoryId, sectionEl) {
+// Sections with a preview card per theme. `data` names the entry in
+// _previewData, `refresh` the function on window that shows new data, and
+// `color` the two color settings, followed by their defaults.
+const PREVIEW_SECTIONS = {
+    price_stats:       { data: 'price',      refresh: '_refreshPricePreview',      color: 'color_btc_price',    light: '#147A38', dark: '#22C55E' },
+    countdown:         { data: 'countdown',  refresh: '_refreshCountdownPreview',  color: 'color_countdown',    light: '#C62828', dark: '#F02D2D' },
+    halving:           { data: 'halving',    refresh: '_refreshHalvingPreview',    color: 'color_halving',      light: '#1565C0', dark: '#2979FF' },
+    network_stats:     { data: 'network',    refresh: '_refreshNetworkPreview',    color: 'color_network',      light: '#6A1B9A', dark: '#B23CE8' },
+    difficulty:        { data: 'difficulty', refresh: '_refreshDifficultyPreview', color: 'color_difficulty',   light: '#00796B', dark: '#4DB6AC' },
+    bitaxe_stats:      { data: 'bitaxe',     refresh: '_refreshBitaxePreview',     color: 'color_bitaxe_stats', light: '#8C6D0F', dark: '#FFC400' },
+    wallet_monitoring: { data: 'wallet',     refresh: '_refreshWalletPreview',     color: 'color_wallets',      light: '#00838F', dark: '#00BCD4' },
+    donation:          { data: 'donation',   refresh: '_refreshDonationPreview',   color: 'color_donation',     light: '#B35C00', dark: '#F7931A' },
+};
+
+const _CURRENCY_SYMBOLS = {'USD':'$','EUR':'€','GBP':'£','CAD':'C$','CHF':'CHF','AUD':'A$','JPY':'¥'};
+
+/**
+ * The light and the dark card of a section, with the current data.
+ *
+ * Also replaces the section's refresh function, which fills in new data.
+ */
+function _buildSectionPreview(categoryId) {
+    const section = PREVIEW_SECTIONS[categoryId];
     const cfg = { ...(window.currentConfig || {}), ...(window._pendingConfigOverrides || {}) };
-    const t = window.translations || {};
+    const describe = _PREVIEW_CARDS[categoryId];
+    const { labels, values, selectors = ['.preview-value'], build = _buildSingleThemeCard } =
+        describe(cfg, window.translations || {});
 
-    // Returns a wrapper whose first two children are the light and dark theme
-    // cards, tagged with .preview-theme-light / .preview-theme-dark.
-    // Refresh functions close over the card elements directly so they survive
-    // DOM reorganisation in renderConfigurationForm.
-    function mkWrapper(lightCard, darkCard) {
-        lightCard.classList.add('preview-theme-light');
-        darkCard.classList.add('preview-theme-dark');
-        const w = document.createElement('div');
-        w.setAttribute('aria-hidden', 'true');
-        w.appendChild(lightCard);
-        w.appendChild(darkCard);
-        return w;
-    }
-
-    // ── Price Stats ───────────────────────────────────────────────────────
-    if (categoryId === 'price_stats') {
-        const moscowUnit = cfg['moscow_time_unit'] || 'sats';
-        const currency   = cfg['btc_price_currency'] || 'USD';
-        const symbols = {'USD':'$','EUR':'€','GBP':'£','CAD':'C$','CHF':'CHF','AUD':'A$','JPY':'¥'};
-        const sym = symbols[currency] || currency;
-        const rl = moscowUnit === 'hour' ? (t.moscow_time || 'Moscow time') : `1 ${currency} =`;
-        const clLight = cfg['color_btc_price_light'] || '#147A38';
-        const clDark  = cfg['color_btc_price_dark']  || '#22C55E';
-        const ll = t.btc_price || 'BTC price';
-
-        function fmtPrice(p) { return p == null ? '…' : `${sym} ${_fmtNum(p)}`; }
-        function fmtMoscow(m) {
-            if (m == null) return '…';
-            if (moscowUnit === 'hour') {
-                const h = Math.floor(m / 100), min = m % 100;
-                return `${String(h).padStart(2,'0')}:${String(min).padStart(2,'0')}`;
-            }
-            return `${_fmtNum(m)} sats`;
-        }
-
-        const pd = window._previewData.price;
-        const lightCard = _buildSingleThemeCard(ll, fmtPrice(pd?.price), rl, fmtMoscow(pd?.moscow_time), clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, fmtPrice(pd?.price), rl, fmtMoscow(pd?.moscow_time), clDark,  '#111827', '#aaa');
-
-        window._refreshPricePreview = (data) => {
-            const pv = fmtPrice(data?.price);
-            const mv = fmtMoscow(data?.moscow_time);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], pv); _setPreviewValue(cells[1], mv); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Bitaxe Stats ──────────────────────────────────────────────────────
-    if (categoryId === 'bitaxe_stats') {
-        const mode    = cfg['bitaxe_display_mode'] || 'blocks';
-        const clLight = cfg['color_bitaxe_stats_light'] || '#8C6D0F';
-        const clDark  = cfg['color_bitaxe_stats_dark']  || '#FFC400';
-        const rl = mode === 'difficulty' ? (t.best_difficulty || 'Best diff') : (t.valid_blocks || 'Found blocks');
-
-        const hasBitaxe = (cfg['bitaxe_miner_table'] || []).some(a => a.address?.trim());
-
-        function fmtHashrate(ths) {
-            if (ths == null) return hasBitaxe ? '…' : `0${_decMark()}0 kH/s`;
-            if (ths >= 1000) return `${_fmtFixed(ths/1000, 2)} PH/s`;
-            if (ths >= 1)    return `${_fmtFixed(ths, 2)} TH/s`;
-            return `${_fmtFixed(ths*1000, 1)} GH/s`;
-        }
-        function fmtRight(val) {
-            if (val == null) return hasBitaxe ? '…' : (mode === 'difficulty' ? '0.0K' : '0');
-            return mode === 'difficulty' ? formatBitaxeDifficulty(val) : String(val);
-        }
-
-        const bd  = window._previewData.bitaxe;
-        const ll  = t.total_hashrate || 'Bitaxe Hashrate';
-        const lv  = fmtHashrate(bd?.hashrate_ths);
-        const rv  = fmtRight(mode === 'difficulty' ? bd?.best_difficulty : bd?.valid_blocks);
-
-        const lightCard = _buildSingleThemeCard(ll, lv, rl, rv, clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, lv, rl, rv, clDark,  '#111827', '#aaa');
-
-        window._refreshBitaxePreview = (data) => {
-            const lv2 = fmtHashrate(data?.hashrate_ths);
-            const rv2 = fmtRight(mode === 'difficulty' ? data?.best_difficulty : data?.valid_blocks);
-            const ll2 = t.total_hashrate || 'Bitaxe Hashrate';
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                const lbls  = card.querySelectorAll('[style*="font-size:.72em"]');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-                if (lbls.length >= 1)  lbls[0].textContent = ll2;
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Wallet Monitoring ─────────────────────────────────────────────────
-    if (categoryId === 'wallet_monitoring') {
-        const walletCurrency = cfg['wallet_balance_currency'] || 'EUR';
-        const unit = cfg['wallet_balance_unit'] || 'btc';
-        const symbols = {'USD':'$','EUR':'€','GBP':'£','CAD':'C$','CHF':'CHF','AUD':'A$','JPY':'¥'};
-        const sym = symbols[walletCurrency] || walletCurrency;
-        const hasWallets = (cfg['wallet_balance_addresses_with_comments'] || []).some(a => a.address?.trim());
-        const clLight = cfg['color_wallets_light'] || '#00838F';
-        const clDark  = cfg['color_wallets_dark']  || '#00BCD4';
-        const ll = unit === 'sats' ? (t.wallet_balance_sats || 'Total (Sats)') : (t.total_balance || 'Total Balance');
-        const rl = t.fiat_value || 'Fiat value';
-
-        function fmtBtc(v) {
-            if (v == null) return hasWallets ? '…' : (unit === 'sats' ? '0' : _fmtFixed(0, 8));
-            return unit === 'sats' ? _fmtNum(v * 1e8) : _fmtFixed(v, 8);
-        }
-        function fmtFiat(fv, btcAmt) {
-            if (fv != null) return `${_fmtNum(fv)} ${sym}`;
-            // Fallback: compute from BTC price when backend fiat_value is null (currency mismatch)
-            const btcPrice = window._previewData.price?.price;
-            if (btcPrice && btcAmt != null) {
-                return `${_fmtNum(btcAmt * btcPrice)} ${sym}`;
-            }
-            return hasWallets ? '…' : `${_fmtFixed(0, 2)} ${sym}`;
-        }
-
-        const wd = window._previewData.wallet;
-        const lv = fmtBtc(wd?.total_btc ?? null);
-        const rv = fmtFiat(wd?.fiat_value, wd?.total_btc ?? null);
-
-        const lightCard = _buildSingleThemeCard(ll, lv, rl, rv, clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, lv, rl, rv, clDark,  '#111827', '#aaa');
-
-        window._refreshWalletPreview = (data) => {
-            const lv2 = fmtBtc(data?.total_btc);
-            const rv2 = fmtFiat(data?.fiat_value, data?.total_btc);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Donation ──────────────────────────────────────────────────────────
-    if (categoryId === 'donation') {
-        const clLight = cfg['color_donation_light'] || '#B35C00';
-        const clDark  = cfg['color_donation_dark']  || '#F7931A';
-        const mode    = cfg['donation_display_mode'] || 'latest';
-
-        function mkDonCard(bg, dataColor) {
-            const card = document.createElement('div');
-            card.style.cssText = `flex:1;min-width:0;border:1px solid rgba(128,128,128,.2);border-radius:8px;background:${bg};display:flex;flex-direction:column;align-items:center;text-align:center;padding:12px 8px;gap:10px;font-family:'Roboto',Arial,sans-serif;`;
-            const hdr = document.createElement('div');
-            hdr.style.cssText = `font-size:.72em;font-weight:400;color:${bg === '#fff' ? '#6a6a78' : '#aaa'};line-height:1.3;`;
-            hdr.className = 'don-header';
-            const msg = document.createElement('div');
-            msg.style.cssText = `font-size:1.05em;font-weight:700;color:${dataColor};`;
-            msg.className = 'don-msg';
-            card.appendChild(hdr);
-            card.appendChild(msg);
-            return card;
-        }
-
-        const lightCard = mkDonCard('#fff', clLight);
-        const darkCard  = mkDonCard('#111827', clDark);
-
-        function pickDon(donData) {
-            if (!donData) return null;
-            // donData may be {latest, highest, auto} or a legacy single object
-            if (donData.latest !== undefined || donData.highest !== undefined) {
-                return donData[mode] || donData.auto || donData.latest || donData.highest || null;
-            }
-            return donData;
-        }
-
-        function refreshDonation(data) {
-            const don    = pickDon(data);
-            const header = don?.header_text || (t.donation_no_donations || 'No donations yet');
-            const msg    = don?.message || '—';
-            [lightCard, darkCard].forEach(card => {
-                card.querySelector('.don-header').textContent = header;
-                card.querySelector('.don-msg').textContent    = msg;
-            });
-        }
-        refreshDonation(window._previewData.donation);
-
-        window._refreshDonationPreview = refreshDonation;
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Countdown (BTC Supply) ────────────────────────────────────────────
-    if (categoryId === 'countdown') {
-        const clLight = cfg['color_countdown_light'] || '#C62828';
-        const clDark  = cfg['color_countdown_dark']  || '#F02D2D';
-        const ll = t.btc_remaining || 'BTC Remaining';
-        const rl = t.pct_mined || '% Mined';
-
-        function fmtRemaining(r) {
-            if (r == null) return '…';
-            return `${_fmtNum(r, 2)} BTC`;
-        }
-        function fmtPct(p) {
-            if (p == null) return '…';
-            for (let d = 2; d < 11; d++) {
-                const s = p.toFixed(d);
-                if (s !== (100).toFixed(d)) return `${_fmtFixed(p, d)}%`;
-            }
-            return `${_fmtFixed(p, 10)}%`;
-        }
-
-        const cd = window._previewData.countdown;
-        const lightCard = _buildSingleThemeCard(ll, fmtRemaining(cd?.remaining_btc), rl, fmtPct(cd?.pct_mined), clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, fmtRemaining(cd?.remaining_btc), rl, fmtPct(cd?.pct_mined), clDark,  '#111827', '#aaa');
-
-        window._refreshCountdownPreview = (data) => {
-            const lv2 = fmtRemaining(data?.remaining_btc);
-            const rv2 = fmtPct(data?.pct_mined);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Halving ───────────────────────────────────────────────────────────
-    if (categoryId === 'halving') {
-        const clLight = cfg['color_halving_light'] || '#1565C0';
-        const clDark  = cfg['color_halving_dark']  || '#2979FF';
-        const lang = window._pendingLanguage || cfg['language'] || 'en';
-        const ll = t.halving_date || 'Next Halving';
-
-        function fmtHalvingDate(isoStr) {
-            if (!isoStr) return '…';
-            try { return _formatSpecificDate(new Date(isoStr), lang); } catch (e) { return '…'; }
-        }
-        function fmtCountdown(hd) {
-            if (!hd) return '…';
-            return (hd.hours_remaining ?? 0) < 24
-                ? `${_fmtFixed(hd.hours_remaining || 0, 1)}h`
-                : `${Math.round(hd.days_remaining || 0)}d`;
-        }
-
-        const hd = window._previewData.halving;
-        const rl = hd && (hd.hours_remaining ?? 999) < 24
-            ? (t.halving_hours_left || 'Hours Until Halving')
-            : (t.halving_days_left  || 'Days Until Halving');
-
-        const lightCard = _buildSingleThemeCard(ll, fmtHalvingDate(hd?.estimated_date), rl, fmtCountdown(hd), clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, fmtHalvingDate(hd?.estimated_date), rl, fmtCountdown(hd), clDark,  '#111827', '#aaa');
-
-        window._refreshHalvingPreview = (data) => {
-            const lv2 = fmtHalvingDate(data?.estimated_date);
-            const rv2 = fmtCountdown(data);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Network Stats ─────────────────────────────────────────────────────
-    if (categoryId === 'network_stats') {
-        const clLight = cfg['color_network_light'] || '#6A1B9A';
-        const clDark  = cfg['color_network_dark']  || '#B23CE8';
-        const ll = t.network_hashrate || 'Network Hashrate';
-        const rl = t.network_difficulty || 'Difficulty';
-
-        function fmtHashrate(hs) {
-            if (hs == null) return '…';
-            if (hs >= 1e18) return `${_fmtFixed(hs/1e18, 2)} EH/s`;
-            if (hs >= 1e15) return `${_fmtFixed(hs/1e15, 2)} PH/s`;
-            if (hs >= 1e12) return `${_fmtFixed(hs/1e12, 2)} TH/s`;
-            if (hs >= 1e9)  return `${_fmtFixed(hs/1e9, 2)} GH/s`;
-            return `${_fmtNum(hs)} H/s`;
-        }
-        function fmtDifficulty(d) {
-            if (d == null) return '…';
-            if (d >= 1e12) return `${_fmtFixed(d/1e12, 2)} T`;
-            if (d >= 1e9)  return `${_fmtFixed(d/1e9, 2)} G`;
-            if (d >= 1e6)  return `${_fmtFixed(d/1e6, 2)} M`;
-            return `${_fmtNum(d)}`;
-        }
-
-        const nd = window._previewData.network;
-        const lightCard = _buildSingleThemeCard(ll, fmtHashrate(nd?.hashrate), rl, fmtDifficulty(nd?.difficulty), clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, fmtHashrate(nd?.hashrate), rl, fmtDifficulty(nd?.difficulty), clDark,  '#111827', '#aaa');
-
-        window._refreshNetworkPreview = (data) => {
-            const lv2 = fmtHashrate(data?.hashrate);
-            const rv2 = fmtDifficulty(data?.difficulty);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    // ── Difficulty Adjustment ─────────────────────────────────────────────
-    if (categoryId === 'difficulty') {
-        const clLight = cfg['color_difficulty_light'] || '#00796B';
-        const clDark  = cfg['color_difficulty_dark']  || '#4DB6AC';
-        const ll = t.difficulty_retarget || 'Retarget In';
-        const rl = t.difficulty_change || 'Difficulty Change';
-
-        function fmtRemaining(n) {
-            if (n == null) return '…';
-            return `${_fmtNum(n)} ${t.blocks_unit || 'blocks'}`;
-        }
-        // Signed, as on the panel: a retarget downwards must not read as one up.
-        function fmtChange(c) {
-            if (c == null) return '…';
-            return `${c >= 0 ? '+' : ''}${_fmtFixed(c, 2)}%`;
-        }
-
-        const dd = window._previewData.difficulty;
-        const lightCard = _buildSingleThemeCard(ll, fmtRemaining(dd?.remaining_blocks), rl, fmtChange(dd?.change_percent), clLight, '#fff', '#6a6a78');
-        const darkCard  = _buildSingleThemeCard(ll, fmtRemaining(dd?.remaining_blocks), rl, fmtChange(dd?.change_percent), clDark,  '#111827', '#aaa');
-
-        window._refreshDifficultyPreview = (data) => {
-            const lv2 = fmtRemaining(data?.remaining_blocks);
-            const rv2 = fmtChange(data?.change_percent);
-            [lightCard, darkCard].forEach(card => {
-                const cells = card.querySelectorAll('.preview-value');
-                if (cells.length >= 2) { _setPreviewValue(cells[0], lv2); _setPreviewValue(cells[1], rv2); }
-            });
-        };
-        return mkWrapper(lightCard, darkCard);
-    }
-
-    return null;
+    const shown = values(window._previewData[section.data]);
+    const cards = [['light', '#fff', '#6a6a78'], ['dark', '#111827', '#aaa']].map(([theme, background, labelColor]) => {
+        const color = cfg[`${section.color}_${theme}`] || section[theme];
+        const card = build(labels[0], shown[0], labels[1], shown[1], color, background, labelColor);
+        card.classList.add(`preview-theme-${theme}`);
+        return card;
+    });
+    window[section.refresh] = (data) => {
+        const updated = values(data);
+        cards.forEach(card => card.querySelectorAll(selectors.join()).forEach(
+            (cell, i) => _setPreviewValue(cell, updated[i])));
+    };
+    return cards;
 }
 
+/** `value` in the first of the units it reaches, e.g. [[1e12, 'T'], [1e9, 'G']]. */
+function _inUnit(value, units, baseUnit) {
+    const [size, unit] = units.find(([size]) => value >= size) || [];
+    return size ? `${_fmtFixed(value / size, 2)} ${unit}` : `${_fmtNum(value)}${baseUnit}`;
+}
+
+// What each section's card shows: two labels and, from the section's data, two
+// values. Data that has not arrived yet shows as an ellipsis.
+const _PREVIEW_CARDS = {
+    price_stats(cfg, t) {
+        const asHour = cfg.moscow_time_unit === 'hour';
+        const currency = cfg.btc_price_currency || 'USD';
+        const moscow = m => {
+            if (m == null) return '…';
+            if (!asHour) return `${_fmtNum(m)} sats`;
+            return `${String(Math.floor(m / 100)).padStart(2, '0')}:${String(m % 100).padStart(2, '0')}`;
+        };
+        return {
+            labels: [t.btc_price || 'BTC price', asHour ? (t.moscow_time || 'Moscow time') : `1 ${currency} =`],
+            values: d => [
+                d?.price == null ? '…' : `${_CURRENCY_SYMBOLS[currency] || currency} ${_fmtNum(d.price)}`,
+                moscow(d?.moscow_time),
+            ],
+        };
+    },
+
+    bitaxe_stats(cfg, t) {
+        const byDifficulty = cfg.bitaxe_display_mode === 'difficulty';
+        const waiting = (cfg.bitaxe_miner_table || []).some(a => a.address?.trim());
+        const hashrate = ths => {
+            if (ths == null) return waiting ? '…' : `0${_decMark()}0 kH/s`;
+            if (ths >= 1000) return `${_fmtFixed(ths / 1000, 2)} PH/s`;
+            return ths >= 1 ? `${_fmtFixed(ths, 2)} TH/s` : `${_fmtFixed(ths * 1000, 1)} GH/s`;
+        };
+        const difficulty = d => d == null ? '0.0K' : formatBitaxeDifficulty(d);
+        const result = d => {
+            const value = byDifficulty ? d?.best_difficulty : d?.valid_blocks;
+            if (value == null && waiting) return '…';
+            return byDifficulty ? difficulty(value) : String(value ?? 0);
+        };
+        return {
+            labels: [t.total_hashrate || 'Bitaxe Hashrate',
+                     byDifficulty ? (t.best_difficulty || 'Best diff') : (t.valid_blocks || 'Found blocks')],
+            values: d => [hashrate(d?.hashrate_ths), result(d)],
+        };
+    },
+
+    wallet_monitoring(cfg, t) {
+        const inSats = cfg.wallet_balance_unit === 'sats';
+        const currency = cfg.wallet_balance_currency || 'EUR';
+        const symbol = _CURRENCY_SYMBOLS[currency] || currency;
+        const waiting = (cfg.wallet_balance_addresses_with_comments || []).some(a => a.address?.trim());
+        const total = btc => {
+            if (btc == null && waiting) return '…';
+            return inSats ? _fmtNum((btc ?? 0) * 1e8) : _fmtFixed(btc ?? 0, 8);
+        };
+        const fiat = d => {
+            if (d?.fiat_value != null) return `${_fmtNum(d.fiat_value)} ${symbol}`;
+            // The server sends none where its price is in another currency.
+            const price = window._previewData.price?.price;
+            if (price && d?.total_btc != null) return `${_fmtNum(d.total_btc * price)} ${symbol}`;
+            return waiting ? '…' : `${_fmtFixed(0, 2)} ${symbol}`;
+        };
+        return {
+            labels: [inSats ? (t.wallet_balance_sats || 'Total (Sats)') : (t.total_balance || 'Total Balance'),
+                     t.fiat_value || 'Fiat value'],
+            values: d => [total(d?.total_btc), fiat(d)],
+        };
+    },
+
+    donation(cfg, t) {
+        const mode = cfg.donation_display_mode || 'latest';
+        // Either one donation, as pushed by the server, or one per display mode.
+        const pick = d => d && (d.latest !== undefined || d.highest !== undefined)
+            ? d[mode] || d.auto || d.latest || d.highest
+            : d;
+        return {
+            build: _buildDonationCard,
+            selectors: ['.don-header', '.don-msg'],
+            labels: [],
+            values: d => [pick(d)?.header_text || t.donation_no_donations || 'No donations yet',
+                          pick(d)?.message || '—'],
+        };
+    },
+
+    countdown(cfg, t) {
+        // As many decimals as it takes not to round up to 100 %.
+        const percent = p => {
+            let decimals = 2;
+            while (decimals < 10 && p.toFixed(decimals) === (100).toFixed(decimals)) decimals++;
+            return `${_fmtFixed(p, decimals)}%`;
+        };
+        return {
+            labels: [t.btc_remaining || 'BTC Remaining', t.pct_mined || '% Mined'],
+            values: d => [d?.remaining_btc == null ? '…' : `${_fmtNum(d.remaining_btc, 2)} BTC`,
+                          d?.pct_mined == null ? '…' : percent(d.pct_mined)],
+        };
+    },
+
+    halving(cfg, t) {
+        const lang = window._pendingLanguage || cfg.language || 'en';
+        const date = iso => {
+            try { return iso ? _formatSpecificDate(new Date(iso), lang) : '…'; } catch (e) { return '…'; }
+        };
+        const left = d => {
+            if (!d) return '…';
+            return (d.hours_remaining ?? 0) < 24
+                ? `${_fmtFixed(d.hours_remaining || 0, 1)}h`
+                : `${Math.round(d.days_remaining || 0)}d`;
+        };
+        const inHours = (window._previewData.halving?.hours_remaining ?? 999) < 24;
+        return {
+            labels: [t.halving_date || 'Next Halving',
+                     inHours ? (t.halving_hours_left || 'Hours Until Halving')
+                             : (t.halving_days_left || 'Days Until Halving')],
+            values: d => [date(d?.estimated_date), left(d)],
+        };
+    },
+
+    network_stats(cfg, t) {
+        const hashUnits = [[1e18, 'EH/s'], [1e15, 'PH/s'], [1e12, 'TH/s'], [1e9, 'GH/s']];
+        return {
+            labels: [t.network_hashrate || 'Network Hashrate', t.network_difficulty || 'Difficulty'],
+            values: d => [d?.hashrate == null ? '…' : _inUnit(d.hashrate, hashUnits, ' H/s'),
+                          d?.difficulty == null ? '…' : _inUnit(d.difficulty, [[1e12, 'T'], [1e9, 'G'], [1e6, 'M']], '')],
+        };
+    },
+
+    difficulty(cfg, t) {
+        return {
+            labels: [t.difficulty_retarget || 'Retarget In', t.difficulty_change || 'Difficulty Change'],
+            values: d => [
+                d?.remaining_blocks == null ? '…' : `${_fmtNum(d.remaining_blocks)} ${t.blocks_unit || 'blocks'}`,
+                // Signed, as on the panel: a retarget downwards must not read as one up.
+                d?.change_percent == null ? '…' : `${d.change_percent >= 0 ? '+' : ''}${_fmtFixed(d.change_percent, 2)}%`,
+            ],
+        };
+    },
+};
+
+function _buildDonationCard(_label, header, _label2, message, color, background, labelColor) {
+    const card = document.createElement('div');
+    card.style.cssText = `flex:1;min-width:0;border:1px solid rgba(128,128,128,.2);border-radius:8px;background:${background};display:flex;flex-direction:column;align-items:center;text-align:center;padding:12px 8px;gap:10px;font-family:'Roboto',Arial,sans-serif;`;
+    const hdr = document.createElement('div');
+    hdr.style.cssText = `font-size:.72em;font-weight:400;color:${labelColor};line-height:1.3;`;
+    hdr.className = 'don-header';
+    hdr.textContent = header;
+    const msg = document.createElement('div');
+    msg.style.cssText = `font-size:1.05em;font-weight:700;color:${color};`;
+    msg.className = 'don-msg';
+    msg.textContent = message;
+    card.append(hdr, msg);
+    return card;
+}
 
 // Fit a hash string into `span` without wrapping.
 // Truncates symmetrically from the middle, inserting "…", using all available
@@ -547,7 +412,6 @@ function createDateColorGroup() {
     return wrapper;
 }
 
-
 function createHolidayColorGroup() {
     const t = window.translations || {};
     const wrapper = document.createElement('div');
@@ -661,7 +525,6 @@ function createHolidayColorGroup() {
     );
     wrapper.appendChild(darkRow);
 
-
     // Hook language-change refresh so preview text stays in sync
     window._refreshHolidayPreview = (overrideLang) => {
         const l = overrideLang || window._pendingLanguage || (window.currentConfig || {})['language'] || 'en';
@@ -679,7 +542,6 @@ function createHolidayColorGroup() {
 
     return wrapper;
 }
-
 
 function createBlockHeightColorGroup() {
     const t = window.translations || {};
@@ -1445,7 +1307,6 @@ function createBlockHeightColorGroup() {
     return wrapper;
 }
 
-
 function createColorSelect(value) {
     const container = document.createElement('div');
     container.className = 'color-select-container';
@@ -1631,7 +1492,6 @@ function createColorSelect(value) {
     return container;
 }
 
-
 function _checkRebootWindowConflict(input) {
     const rw = window._rebootWindow;
     const existing = input.parentNode?.querySelector('.reboot-window-warning');
@@ -1674,7 +1534,6 @@ function _checkRebootWindowConflict(input) {
     }
     _updateFormValidity();
 }
-
 
 function createBooleanSwitch(value) {
     const container = document.createElement('div');
@@ -1984,14 +1843,77 @@ function _appendPublicInstanceNote(container) {
     container.appendChild(note);
 }
 
+// ── Address tables (wallets, miners, block rewards) ────────────────────────
+
+function _tableCell(content, style) {
+    const cell = document.createElement('td');
+    Object.assign(cell.style, { padding: '8px', border: '1px solid var(--border-subtle)' }, style);
+    cell.append(content);
+    return cell;
+}
+
+function _tableInput(className, value, placeholder, style) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = className;
+    input.value = value || '';
+    input.placeholder = placeholder;
+    Object.assign(input.style, { width: '100%' }, style);
+    return input;
+}
+
+/** A centered figure, such as a balance or a hashrate. */
+function _tableFigure(className, color) {
+    const figure = document.createElement('span');
+    figure.className = className;
+    Object.assign(figure.style, {
+        fontFamily: 'var(--font-mono)', fontSize: '0.9em', fontWeight: 'bold', color,
+    });
+    return figure;
+}
+
+/** The cell with the button that removes its row. `onRemoved` runs after that. */
+function _removeRowCell(row, className, title, onRemoved) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.innerHTML = '<img src="/static/icons/delete.svg" alt="Delete" class="table-delete-icon" />';
+    button.title = title || 'Remove';
+    Object.assign(button.style, {
+        background: 'none', border: 'none', padding: '4px', color: 'white', cursor: 'pointer',
+        borderRadius: '4px', transition: 'color 0.2s, background-color 0.2s',
+    });
+    button.addEventListener('mouseenter', () => { button.style.backgroundColor = 'rgba(220, 53, 69, 0.8)'; });
+    button.addEventListener('mouseleave', () => { button.style.backgroundColor = 'transparent'; });
+    button.addEventListener('click', (e) => {
+        e.preventDefault();
+        const container = row.closest('[data-config-key]') || row.closest('table').parentElement;
+        row.remove();
+        _updateFormValidity();
+        container._updateTableVisibility?.();
+        onRemoved?.();
+        container.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    return _tableCell(button, { textAlign: 'center' });
+}
+
+/** [{address, comment}] of the rows that have an address. */
+function _readAddressRows(tbody, prefix) {
+    return [...tbody.querySelectorAll('tr')].map(row => ({
+        address: row.querySelector(`.${prefix}-address-input`).value.trim(),
+        comment: row.querySelector(`.${prefix}-comment-input`).value.trim(),
+    })).filter(entry => entry.address);
+}
+
+/** Let the form read the rows of a table. */
+function _bindAddressRows(container, read) {
+    container.getValue = read;
+    Object.defineProperty(container, 'value', { get: read });
+}
+
 function createWalletTableInput(values, field) {
     const container = document.createElement('div');
     container.className = 'wallet-table-container';
-    
-    // Initialize dataset for form compatibility
-    if (!container.dataset) {
-        container.dataset = {};
-    }
     
     const table = document.createElement('table');
     table.className = 'wallet-table';
@@ -2226,38 +2148,8 @@ function createWalletTableInput(values, field) {
     buttonContainer.appendChild(clearCacheButton);
     container.appendChild(buttonContainer);
     
-    // Add getter for value (used by form system)
-    container.getValue = () => {
-        const rows = tbody.querySelectorAll('tr');
-        return Array.from(rows).map(row => {
-            const addressInput = row.querySelector('.wallet-address-input');
-            const commentInput = row.querySelector('.wallet-comment-input');
-            const address = addressInput ? addressInput.value.trim() : '';
-            const comment = commentInput ? commentInput.value.trim() : '';
-
-            if (!address) return null; // Skip empty addresses
-
-            return {
-                address: address,
-                comment: comment,
-                type: detectAddressType(address)
-            };
-        }).filter(entry => entry !== null);
-    };
-    
-    Object.defineProperty(container, 'value', {
-        get: () => container.getValue(),
-        set: (newValues) => {
-            // Clear existing rows
-            tbody.innerHTML = '';
-            if (Array.isArray(newValues)) {
-                newValues.forEach(entry => addWalletTableRow(tbody, entry));
-
-                // Load cached balances for the newly added entries
-                loadCachedWalletBalances(tbody);
-            }
-        }
-    });
+    _bindAddressRows(container, () => _readAddressRows(tbody, 'wallet').map(
+        entry => ({ ...entry, type: detectAddressType(entry.address) })));
 
     _appendPublicInstanceNote(container);
 
@@ -2265,117 +2157,36 @@ function createWalletTableInput(values, field) {
 }
 
 function addWalletTableRow(tbody, entry) {
+    const t = window.translations || {};
     const row = document.createElement('tr');
-    
-    const addressCell = document.createElement('td');
-    addressCell.style.padding = '8px';
-    addressCell.style.border = '1px solid var(--border-subtle)';
-    
-    const addressInput = document.createElement('input');
-    addressInput.type = 'text';
-    addressInput.className = 'form-control wallet-address-input';
-    addressInput.value = entry.address || '';
-    addressInput.placeholder = window.translations?.wallet_table_placeholder_address || 'Enter BTC address, XPUB or ZPUB';
-    addressInput.style.width = '100%';
-    addressInput.style.border = 'none';
-    addressInput.style.padding = '5px';
-    
+    const changed = () => tbody.parentElement.parentElement.dispatchEvent(new Event('change', { bubbles: true }));
+    const style = { border: 'none', padding: '5px' };
+
+    const addressInput = _tableInput('form-control wallet-address-input', entry.address,
+        t.wallet_table_placeholder_address || 'Enter BTC address, XPUB or ZPUB', style);
     addressInput.addEventListener('input', () => {
         _validateInput(addressInput, _isValidBtcAddressOrXpub, true);
-        tbody.parentElement.parentElement.dispatchEvent(new Event('change', { bubbles: true }));
+        changed();
     });
     _trimOnBlur(addressInput);
+
+    const commentInput = _tableInput('form-control wallet-comment-input', entry.comment,
+        t.wallet_table_placeholder_comment || 'Enter description or label', style);
+    commentInput.addEventListener('input', changed);
+
+    const balance = _tableFigure('wallet-balance-display', 'var(--accent)');
+    _setWalletBalanceText(balance, (entry.cached_balance || 0).toFixed(8));
+
+    row.append(
+        _tableCell(addressInput), _tableCell(commentInput), _tableCell(balance, { textAlign: 'center' }),
+        _removeRowCell(row, 'wallet-remove-icon', t.wallet_table_remove, () => {
+            // The balance preview is of the address list as it was at the last
+            // fetch: without this it would keep showing the old total.
+            window._previewData.wallet = null;
+            window._refreshWalletPreview?.(null);
+        }));
     if (addressInput.value) _validateInput(addressInput, _isValidBtcAddressOrXpub, true);
-
-    addressCell.appendChild(addressInput);
     _addAddressMaskOverlay(addressInput);
-
-    const commentCell = document.createElement('td');
-    commentCell.style.padding = '8px';
-    commentCell.style.border = '1px solid var(--border-subtle)';
-
-    const commentInput = document.createElement('input');
-    commentInput.type = 'text';
-    commentInput.className = 'form-control wallet-comment-input';
-    commentInput.value = entry.comment || '';
-    commentInput.placeholder = window.translations?.wallet_table_placeholder_comment || 'Enter description or label';
-    commentInput.style.width = '100%';
-    commentInput.style.border = 'none';
-    commentInput.style.padding = '5px';
-    
-    commentInput.addEventListener('input', () => {
-        tbody.parentElement.parentElement.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    
-    commentCell.appendChild(commentInput);
-    
-    const balanceCell = document.createElement('td');
-    balanceCell.style.padding = '8px';
-    balanceCell.style.border = '1px solid var(--border-subtle)';
-    balanceCell.style.textAlign = 'center';
-    
-    const balanceDisplay = document.createElement('span');
-    balanceDisplay.className = 'wallet-balance-display';
-    _setWalletBalanceText(balanceDisplay, entry.cached_balance ? `${entry.cached_balance.toFixed(8)}` : '0.00000000');
-    balanceDisplay.style.fontFamily = 'var(--font-mono)';
-    balanceDisplay.style.fontSize = '0.9em';
-    balanceDisplay.style.fontWeight = 'bold';
-    balanceDisplay.style.color = 'var(--accent)';
-    
-    balanceCell.appendChild(balanceDisplay);
-    
-    const actionsCell = document.createElement('td');
-    actionsCell.style.padding = '8px';
-    actionsCell.style.border = '1px solid var(--border-subtle)';
-    actionsCell.style.textAlign = 'center';
-    
-    const removeButton = document.createElement('button');
-    removeButton.type = 'button';
-    removeButton.className = 'wallet-remove-icon';
-    removeButton.innerHTML = '<img src="/static/icons/delete.svg" alt="Delete" class="table-delete-icon" />';
-    removeButton.title = window.translations?.wallet_table_remove || 'Remove';
-    removeButton.style.background = 'none';
-    removeButton.style.border = 'none';
-    removeButton.style.padding = '4px';
-    removeButton.style.color = 'white';
-    removeButton.style.cursor = 'pointer';
-    removeButton.style.borderRadius = '4px';
-    removeButton.style.transition = 'color 0.2s, background-color 0.2s';
-    
-    // Add hover effects
-    removeButton.addEventListener('mouseenter', () => {
-        removeButton.style.color = '#ffffff';
-        removeButton.style.backgroundColor = 'rgba(220, 53, 69, 0.8)';
-    });
-    
-    removeButton.addEventListener('mouseleave', () => {
-        removeButton.style.color = 'white';
-        removeButton.style.backgroundColor = 'transparent';
-    });
-    
-    removeButton.addEventListener('click', (e) => {
-        e.preventDefault();
-        row.remove();
-        _updateFormValidity();
-        const container = tbody.closest('.wallet-table-container');
-        if (container && container._updateTableVisibility) {
-            container._updateTableVisibility();
-        }
-        // Invalidate the cached balance preview — it reflects the address list
-        // as it was at last fetch, which no longer matches after a removal.
-        // Without this the preview keeps showing the old (now-wrong) total.
-        window._previewData.wallet = null;
-        if (window._refreshWalletPreview) window._refreshWalletPreview(null);
-        tbody.parentElement.parentElement.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    
-    actionsCell.appendChild(removeButton);
-    
-    row.appendChild(addressCell);
-    row.appendChild(commentCell);
-    row.appendChild(balanceCell);
-    row.appendChild(actionsCell);
-    
     tbody.appendChild(row);
 }
 
@@ -2392,11 +2203,6 @@ function detectAddressType(address) {
 function createBitaxeTableInput(values, field) {
     const container = document.createElement('div');
     container.className = 'bitaxe-table-container';
-    
-    // Initialize dataset for form compatibility
-    if (!container.dataset) {
-        container.dataset = {};
-    }
     
     const table = document.createElement('table');
     table.className = 'wallet-table'; // Reuse wallet table styling
@@ -2499,244 +2305,79 @@ function createBitaxeTableInput(values, field) {
     buttonContainer.appendChild(addButton);
     container.appendChild(buttonContainer);
     
-    // Add getter for value (used by form system)
-    container.getValue = () => {
-        const rows = tbody.querySelectorAll('tr');
-        return Array.from(rows).map(row => {
-            const addressInput = row.querySelector('.bitaxe-address-input');
-            const commentInput = row.querySelector('.bitaxe-comment-input');
-            const address = addressInput ? addressInput.value.trim() : '';
-            const comment = commentInput ? commentInput.value.trim() : '';
+    _bindAddressRows(container, () => _readAddressRows(tbody, 'bitaxe'));
 
-            if (!address) return null; // Skip empty addresses
-
-            return {
-                address: address,
-                comment: comment
-            };
-        }).filter(entry => entry !== null);
-    };
-    
-    Object.defineProperty(container, 'value', {
-        get: () => container.getValue(),
-        set: (newValues) => {
-
-            // Clear existing rows
-            tbody.innerHTML = '';
-            if (Array.isArray(newValues)) {
-                newValues.forEach(entry => addBitaxeTableRow(tbody, entry));
-            } else {
-            }
-        }
-    });
-    
     return container;
 }
 
 function addBitaxeTableRow(tbody, entry) {
     const row = document.createElement('tr');
-    
-    const addressCell = document.createElement('td');
-    addressCell.style.padding = '8px';
-    addressCell.style.border = '1px solid var(--border-subtle)';
-    
-    const addressInput = document.createElement('input');
-    addressInput.type = 'text';
-    addressInput.className = 'bitaxe-address-input';
-    addressInput.value = entry.address || '';
-    addressInput.placeholder = window.translations?.bitaxe_table_placeholder_address || 'Enter IP address (e.g., 192.168.1.100)';
-    addressInput.style.width = '100%';
-    addressInput.style.border = '1px solid rgba(255, 255, 255, 0.3) !important';
-    addressInput.style.padding = '8px !important';
-    addressInput.style.background = 'var(--bg-input) !important';
-    addressInput.style.color = '#ffffff !important';
-    addressInput.style.fontSize = '0.9em';
-    addressInput.style.borderRadius = '4px !important';
+    const centered = { textAlign: 'center' };
+    const addressInput = _tableInput('bitaxe-address-input', entry.address,
+        window.translations?.bitaxe_table_placeholder_address || 'Enter IP address (e.g., 192.168.1.100)',
+        { fontSize: '0.9em' });
+    const commentInput = _tableInput('bitaxe-comment-input', entry.comment,
+        'Miner name/description', { fontSize: '0.9em' });
 
-    addressCell.appendChild(addressInput);
-
-    // Link cell — icon linking to http://[ip] in a new tab
-    const linkCell = document.createElement('td');
-    linkCell.style.padding = '8px';
-    linkCell.style.border = '1px solid var(--border-subtle)';
-    linkCell.style.textAlign = 'center';
-    linkCell.style.verticalAlign = 'middle';
-
-    const linkAnchor = document.createElement('a');
-    linkAnchor.className = 'bitaxe-open-link';
-    linkAnchor.target = '_blank';
-    linkAnchor.rel = 'noopener noreferrer';
-    linkAnchor.style.display = 'inline-flex';
-    linkAnchor.style.opacity = entry.address ? '1' : '0.3';
-    linkAnchor.style.pointerEvents = entry.address ? 'auto' : 'none';
-    if (entry.address) linkAnchor.href = `http://${entry.address}`;
+    // Opens the miner's own page in a new tab.
+    const link = document.createElement('a');
+    link.className = 'bitaxe-open-link';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'inline-flex';
     const linkIcon = _createMaskIcon('/static/icons/open.svg');
     linkIcon.classList.add('bitaxe-open-link-icon');
     linkIcon.title = 'Open';
-    linkAnchor.appendChild(linkIcon);
-    linkCell.appendChild(linkAnchor);
+    link.appendChild(linkIcon);
+    const showLink = (ip) => {
+        if (ip) link.href = `http://${sanitizeHost(ip)}`;
+        else link.removeAttribute('href');
+        link.style.opacity = ip ? '1' : '0.3';
+        link.style.pointerEvents = ip ? 'auto' : 'none';
+    };
 
-    // Keep link href in sync as the user types
+    const hashrate = _tableFigure('bitaxe-hashrate-display', 'var(--text-muted)');
+    const bestDiff = _tableFigure('bitaxe-best-diff-display', 'var(--text-muted)');
+    const showFigures = (text) => {
+        for (const figure of [hashrate, bestDiff]) {
+            figure.textContent = text;
+            figure.style.color = 'var(--text-muted)';
+        }
+    };
+    const fetchFigures = (ip) => {
+        showFigures('...');
+        fetchBitaxeMinerInfo(ip, bestDiff, hashrate);
+    };
+
+    let debounce = null;
     addressInput.addEventListener('input', () => {
         const ip = addressInput.value.trim();
-        if (ip) {
-            linkAnchor.href = `http://${sanitizeHost(ip)}`;
-            linkAnchor.style.opacity = '1';
-            linkAnchor.style.pointerEvents = 'auto';
-        } else {
-            linkAnchor.removeAttribute('href');
-            linkAnchor.style.opacity = '0.3';
-            linkAnchor.style.pointerEvents = 'none';
-        }
-    });
-
-    const commentCell = document.createElement('td');
-    commentCell.style.padding = '8px';
-    commentCell.style.border = '1px solid var(--border-subtle)';
-    
-    const commentInput = document.createElement('input');
-    commentInput.type = 'text';
-    commentInput.className = 'bitaxe-comment-input';
-    commentInput.value = entry.comment || '';
-    commentInput.placeholder = 'Miner name/description';
-    commentInput.style.width = '100%';
-    commentInput.style.border = '1px solid rgba(255, 255, 255, 0.3) !important';
-    commentInput.style.padding = '8px !important';
-    commentInput.style.background = 'var(--bg-input) !important';
-    commentInput.style.color = '#ffffff !important';
-    commentInput.style.fontSize = '0.9em';
-    commentInput.style.borderRadius = '4px !important';
-    
-    commentCell.appendChild(commentInput);
-
-    const hashrateCell = document.createElement('td');
-    hashrateCell.style.padding = '8px';
-    hashrateCell.style.border = '1px solid var(--border-subtle)';
-    hashrateCell.style.textAlign = 'center';
-
-    const hashrateDisplay = document.createElement('span');
-    hashrateDisplay.className = 'bitaxe-hashrate-display';
-    hashrateDisplay.textContent = '-';
-    hashrateDisplay.style.fontFamily = 'var(--font-mono)';
-    hashrateDisplay.style.fontSize = '0.9em';
-    hashrateDisplay.style.fontWeight = 'bold';
-    hashrateDisplay.style.color = 'var(--text-muted)';
-    hashrateCell.appendChild(hashrateDisplay);
-
-    const bestDiffCell = document.createElement('td');
-    bestDiffCell.style.padding = '8px';
-    bestDiffCell.style.border = '1px solid var(--border-subtle)';
-    bestDiffCell.style.textAlign = 'center';
-
-    const bestDiffDisplay = document.createElement('span');
-    bestDiffDisplay.className = 'bitaxe-best-diff-display';
-    bestDiffDisplay.textContent = '-';
-    bestDiffDisplay.style.fontFamily = 'var(--font-mono)';
-    bestDiffDisplay.style.fontSize = '0.9em';
-    bestDiffDisplay.style.fontWeight = 'bold';
-    bestDiffDisplay.style.color = 'var(--text-muted)';
-    bestDiffCell.appendChild(bestDiffDisplay);
-
-    // Fetch both hashrate and best diff together; debounced on IP input
-    let _bitaxeIpDebounce = null;
-    addressInput.addEventListener('input', () => {
+        showLink(ip);
         _validateInput(addressInput, _RE_IPV4, true);
-        clearTimeout(_bitaxeIpDebounce);
-        const newIp = addressInput.value.trim();
-        if (!newIp) {
-            bestDiffDisplay.textContent = '-';
-            bestDiffDisplay.style.color = 'var(--text-muted)';
-            hashrateDisplay.textContent = '-';
-            hashrateDisplay.style.color = 'var(--text-muted)';
-            return;
-        }
-        // Wait until the field looks like a complete IPv4 address before fetching
-        _bitaxeIpDebounce = setTimeout(() => {
-            const ip = addressInput.value.trim();
-            if (_RE_IPV4.test(ip)) {
-                bestDiffDisplay.textContent = '...';
-                bestDiffDisplay.style.color = 'var(--text-muted)';
-                hashrateDisplay.textContent = '...';
-                hashrateDisplay.style.color = 'var(--text-muted)';
-                fetchBitaxeMinerInfo(ip, bestDiffDisplay, hashrateDisplay);
-            }
-        }, 1000);
+        clearTimeout(debounce);
+        if (!ip) showFigures('-');
+        else if (_RE_IPV4.test(ip)) debounce = setTimeout(() => fetchFigures(ip), 1000);
     });
     _trimOnBlur(addressInput);
+    showLink(entry.address);
+    if (entry.address) fetchFigures(entry.address);
+    else showFigures('-');
+
+    row.append(
+        _tableCell(addressInput), _tableCell(link, { textAlign: 'center', verticalAlign: 'middle' }),
+        _tableCell(commentInput), _tableCell(hashrate, centered), _tableCell(bestDiff, centered),
+        _removeRowCell(row, 'bitaxe-remove-icon', window.translations?.bitaxe_table_remove, () => {
+            // The preview is of the miner list as it was at the last fetch.
+            window._previewData.bitaxe = null;
+            window._refreshBitaxePreview?.(null);
+        }));
     if (addressInput.value) _validateInput(addressInput, _RE_IPV4, true);
-
-    // Load initial values if IP is set
-    if (entry.address) {
-        bestDiffDisplay.textContent = '...';
-        bestDiffDisplay.style.color = 'var(--text-muted)';
-        hashrateDisplay.textContent = '...';
-        hashrateDisplay.style.color = 'var(--text-muted)';
-        fetchBitaxeMinerInfo(entry.address, bestDiffDisplay, hashrateDisplay);
-    }
-
-    const actionsCell = document.createElement('td');
-    actionsCell.style.padding = '8px';
-    actionsCell.style.border = '1px solid var(--border-subtle)';
-    actionsCell.style.textAlign = 'center';
-
-    const removeButton = document.createElement('button');
-    removeButton.type = 'button';
-    removeButton.className = 'bitaxe-remove-icon';
-    removeButton.innerHTML = '<img src="/static/icons/delete.svg" alt="Delete" class="table-delete-icon" />';
-    removeButton.title = window.translations?.bitaxe_table_remove || 'Remove';
-    removeButton.style.background = 'none';
-    removeButton.style.border = 'none';
-    removeButton.style.padding = '4px';
-    removeButton.style.color = 'white';
-    removeButton.style.cursor = 'pointer';
-    removeButton.style.borderRadius = '4px';
-    removeButton.style.transition = 'color 0.2s, background-color 0.2s';
-
-    // Add hover effects
-    removeButton.addEventListener('mouseenter', () => {
-        removeButton.style.color = '#ffffff';
-        removeButton.style.backgroundColor = 'rgba(220, 53, 69, 0.8)';
-    });
-
-    removeButton.addEventListener('mouseleave', () => {
-        removeButton.style.color = 'white';
-        removeButton.style.backgroundColor = 'transparent';
-    });
-
-    removeButton.addEventListener('click', (e) => {
-        e.preventDefault();
-        row.remove();
-        _updateFormValidity();
-        const container = tbody.closest('.bitaxe-table-container');
-        if (container && container._updateTableVisibility) {
-            container._updateTableVisibility();
-        }
-        // Invalidate the cached hashrate/diff preview — it reflects the miner list
-        // as it was at last fetch, which no longer matches after a removal.
-        window._previewData.bitaxe = null;
-        if (window._refreshBitaxePreview) window._refreshBitaxePreview(null);
-        container.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    actionsCell.appendChild(removeButton);
-
-    row.appendChild(addressCell);
-    row.appendChild(linkCell);
-    row.appendChild(commentCell);
-    row.appendChild(hashrateCell);
-    row.appendChild(bestDiffCell);
-    row.appendChild(actionsCell);
     tbody.appendChild(row);
 }
 
 function createBlockRewardTableInput(values, field) {
     const container = document.createElement('div');
     container.className = 'block-reward-table-container';
-    
-    // Initialize dataset for form compatibility
-    if (!container.dataset) {
-        container.dataset = {};
-    }
     
     const table = document.createElement('table');
     table.className = 'wallet-table'; // Reuse wallet table styling
@@ -2852,186 +2493,44 @@ function createBlockRewardTableInput(values, field) {
     buttonContainer.appendChild(clearRewardButton);
     container.appendChild(buttonContainer);
 
-    // Add getValue and setValue methods for form compatibility
-    Object.defineProperty(container, 'value', {
-        get: function() {
-            const entries = [];
-            const rows = tbody.querySelectorAll('tr');
-            rows.forEach(row => {
-                const addressInput = row.querySelector('.block-reward-address-input');
-                const commentInput = row.querySelector('.block-reward-comment-input');
-                
-                if (addressInput && commentInput) {
-                    const address = addressInput.value.trim();
-                    const comment = commentInput.value.trim();
-                    
-                    if (address) {
-                        entries.push({
-                            address: address,
-                            comment: comment || 'Block Reward Address'
-                        });
-                    }
-                }
-            });
-            return entries;
-        },
-        set: function(newValues) {
-            if (Array.isArray(newValues)) {
-                // Clear existing rows
-                tbody.innerHTML = '';
-                
-                newValues.forEach(entry => {
-                    if (entry && typeof entry === 'object') {
-                        addBlockRewardTableRow(tbody, entry);
-                    }
-                });
-            }
-        }
-    });
-
-    // Add getValue method for form collection
-    container.getValue = () => {
-        const entries = [];
-        const rows = tbody.querySelectorAll('tr');
-
-        rows.forEach((row) => {
-            const addressInput = row.querySelector('.block-reward-address-input');
-            const commentInput = row.querySelector('.block-reward-comment-input');
-
-            if (addressInput && commentInput) {
-                const address = addressInput.value.trim();
-                const comment = commentInput.value.trim();
-
-                if (address) {
-                    entries.push({
-                        address: address,
-                        comment: comment || 'Block Reward Address'
-                    });
-                }
-            }
-        });
-
-        return entries;
-    };
+    _bindAddressRows(container, () => _readAddressRows(tbody, 'block-reward').map(
+        ({ address, comment }) => ({ address, comment: comment || 'Block Reward Address' })));
 
     return container;
 }
 
 function addBlockRewardTableRow(tbody, entry) {
+    const t = window.translations || {};
     const row = document.createElement('tr');
-    
-    const addressCell = document.createElement('td');
-    addressCell.style.padding = '8px';
-    addressCell.style.border = '1px solid var(--border-subtle)';
-    
-    const addressInput = document.createElement('input');
-    addressInput.type = 'text';
-    addressInput.className = 'block-reward-address-input';
-    addressInput.value = entry.address || '';
-    addressInput.placeholder = window.translations?.block_reward_table_placeholder_address || 'Enter BTC address (e.g., bc1q...)';
-    addressInput.style.width = '100%';
-    addressInput.style.padding = '5px';
-    addressInput.style.border = 'none';
-    addressInput.style.background = 'transparent';
-    addressInput.style.color = 'var(--text-primary)';
-    addressInput.style.fontSize = '14px';
-    addressInput.addEventListener('input', () => _validateInput(addressInput, _isValidBtcAddress, true));
-    _trimOnBlur(addressInput);
-    if (addressInput.value) _validateInput(addressInput, _isValidBtcAddress, true);
+    const style = {
+        padding: '5px', border: 'none', background: 'transparent',
+        color: 'var(--text-primary)', fontSize: '14px',
+    };
+    const addressInput = _tableInput('block-reward-address-input', entry.address,
+        t.block_reward_table_placeholder_address || 'Enter BTC address (e.g., bc1q...)', style);
+    const commentInput = _tableInput('block-reward-comment-input', entry.comment, 'Optional comment', style);
 
-    addressCell.appendChild(addressInput);
-    _addAddressMaskOverlay(addressInput);
-    
-    const commentCell = document.createElement('td');
-    commentCell.style.padding = '8px';
-    commentCell.style.border = '1px solid var(--border-subtle)';
-    
-    const commentInput = document.createElement('input');
-    commentInput.type = 'text';
-    commentInput.className = 'block-reward-comment-input';
-    commentInput.value = entry.comment || '';
-    commentInput.placeholder = 'Optional comment';
-    commentInput.style.width = '100%';
-    commentInput.style.padding = '5px';
-    commentInput.style.border = 'none';
-    commentInput.style.background = 'transparent';
-    commentInput.style.color = 'var(--text-primary)';
-    commentInput.style.fontSize = '14px';
-    
-    commentCell.appendChild(commentInput);
-    
-    const foundBlocksCell = document.createElement('td');
-    foundBlocksCell.style.padding = '8px';
-    foundBlocksCell.style.border = '1px solid var(--border-subtle)';
-    foundBlocksCell.style.textAlign = 'center';
-    foundBlocksCell.style.color = 'var(--accent)';
-    foundBlocksCell.style.fontFamily = 'var(--font-mono)';
-    foundBlocksCell.style.fontWeight = 'bold';
-    foundBlocksCell.textContent = '-';
-    foundBlocksCell.setAttribute('data-address', entry.address || '');
-    
-    const actionsCell = document.createElement('td');
-    actionsCell.style.padding = '8px';
-    actionsCell.style.border = '1px solid var(--border-subtle)';
-    actionsCell.style.textAlign = 'center';
-    
-    const removeButton = document.createElement('button');
-    removeButton.type = 'button';
-    removeButton.className = 'block-reward-remove-icon';
-    removeButton.innerHTML = '<img src="/static/icons/delete.svg" alt="Delete" class="table-delete-icon" />';
-    removeButton.title = window.translations?.block_reward_table_remove || 'Remove';
-    removeButton.style.background = 'none';
-    removeButton.style.border = 'none';
-    removeButton.style.padding = '4px';
-    removeButton.style.color = 'white';
-    removeButton.style.cursor = 'pointer';
-    removeButton.style.borderRadius = '4px';
-    removeButton.style.transition = 'color 0.2s, background-color 0.2s';
-    
-    // Add hover effects
-    removeButton.addEventListener('mouseenter', () => {
-        removeButton.style.color = '#ffffff';
-        removeButton.style.backgroundColor = 'rgba(220, 53, 69, 0.8)';
+    const foundBlocks = _tableCell('-', {
+        textAlign: 'center', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold',
     });
-    
-    removeButton.addEventListener('mouseleave', () => {
-        removeButton.style.color = 'white';
-        removeButton.style.backgroundColor = 'transparent';
-    });
-    
-    removeButton.addEventListener('click', () => {
-        row.remove();
-        _updateFormValidity();
-        const container = tbody.closest('.block-reward-table-container');
-        if (container && container._updateTableVisibility) {
-            container._updateTableVisibility();
-        }
-    });
-    
-    actionsCell.appendChild(removeButton);
-    
+    const showFoundBlocks = (address) => {
+        foundBlocks.dataset.address = address;
+        foundBlocks.textContent = address ? '...' : '-';
+        if (address) fetchFoundBlocksCount(address, foundBlocks);
+    };
+    showFoundBlocks(entry.address || '');
+
     addressInput.addEventListener('input', () => {
-        const newAddress = addressInput.value.trim();
-        foundBlocksCell.setAttribute('data-address', newAddress);
-        if (newAddress) {
-            foundBlocksCell.textContent = '...';
-            // Trigger API call to get found blocks count
-            fetchFoundBlocksCount(newAddress, foundBlocksCell);
-        } else {
-            foundBlocksCell.textContent = '-';
-        }
+        _validateInput(addressInput, _isValidBtcAddress, true);
+        showFoundBlocks(addressInput.value.trim());
     });
-    
-    if (entry.address) {
-        foundBlocksCell.textContent = '...';
-        fetchFoundBlocksCount(entry.address, foundBlocksCell);
-    }
-    
-    row.appendChild(addressCell);
-    row.appendChild(commentCell);
-    row.appendChild(foundBlocksCell);
-    row.appendChild(actionsCell);
-    
+    _trimOnBlur(addressInput);
+
+    row.append(
+        _tableCell(addressInput), _tableCell(commentInput), foundBlocks,
+        _removeRowCell(row, 'block-reward-remove-icon', t.block_reward_table_remove));
+    if (addressInput.value) _validateInput(addressInput, _isValidBtcAddress, true);
+    _addAddressMaskOverlay(addressInput);
     tbody.appendChild(row);
 }
 
@@ -3070,31 +2569,26 @@ function formatBitaxeHashrate(ghs) {
 }
 
 async function fetchBitaxeMinerInfo(ip, bestDiffCell, hashrateCell) {
+    const show = (bestDiff, hashrate, color) => {
+        bestDiffCell.textContent = bestDiff;
+        hashrateCell.textContent = hashrate;
+        bestDiffCell.style.color = hashrateCell.style.color = color;
+    };
     try {
         const response = await fetch(`/api/bitaxe/${encodeURIComponent(ip)}/best-diff`);
-        if (response.ok) {
-            const data = await response.json();
-            if (data.online) {
-                if (bestDiffCell) {
-                    bestDiffCell.textContent = formatBitaxeDifficulty(data.best_diff);
-                    bestDiffCell.style.color = 'var(--accent)';
-                }
-                if (hashrateCell) {
-                    hashrateCell.textContent = formatBitaxeHashrate(data.hashrate_avg_ghs);
-                    hashrateCell.style.color = 'var(--accent)';
-                }
-            } else {
-                if (bestDiffCell)  { bestDiffCell.textContent  = 'Offline'; bestDiffCell.style.color  = '#ff6b6b'; }
-                if (hashrateCell)  { hashrateCell.textContent  = 'Offline'; hashrateCell.style.color  = '#ff6b6b'; }
-            }
+        if (!response.ok) {
+            show('Error', 'Error', '#ff6b6b');
+            return;
+        }
+        const data = await response.json();
+        if (data.online) {
+            show(formatBitaxeDifficulty(data.best_diff), formatBitaxeHashrate(data.hashrate_avg_ghs), 'var(--accent)');
         } else {
-            if (bestDiffCell)  { bestDiffCell.textContent  = 'Error'; bestDiffCell.style.color  = '#ff6b6b'; }
-            if (hashrateCell)  { hashrateCell.textContent  = 'Error'; hashrateCell.style.color  = '#ff6b6b'; }
+            show('Offline', 'Offline', '#ff6b6b');
         }
     } catch (error) {
         console.error('Error fetching Bitaxe miner info:', error);
-        if (bestDiffCell)  { bestDiffCell.textContent  = 'Error'; bestDiffCell.style.color  = '#ff6b6b'; }
-        if (hashrateCell)  { hashrateCell.textContent  = 'Error'; hashrateCell.style.color  = '#ff6b6b'; }
+        show('Error', 'Error', '#ff6b6b');
     }
 }
 
@@ -3211,6 +2705,4 @@ function createMemeManagementInterface(field) {
     
     return container;
 }
-
-
 
