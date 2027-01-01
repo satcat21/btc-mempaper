@@ -40,7 +40,6 @@ _make_output_encoding_safe().
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import ThreadPoolExecutor, wait as _fut_wait, FIRST_COMPLETED
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -869,25 +868,6 @@ def download_meme(meme: Meme, path: str, use_thumb: bool = False, timeout: Optio
 # Downloader and command line
 # ===========================================================================
 
-# wait_for_proxy() is newer than the rest of this import. Neither this file nor
-# einundzwanzig_memes.py is tracked by git (see .gitignore), so the two are
-# copied between machines by hand and can arrive one at a time - and a missing
-# name here is an ImportError at module load, which kills the run before any of
-# its own error handling exists to explain it.
-#
-# The stub keeps the run alive on an older client, but says so every time rather
-# than silently: without the real one, requests still use the direct-connection
-# timeouts that were too short for a Tor circuit to finish its handshake, which
-# is the failure this whole path was changed to fix.
-try:
-    from einundzwanzig_memes import wait_for_proxy
-    _HAVE_PROXY_PROBE = True
-except ImportError:
-    _HAVE_PROXY_PROBE = False
-
-    def wait_for_proxy(*_args, **_kwargs) -> bool:
-        return True
-
 _STATUS_FILE = "_state_status.txt"
 _STOP_FILE = "_state_stop"
 
@@ -1062,12 +1042,6 @@ def main() -> None:
     if args.tor:
         if configure_proxy():
             print("🧅 Tor proxy active — all requests route through socks5://127.0.0.1:9050")
-            if not _HAVE_PROXY_PROBE:
-                print("WARNING: tools/einundzwanzig_memes.py is older than this file.")
-                print("   Missing wait_for_proxy(), so this run does not wait for a Tor")
-                print("   circuit and still uses the short direct-connection timeouts.")
-                print("   Expect the timeouts this was meant to fix. Copy the matching")
-                print("   einundzwanzig_memes.py across - the two files travel together.")
             # Wait here rather than discovering it in the first API call. A
             # weekly cron run can fire while tor is still bootstrapping, and the
             # retry loop cannot tell "circuit not built yet" from "host is
@@ -1075,7 +1049,8 @@ def main() -> None:
             # Not fatal on failure — a circuit that is merely slow to appear
             # often carries the request fine a moment later, and the retry loop
             # is still there to catch the case where it does not.
-            if not wait_for_proxy():
+            # Asking for the status or a stop sends no request.
+            if not (args.status or args.stop) and not wait_for_proxy():
                 print("⚠️  Continuing anyway — the request retries may still succeed.")
         else:
             print("❌  PySocks not installed — cannot enable Tor proxy.")
@@ -1325,7 +1300,7 @@ def main() -> None:
     print(f"  Images     : {out_dir.resolve()}/")
 
     if discovery_stopped:
-        print(f"\n  Progress saved. Run again to resume.")
+        print("\n  Progress saved. Run again to resume.")
         write_status(out_dir, "paused")
     else:
         # Full run completed — clear the tag cache so the next run re-scans
@@ -1334,8 +1309,8 @@ def main() -> None:
         if state_dir:
             tags_file = Path(state_dir) / "_state_tags.txt"
             tags_file.unlink(missing_ok=True)
-            print(f"\n  Tag cache cleared — next run will re-scan for new memes.")
-            print(f"  (Previously discovered UUIDs kept in _state_memes.jsonl)")
+            print("\n  Tag cache cleared — next run will re-scan for new memes.")
+            print("  (Previously discovered UUIDs kept in _state_memes.jsonl)")
         write_status(out_dir, "done")
 
     print(f"{'='*60}\n")
@@ -1372,14 +1347,9 @@ def _fail_network(exc: BaseException) -> None:
     print()
     if over_tor:
         print("   Requests were routed through Tor (socks5://127.0.0.1:9050).")
-        if _HAVE_PROXY_PROBE:
-            print("   This run already waits for a circuit before its first request,")
-            print("   so reaching this point usually means tor is not running at all")
-            print("   rather than merely slow to bootstrap. Check, in this order:")
-        else:
-            print("   This run could NOT wait for a circuit - see the warning above,")
-            print("   tools/einundzwanzig_memes.py is out of date. Update it first;")
-            print("   a timeout here is the expected symptom. Then check:")
+        print("   This run already waits for a circuit before its first request,")
+        print("   so reaching this point usually means tor is not running at all")
+        print("   rather than merely slow to bootstrap. Check, in this order:")
         print("     systemctl status tor")
         print("     ss -ltn | grep 9050")
         print("     journalctl -u tor --since -1h")
