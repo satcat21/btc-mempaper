@@ -642,17 +642,6 @@ class MemeMixin:
             print(f"Error selecting OPSec image: {e}")
             return None
 
-    def get_opsec_image_for_eink(self):
-        """
-        Get a randomly selected OPSec image for e-ink display.
-        A new random image is picked on every block update.
-
-        Returns:
-            str or None: Path to a randomly selected OPSec image
-        """
-        image = self.pick_random_opsec_image()
-        return image
-
     def _cover_crop(self, img, target_width, target_height):
         """
         Scale and center-crop an image to exactly cover the target dimensions
@@ -688,12 +677,15 @@ class MemeMixin:
         (set by _apply_layout_settings before this method is called), so
         portrait vs. landscape is handled automatically.
 
-        Falls back to a plain white image when no OPSec images are available.
+        With no OPSec images to choose from this returns a plain white image
+        rather than nothing: the caller would otherwise leave the dashboard on
+        the panel, which is the data OPSec is on to keep off it. A blank panel
+        is the safe answer.
 
         Returns:
             PIL.Image: E-ink optimized image
         """
-        opsec_path = self.get_opsec_image_for_eink()
+        opsec_path = self.pick_random_opsec_image()
 
         if opsec_path and os.path.exists(opsec_path):
             try:

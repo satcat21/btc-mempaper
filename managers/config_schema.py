@@ -759,7 +759,7 @@ def get_config_schema(self, translations: Dict[str, str] = None) -> Dict[str, An
         "opsec_mode_enabled": {
             "type": "boolean",
             "label": t.get("opsec_mode_enabled", "OPSec Mode"),
-            "description": t.get("opsec_mode_enabled_desc", "When enabled, the e-ink display shows a random cover image (family photo) instead of Bitcoin data. The web dashboard remains unaffected. Images rotate every 2 hours."),
+            "description": t.get("opsec_mode_enabled_desc", "When enabled, the e-ink display shows a random cover image (family photo) instead of Bitcoin data. The web dashboard remains unaffected. A new random image is shown on every new block."),
             "default": False,
             "category": "opsec"
         },

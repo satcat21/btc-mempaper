@@ -660,7 +660,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         
         # In-memory image cache for instant web serving (avoids disk I/O)
         self._cached_web_image_base64 = None  # Ready-to-emit data URI string
-        self._cached_eink_image = None  # PIL Image for e-ink (avoids disk read-back)
 
         # Data-at-rest sealing against a Tang server on the LAN.
         #
@@ -1164,6 +1163,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         """Return the pre-render compatibility signature for layout-sensitive settings."""
         return {
             "prioritize_large_scaled_meme": bool(self.config.get("prioritize_large_scaled_meme", False)),
+            # OPSec decides which of two unrelated pictures the e-ink half of a
+            # pre-render holds: the dashboard, or a cover photo carrying no
+            # block data at all. Neither can be turned into the other, so a
+            # pre-render is only usable under the setting it was drawn for.
+            "opsec_mode_enabled": bool(self.config.get("opsec_mode_enabled", False)),
         }
     
     def _init_api_clients(self):
@@ -1393,7 +1397,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             # Cache in RAM for instant web serving, save to disk for persistence
             self._cache_web_image(web_img)
-            self._cached_eink_image = eink_img
             self._save_images_to_disk(web_img, eink_img)
 
             # Update cache state
@@ -1751,7 +1754,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
             # Cache placeholder in RAM and save to disk
             self._cache_web_image(img)
-            self._cached_eink_image = img
             self._save_images_to_disk(img, img)
 
             print("💾 Created informative placeholder images for instant startup")
@@ -2338,6 +2340,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"🔒 OPSec mode {'enabled' if opsec_enabled else 'disabled'} — refreshing e-ink only...")
             self.config = new_config
             self.image_renderer = ImageRenderer(self.config, self.translations)
+            # The waiting pre-render shows the other mode. Dropping it here,
+            # rather than leaving the next block to notice the mismatch, keeps
+            # the full re-render off the moment the block lands.
+            self._invalidate_prerender()
             threading.Thread(
                 target=self._refresh_eink_for_opsec_toggle,
                 args=(opsec_enabled,),
@@ -2594,7 +2600,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
                 # Cache in RAM and save to disk in background
                 self._cache_web_image(web_img)
-                self._cached_eink_image = eink_img
                 if eink_img is not None:
                     self._write_eink_image(eink_img)
                 self._save_images_to_disk(web_img, None)  # eink already saved above
@@ -2655,38 +2660,39 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
     def _refresh_eink_for_opsec_toggle(self, opsec_enabled):
         """
-        Fast e-ink-only refresh when opsec mode is toggled.
-        - Enabled:  renders the opsec cover image and pushes it to the display.
-        - Disabled: converts the existing web image to 7-color e-ink format and
-                    pushes it — no API calls, no web image regeneration.
+        Refresh the panel alone when opsec mode is toggled.
+
+        - Enabled:  draws a cover photo and pushes it.
+        - Disabled: re-renders the dashboard for the panel.
+
+        Either way the web image is left alone: it shows the real data in both
+        modes, and no block has arrived to change what it says.
         """
         if not self.e_ink_enabled:
             print("🖥️ E-ink not connected — skipping opsec display refresh")
             return
 
         try:
-            if opsec_enabled:
-                # Render a fresh opsec cover image
-                eink_img = self.image_renderer.render_opsec_eink_image()
-                if eink_img is None:
-                    print("⚠️ No opsec image available — falling back to full regeneration")
-                    if self.image_is_current and self.current_block_height and self.current_block_hash:
-                        self._regenerate_image_with_cached_meme()
-                    return
-                print("🔒 OPSec e-ink image rendered")
-            else:
-                # OPSec disabled: re-render the full dashboard through the normal e-ink
-                # pipeline. Converting the web image with convert_to_7color gives wrong
-                # colors because the web image was rendered for a full RGB display.
+            if not opsec_enabled:
+                # The dashboard goes back through the normal e-ink pipeline.
+                # Converting the web image with convert_to_7color instead gives
+                # wrong colors, because that image was rendered for a full RGB
+                # display. That call saves the image, pushes it to the panel and
+                # rebuilds the pre-render, so there is nothing left to do here.
                 print("🔓 OPSec disabled — re-rendering dashboard for e-ink")
                 if self.current_block_height and self.current_block_hash:
                     threading.Thread(
                         target=self._regenerate_image_with_cached_meme,
                         daemon=True
                     ).start()
-                return  # _regenerate_image_with_cached_meme handles save + display push
+                return
 
-            # Save the new e-ink image (only reached for the opsec-enabled path)
+            # With no cover to show this comes back blank rather than None.
+            # Putting the dashboard back would be the one thing OPSec is on to
+            # prevent, so an empty cover folder leaves the panel blank.
+            eink_img = self.image_renderer.render_opsec_eink_image()
+            print("🔒 OPSec e-ink image rendered")
+
             self._write_eink_image(eink_img)
 
             # Display on e-Paper in background thread
@@ -2695,6 +2701,10 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                 args=(self._eink_worker_path(), self.current_block_height, self.current_block_hash),
                 daemon=True
             ).start()
+
+            # Rebuild the next-block image for the mode now in force, so the
+            # block is served from the cache instead of waiting on a render.
+            threading.Thread(target=self._prerender_next_block, daemon=True).start()
 
             # Notify web clients so the UI can reflect the opsec state change
             self.socketio.emit('image_updated', {
@@ -3247,12 +3257,12 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self.image_renderer.patch_hash_frame_on_image(web_img_patched, block_hash, web_quality=True)
 
         eink_img_patched = None
-        if self.e_ink_enabled:
-            if self.config.get("opsec_mode_enabled", False):
-                # OPSec active: always show a fresh opsec cover, not the pre-rendered dashboard
-                eink_img_patched = self.image_renderer.render_opsec_eink_image()
-            elif pr['eink_img'] is not None:
-                eink_img_patched = pr['eink_img'].copy()
+        if self.e_ink_enabled and pr['eink_img'] is not None:
+            eink_img_patched = pr['eink_img'].copy()
+            # Under OPSec that picture is a cover photo. It carries no hash
+            # frame to bring up to date, and drawing one would print the block
+            # height on the image that is there to keep it off the panel.
+            if not self.config.get("opsec_mode_enabled", False):
                 self.image_renderer._apply_layout_settings()
                 self.image_renderer.patch_hash_frame_on_image(eink_img_patched, block_hash, web_quality=False)
 
@@ -3261,7 +3271,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             self._cache_web_image(web_img_patched)
         else:
             self._cached_web_image_base64 = pr['web_base64']
-        self._cached_eink_image = eink_img_patched or pr['eink_img']
         self.current_meme_path = pr['meme_path']
         self.displayed_info_blocks = pr['displayed_blocks']
 
@@ -3380,7 +3389,6 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         try:
             # Cache web image in RAM for instant serving to web clients
             self._cache_web_image(web_img)
-            self._cached_eink_image = eink_img
             # E-ink display subprocess needs file on disk — save synchronously
             if eink_img is not None:
                 self._write_eink_image(eink_img)
