@@ -9,6 +9,7 @@ import time
 from typing import List, Optional
 
 from managers.secure_cache_manager import SecureCacheManager
+from utils.privacy_utils import BitcoinPrivacyMasker
 
 _shared_cache_manager = None
 _shared_cache_manager_lock = threading.Lock()
@@ -79,7 +80,7 @@ class AsyncAddressCacheManager:
         }
         
         self._save_cache()
-        print(f"💾 Cached {len(addresses)} addresses for {cache_key[:20]}...")
+        print(f"💾 Cached {len(addresses)} addresses for {BitcoinPrivacyMasker.mask_text(cache_key)}")
     
     def invalidate_cache(self, pattern: str = None):
         """

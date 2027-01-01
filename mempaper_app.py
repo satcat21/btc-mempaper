@@ -36,6 +36,7 @@ from lib.mempool_api import MempoolAPI
 from lib.image_renderer import ImageRenderer
 from utils.translations import translations
 from managers.config_manager import ConfigManager
+from utils.privacy_utils import BitcoinPrivacyMasker
 from utils.technical_config import TechnicalConfig
 from utils.tor_recovery import tor_recovery
 from utils.retired_cron import remove_retired_entries
@@ -1336,7 +1337,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             async_cache = get_async_cache_manager()
 
             for address in removed_addresses:
-                print(f"   🗑️ Cleaning cache for: {address[:20]}...")
+                print(f"   🗑️ Cleaning cache for: {BitcoinPrivacyMasker.mask_address(address)}")
                 async_cache.invalidate_cache(address[:20])
                 cleared = True
         except ImportError:

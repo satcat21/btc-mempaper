@@ -26,6 +26,7 @@ import os
 import time
 import threading
 from lib.mempool_api import MempoolAPI
+from utils.privacy_utils import BitcoinPrivacyMasker
 from typing import Dict, List, Optional
 
 try:
@@ -285,7 +286,7 @@ class BlockRewardCache:
                     heights.append(height)
                     print(f"🎯 Found coinbase transaction at height {height}: {tx['txid']}")
         except Exception as e:
-            print(f"❌ Error scanning address history for {name}: {e}")
+            print(f"❌ Error scanning address history for {name}: {BitcoinPrivacyMasker.mask_text(str(e))}")
             return None
         print(f"✅ Scan complete: {len(heights)} coinbase transactions found for {name}")
         return heights
@@ -417,10 +418,10 @@ class BlockRewardCache:
             if address in self.cache_data["addresses"]:
                 del self.cache_data["addresses"][address]
                 self._save_cache()
-                print(f"🗑️ Removed address {address} from block reward cache")
+                print(f"🗑️ Removed address {self._crop_address_for_log(address)} from block reward cache")
                 return True
             else:
-                print(f"⚠️ Address {address} not found in cache")
+                print(f"⚠️ Address {self._crop_address_for_log(address)} not found in cache")
                 return False
     
     def update_monitored_addresses(self, addresses: List[str]) -> bool:

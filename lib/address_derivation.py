@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Dict, List, Tuple, Optional
 import struct
+from utils.privacy_utils import BitcoinPrivacyMasker
 
 
 # secp256k1
@@ -512,7 +513,7 @@ class AddressDerivation:
             return addresses
 
         except Exception as e:
-            print(f"❌ Error deriving addresses from {extended_key[:20]}...: {e}")
+            print(f"❌ Error deriving addresses from {BitcoinPrivacyMasker.mask_xpub(extended_key)}: {e}")
             return []
     
     def derive_addresses_range(self, extended_key: str, start_index: int, end_index: int,
