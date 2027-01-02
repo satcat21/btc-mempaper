@@ -187,7 +187,8 @@ def render_hotspot_screen(ssid, password, portal_url, config):
          [(f'SSID: {ssid}', f_data, _TEXT),
           (_password_line(f_mono, password, width - pad * 2), f_mono, _MUTED)]),
         (portal_url, '[2] Open setup page',
-         [(portal_url.split('?')[0], f_mono, _TEXT)]),
+         [(portal_url.split('?')[0], f_mono, _TEXT),
+          ('No internet is normal: stay connected', f_data, _MUTED)]),
     )
     section_height = (height - y - pad) // 2
     for data, step, lines in sections:
@@ -240,7 +241,8 @@ def stamp_qr_codes_on_image(base_img, ssid, password, portal_url, config):
          [(f'SSID: {ssid}', _TEXT),
           (_password_line(f_mono, password, width // 2 - pad * 2), _MUTED)]),
         (3 * width // 4, '2. Open setup page', portal_url,
-         [(portal_url.split('?')[0], _TEXT)]),
+         [(portal_url.split('?')[0], _TEXT),
+          ('No internet is normal', _MUTED)]),
     )
     for cx, label, data, lines in columns:
         _centered(draw, cx, label_y, label, f_label, _TEXT)

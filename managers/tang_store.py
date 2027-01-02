@@ -453,12 +453,18 @@ class TangStore:
         if self.is_ready() or self.unlock():
             result['unsealed'] = [path for path in paths if self.unmigrate_path(path) == 'unsealed']
         elif discard:
-            result['deleted'] = [path for path in paths if self._remove_if_sealed(path)]
+            result['deleted'] = self.discard_sealed(root)
         else:
             raise TangLocked(self._reason
                              or 'Tang server unreachable; cannot unseal to disable')
         self.discard_key()
         return result
+
+    def discard_sealed(self, root=None):
+        """Delete every sealed file and the key. Returns the deleted paths."""
+        deleted = [path for path, _ in sealed_targets(root) if self._remove_if_sealed(path)]
+        self.discard_key()
+        return deleted
 
     def _remove_if_sealed(self, path):
         """Delete a file that is sealed. Returns whether it was deleted.

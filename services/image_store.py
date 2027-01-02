@@ -59,6 +59,9 @@ def _write_ram_copy(data):
 class ImageStoreMixin:
     """Keeping, sealing and sending the rendered images."""
 
+    # The stored e-ink image was due while it could not be unsealed.
+    _eink_push_owed = False
+
     def _write_rendered_image(self, pil_image, path, **save_kwargs):
         """Encode a rendered image and persist it, sealed when Tang is on.
 
@@ -109,16 +112,21 @@ class ImageStoreMixin:
         if not self._sealing_active() or not _EINK_RAM_PATH:
             return self.current_eink_image_path
         if not os.path.exists(_EINK_RAM_PATH):
-            data = self.tang_store.read_file(self.current_eink_image_path)
-            if not data:
+            if not (data := self.tang_store.read_file(self.current_eink_image_path)):
                 return self.current_eink_image_path
             _write_ram_copy(data)
         return _EINK_RAM_PATH
 
     def _push_eink_image(self):
-        """Show the stored e-ink image on the panel."""
-        self._display_on_epaper_async(self._eink_worker_path(),
-                                      self.current_block_height, self.current_block_hash)
+        """Show the stored e-ink image on the panel, or once it can be unsealed."""
+        try:
+            path = self._eink_worker_path()
+        except TangLocked:
+            self._eink_push_owed = True
+            self._log_tang_locked_once('e-ink image not shown')
+            return
+        self._eink_push_owed = False
+        self._display_on_epaper_async(path, self.current_block_height, self.current_block_hash)
 
     def _cache_web_image(self, img):
         """Keep the web image in RAM, ready to send.
@@ -134,8 +142,7 @@ class ImageStoreMixin:
         """The web image as a data URI, or None if there is none yet."""
         if not self._cached_web_image_base64:
             # After a restart, before anything has been rendered.
-            png = self._read_rendered_image(self.current_image_path)
-            if png:
+            if png := self._read_rendered_image(self.current_image_path):
                 self._cached_web_image_base64 = _data_uri(png)
         return self._cached_web_image_base64
 

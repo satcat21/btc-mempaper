@@ -316,6 +316,8 @@ If the device is already in hotspot/setup mode (for example its stored Wi-Fi is 
 - Donation history and webhook URLs
 - Mempool authentication
 
+If the data is sealed with Tang and the server cannot be reached, the reset deletes the sealed files and turns Tang off. Nobody can add an admin in that state without resetting first.
+
 The device stays in setup mode so you can reconfigure Wi-Fi and create a new admin account.
 
 ##### Option C -- Power-cycle factory reset

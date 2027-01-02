@@ -42,6 +42,17 @@ _USER_DATA_FILES = ('cache/donations.json',
                     'valid_blocks_count.json')
 
 
+def _portal_redirects(web_port):
+    """(from port, to port) of the connections that stay on the device.
+
+    Web requests go to the app, which answers with the setup page. Encrypted
+    ones cannot be answered without a certificate. They go to a port nothing
+    listens on, so that the kernel refuses them at once: phones then rely on
+    the plain request, and the app does not spend time on them.
+    """
+    return (80, web_port), (443, 443)
+
+
 def _remove_user_data(config):
     for key in _RESET_KEYS:
         config.pop(key, None)
@@ -431,16 +442,34 @@ class WifiHotspotMixin:
             pass
         return payload
 
+    def _discard_sealed_data(self):
+        """Delete the sealed files and their key, and switch Tang off.
+
+        For a reset while the Tang server is away. Nothing is unsealed, even if
+        the server answers by now: whoever sets the device up next must not get
+        the data of the previous owner.
+        """
+        if self.tang_store is None or not self.tang_store.is_enabled():
+            return
+        deleted = self.tang_store.discard_sealed()
+        for config in (self.config, self.config_manager.config):
+            config['tang_enabled'] = False
+        print(f'🧹 Deleted {len(deleted)} sealed file(s) and the sealed key; Tang is off')
+
     def _perform_user_data_reset(self):
         """Clear admin credentials and all sensitive user data.
 
         Called from the setup-page reset button and from the multi-power-cycle
         factory reset path.
         """
+        if not self.config_manager._sensitive_loaded:
+            self._discard_sealed_data()
         full_cfg = self.config_manager.get_current_config()
         removed = [k for k in _RESET_KEYS + _RESET_TABLES if k in full_cfg]
         _remove_user_data(full_cfg)
-        if not self.config_manager.secure_manager.save_secure_config(full_cfg):
+        if self.config_manager.secure_manager.save_secure_config(full_cfg):
+            self.config_manager._sensitive_loaded = True
+        else:
             print('❌ Failed to persist cleared admin credentials to disk — '
                   'device will still show as configured after reboot!')
         _remove_user_data(self.config)
@@ -829,7 +858,7 @@ class WifiHotspotMixin:
             self._nmcli(['device', 'set', interface, 'managed', 'yes'])
             return False
 
-        # Redirect port 80/443 → Flask port so captive-portal probes
+        # Redirect port 80 → Flask port so captive-portal probes
         # (which hit port 80) actually reach our /generate_204 handler.
         self._add_captive_portal_redirect(interface)
 
@@ -876,7 +905,7 @@ class WifiHotspotMixin:
 
     def _add_captive_portal_redirect(self, interface):
         """Add iptables rules for the captive portal:
-          - PREROUTING REDIRECT: port 80/443 → Flask port (captive-portal probes)
+          - PREROUTING REDIRECT: see _portal_redirects()
           - INPUT ACCEPT: DHCP (UDP 67), DNS (UDP 53), Flask port (TCP)
             (belt+suspenders when nftables service is active with policy drop)
         """
@@ -891,12 +920,12 @@ class WifiHotspotMixin:
                             '-i', interface, '-p', proto, '--dport', str(dport),
                             '-j', 'ACCEPT'],
                            f'iptables INPUT accept {proto}/{dport}')
-        for src_port in (80, 443):
+        for src_port, to_port in _portal_redirects(port):
             _run_reporting(['sudo', 'iptables', '-t', 'nat', '-A', 'PREROUTING',
                             '-i', interface, '-p', 'tcp', '--dport', str(src_port),
-                            '-j', 'REDIRECT', '--to-port', str(port)],
-                           f'iptables redirect {src_port}→{port}')
-        print(f"🔀 Captive-portal redirect: ports 80/443 → {port}, INPUT accept {port}")
+                            '-j', 'REDIRECT', '--to-port', str(to_port)],
+                           f'iptables redirect {src_port}→{to_port}')
+        print(f"🔀 Captive-portal redirect: port 80 → {port}, 443 refused, INPUT accept {port}")
 
         # On Debian Trixie, the default nftables ruleset uses an 'inet filter input'
         # chain (NOT the iptables-nft 'ip filter' chain) with policy drop.  The two
@@ -943,10 +972,10 @@ class WifiHotspotMixin:
                 _delete_rule(['sudo', 'iptables', '-t', 'filter', '-D', 'INPUT',
                               '-i', interface, '-p', proto, '--dport', str(dport),
                               '-j', 'ACCEPT'])
-            for src_port in (80, 443):
+            for src_port, to_port in _portal_redirects(port):
                 _delete_rule(['sudo', 'iptables', '-t', 'nat', '-D', 'PREROUTING',
                               '-i', interface, '-p', 'tcp', '--dport', str(src_port),
-                              '-j', 'REDIRECT', '--to-port', str(port)])
+                              '-j', 'REDIRECT', '--to-port', str(to_port)])
         else:
             print('⚠️ Captive-portal redirect cleanup skipped — no WiFi interface found')
 

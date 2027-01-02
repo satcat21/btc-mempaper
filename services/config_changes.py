@@ -319,7 +319,7 @@ class ConfigChangeMixin:
 
             self._write_eink_image(eink_img)
 
-            self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
+            self._push_eink_image()
 
             # Rebuild the next-block image for the mode now in force, so the
             # block is served from the cache instead of waiting on a render.

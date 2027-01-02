@@ -203,7 +203,7 @@ def setup_wifi_page(self):
 # "Sign in to WiFi network" popup on Android, iOS, and Windows.
 #
 # Combined with the wildcard dnsmasq (all DNS → hotspot IP) and
-# iptables port redirect (80/443 → Flask), this mirrors the proven
+# iptables port redirect (80 → Flask), this mirrors the proven
 # approach used by Bitaxe AxeOS / ESP-IDF captive portals.
 #
 # Previous approach returned 204/success for Android probes to
@@ -223,11 +223,12 @@ def _absolute_setup_url(self):
     back to /setup instead of actually being served — the page
     renders with no CSS/JS. An absolute URL corrects the browser's
     host immediately so assets load normally afterward.
+
+    The address is not looked up: a phone sends dozens of requests right after
+    joining, and it only offers the setup page if its own check among them is
+    answered in time.
     """
-    interface = self._detect_wifi_interface()
-    hotspot_ip = self._get_hotspot_ip(interface)
-    port = self._get_web_port()
-    return f'http://{hotspot_ip}:{port}/setup'
+    return f'http://{self._HOTSPOT_IP}:{self._get_web_port()}/setup'
 
 
 @routes.route('/generate_204')
@@ -369,12 +370,21 @@ def setup_wifi_status(self):
     })
 
 
+def _admin_exists(self):
+    """Whether there is an admin. True also while the users cannot be read.
+
+    A sealed user list looks empty until the Tang server answers, and must not
+    let anyone on the hotspot add an admin to a configured device.
+    """
+    return (not self.config_manager._sensitive_loaded
+            or self.auth_manager.password_manager.is_password_set())
+
+
 @routes.route('/api/setup/admin_needed', methods=['GET'])
 def setup_admin_needed(self):
     """Return whether first-time admin creation is still required.
     Safe to call at any time — never exposes credentials."""
-    needed = not self.auth_manager.password_manager.is_password_set()
-    return jsonify({'success': True, 'admin_needed': needed})
+    return jsonify({'success': True, 'admin_needed': not _admin_exists(self)})
 
 
 @routes.route('/api/setup/create_admin', methods=['POST'])
@@ -385,7 +395,7 @@ def setup_create_admin(self):
         return jsonify({'success': False, 'message': 'Setup mode is not active'}), 403
 
     # Hard guard: refuse if any user already exists.
-    if self.auth_manager.password_manager.is_password_set():
+    if _admin_exists(self):
         return jsonify({
             'success': False,
             'message': 'Admin user already configured — use the settings page to manage users.',

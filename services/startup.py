@@ -167,7 +167,7 @@ class StartupMixin:
             print(f"⚠️ Background initialization failed: {e}")
             if self.socketio:
                 self.socketio.emit('background_error', {
-                    'message': f'Background processing failed: {e}',
+                    'message': str(e),
                     'timestamp': time.time()
                 })
 

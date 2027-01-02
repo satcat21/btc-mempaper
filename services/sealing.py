@@ -89,6 +89,11 @@ class SealingMixin:
             self._load_donations()
         except Exception as e:
             print(f"⚠️ Tang: could not reload donations: {e}")
+        # While the screen for a completed Wi-Fi setup is up, the image drawn
+        # after it takes over the panel.
+        if self._eink_push_owed and not self._onboarding_connected_active:
+            self._push_eink_image()
+        self._emit_new_image()
 
     def _log_tang_locked_once(self, what):
         """Report a skipped sealed write once per kind, until the store unlocks.
