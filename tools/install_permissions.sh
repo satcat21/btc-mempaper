@@ -141,9 +141,9 @@ detail "✅ Helper files written: ${ROOT_LIB}"
 
 # verify_release.py checks signatures with gpgv.
 if ! command -v gpgv >/dev/null 2>&1; then
-    echo "📦  Installing gpgv for release verification..."
+    echo "📦 Installing gpgv to check release signatures..."
     apt-get install -y gpgv >/dev/null 2>&1 \
-        || echo "⚠️  Could not install gpgv — web updates cannot refresh these helpers without it"
+        || echo "⚠️  Could not install gpgv. Without it, updates cannot renew the helper scripts"
 fi
 
 # The login banner runs in every admin's shell, so it must not be a file the
@@ -226,14 +226,12 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$APT_REQ"
 
 if [ ${#PKGS[@]} -eq 0 ]; then
-    echo "No packages listed in apt-requirements.txt — nothing to install."
+    echo "apt-requirements.txt lists no packages, nothing to install."
     exit 0
 fi
 
 if [ "$APPLY_PINS" -eq 0 ]; then
-    echo "ℹ️  Version pins are declared for ${PINS_TARGET}; this device runs ${OS_CODENAME}."
-    echo "    Installing the same ${#PKGS[@]} packages unpinned — those versions do not"
-    echo "    exist in this archive. Re-pin apt-requirements.txt for ${OS_CODENAME} to change that."
+    echo "ℹ️  The fixed package versions are for Debian ${PINS_TARGET}. This device runs ${OS_CODENAME}, so the versions it offers are used"
 fi
 
 # '${Status}' is "want error state". Only the state says whether the files are
@@ -296,12 +294,9 @@ _apply_holds() {
                 # The pin was asked for and did not take - the version is not in
                 # the archive, or the install failed. Holding here would freeze
                 # the package at a version *nothing declares*, silently cutting
-                # it off from Debian's security updates while this function
-                # printed "📌 Pinned (held)" and looked like it had worked. It is
-                # the reason a device could sit for months on a version no
-                # release ever asked for. Leave it floating and say so instead:
-                # an unreachable pin is a declaration to fix, not a state to
-                # freeze. Release a hold left behind by an earlier run for the
+                # it off from Debian's security updates. Leave it floating and
+                # say so instead: an unreachable pin is a declaration to fix,
+                # not a state to freeze. Release a hold left behind by an earlier run for the
                 # same reason - that hold is the frozen state, and this is the
                 # only place that can undo it.
                 unsatisfied+=("$p")
@@ -315,20 +310,19 @@ _apply_holds() {
     done
     if [ ${#to_hold[@]} -gt 0 ]; then
         apt-mark hold "${to_hold[@]}" >/dev/null 2>&1 \
-            && echo "📌 Pinned (held): ${to_hold[*]}" \
-            || echo "⚠️  Could not hold: ${to_hold[*]}" >&2
+            && echo "📌 Kept at the required version: ${to_hold[*]}" \
+            || echo "⚠️  Could not keep at the required version: ${to_hold[*]}" >&2
     fi
     if [ ${#to_release[@]} -gt 0 ]; then
         apt-mark unhold "${to_release[@]}" >/dev/null 2>&1 \
-            && echo "🔓 Pin removed, now floating: ${to_release[*]}" \
-            || echo "⚠️  Could not unhold: ${to_release[*]}" >&2
+            && echo "🔓 No longer kept at a fixed version: ${to_release[*]}" \
+            || echo "⚠️  Could not release from a fixed version: ${to_release[*]}" >&2
     fi
     if [ ${#unsatisfied[@]} -gt 0 ]; then
-        echo "⚠️  Declared version not installed — left floating, NOT held:" >&2
         for p in "${unsatisfied[@]}"; do
-            echo "      $p wants ${WANT_VERSION[$p]}, has ${have[$p]}" >&2
+            echo "⚠️  $p should be at version ${WANT_VERSION[$p]}, but ${have[$p]} is installed. It can change with upgrades" >&2
         done
-        echo "    Check the version exists in this suite: apt-cache madison <package>" >&2
+        echo "ℹ️  Available versions: apt-cache madison <package>" >&2
     fi
     return 0
 }
@@ -351,13 +345,13 @@ for p in "${!WANT_VERSION[@]}"; do
     [ "$(_installed_version "$p")" = "${WANT_VERSION[$p]}" ] || { NEED_PIN_CHECK=1; break; }
 done
 if [ "$NEED_PIN_CHECK" -eq 1 ]; then
-    apt-get update || echo "⚠️  apt-get update failed — continuing with the cached index" >&2
+    apt-get update || echo "⚠️  Could not refresh the package list, continuing with the last one" >&2
     INDEX_FRESH=1
     for p in "${!WANT_VERSION[@]}"; do
         if ! apt-cache madison "$p" 2>/dev/null \
                 | awk -F'|' '{gsub(/ /, "", $2); print $2}' | grep -qxF "${WANT_VERSION[$p]}"; then
-            echo "⚠️  $p=${WANT_VERSION[$p]} is no longer in the archive — left unpinned." >&2
-            echo "    Update its line in apt-requirements.txt: apt-cache madison $p" >&2
+            echo "⚠️  $p=${WANT_VERSION[$p]} is no longer available, so no fixed version is used" >&2
+            echo "ℹ️  Available versions: apt-cache madison $p" >&2
             unset 'WANT_VERSION[$p]'
         fi
     done
@@ -379,31 +373,31 @@ for p in "${PKGS[@]}"; do
 done
 
 if [ ${#DRIFTED[@]} -gt 0 ]; then
-    echo "Pinned but at another version: ${DRIFTED[*]}"
+    echo "ℹ️  Not at the required version: ${DRIFTED[*]}"
     # Unhold first: a held package cannot be changed at all, and these are
     # precisely the packages this script holds itself on the way out.
     apt-mark unhold "${DRIFTED[@]}" >/dev/null 2>&1 || true
     if [ "$INDEX_FRESH" -eq 0 ]; then
-        apt-get update || echo "⚠️  apt-get update failed — continuing with the cached index" >&2
+        apt-get update || echo "⚠️  Could not refresh the package list, continuing with the last one" >&2
         INDEX_FRESH=1
     fi
     for p in "${DRIFTED[@]}"; do
         # --allow-downgrades because a pin may point backwards: that is the
         # entire purpose of pinning a version that a later upgrade moved past.
         apt-get install -y --allow-downgrades "$(_spec "$p")" \
-            || echo "❌ could not pin $p to ${WANT_VERSION[$p]} (is that version in the archive?)" >&2
+            || echo "❌ Could not install $p in version ${WANT_VERSION[$p]}" >&2
     done
 fi
 
 mapfile -t MISSING < <(_missing "${PKGS[@]}")
 if [ ${#MISSING[@]} -eq 0 ]; then
     if [ ${#DRIFTED[@]} -eq 0 ]; then
-        echo "All ${#PKGS[@]} declared packages already installed — nothing to do."
+        echo "✅ All ${#PKGS[@]} system packages mempaper needs are already installed"
     fi
     _apply_holds
     exit $?
 fi
-echo "Missing: ${MISSING[*]}"
+echo "ℹ️  Not installed yet: ${MISSING[*]}"
 
 # A package on hold cannot be installed. apt-mark hold pins a package in its
 # current state, and when that state is "not installed" apt refuses to change it
@@ -424,16 +418,14 @@ for p in "${MISSING[@]}"; do
 done
 
 if [ ${#BLOCKED[@]} -gt 0 ]; then
-    echo "⚠️  On hold and not installed, so apt cannot install: ${BLOCKED[*]}" >&2
-    echo "    Release and install with:" >&2
+    echo "⚠️  Blocked by an apt hold, so they cannot be installed: ${BLOCKED[*]}" >&2
+    echo "    To install them, run over SSH:" >&2
     echo "      sudo apt-mark unhold ${BLOCKED[*]}" >&2
     echo "      sudo apt-get install -y ${BLOCKED[*]}" >&2
-    echo "    Re-hold afterwards only if the package is a Python metapackage" >&2
-    echo "    whose minor version you are pinning." >&2
 fi
 
 if [ ${#INSTALLABLE[@]} -eq 0 ]; then
-    echo "Nothing installable — every missing package is on hold." >&2
+    echo "❌ Nothing installed, because every missing package is blocked by an apt hold" >&2
     exit 1
 fi
 MISSING=("${INSTALLABLE[@]}")
@@ -443,7 +435,7 @@ MISSING=("${INSTALLABLE[@]}")
 # otherwise abort the entire batch below - which is exactly how a device ends up
 # running a release whose declared dependencies were never installed.
 if [ "$INDEX_FRESH" -eq 0 ]; then
-    apt-get update || echo "⚠️  apt-get update failed — continuing with the cached index" >&2
+    apt-get update || echo "⚠️  Could not refresh the package list, continuing with the last one" >&2
 fi
 
 # Batch first: it resolves shared dependencies in one pass and is far faster on a
@@ -457,9 +449,9 @@ fi
 SPECS=()
 for p in "${MISSING[@]}"; do SPECS+=("$(_spec "$p")"); done
 if ! apt-get install -y --no-upgrade "${SPECS[@]}"; then
-    echo "⚠️  Batch install failed — retrying each package individually" >&2
+    echo "⚠️  Installing them together failed, trying one at a time" >&2
     for p in "${MISSING[@]}"; do
-        apt-get install -y --no-upgrade "$(_spec "$p")" || echo "❌ failed: $p" >&2
+        apt-get install -y --no-upgrade "$(_spec "$p")" || echo "❌ Could not install $p" >&2
     done
 fi
 
@@ -473,9 +465,9 @@ mapfile -t STILL_MISSING < <(_missing "${MISSING[@]}")
 _apply_holds
 if [ ${#STILL_MISSING[@]} -gt 0 ] || [ ${#BLOCKED[@]} -gt 0 ]; then
     [ ${#STILL_MISSING[@]} -gt 0 ] \
-        && echo "❌ Still missing after install: ${STILL_MISSING[*]}" >&2
+        && echo "❌ Still not installed: ${STILL_MISSING[*]}" >&2
     [ ${#BLOCKED[@]} -gt 0 ] \
-        && echo "❌ Not attempted (on hold): ${BLOCKED[*]}" >&2
+        && echo "❌ Blocked by an apt hold: ${BLOCKED[*]}" >&2
     exit 1
 fi
 echo "✅ Installed: ${MISSING[*]}"

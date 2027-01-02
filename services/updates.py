@@ -317,7 +317,7 @@ class UpdateSchedulerMixin:
 
         if apt_deps_changed and os.path.exists(os.path.join(PROJECT_ROOT, 'apt-requirements.txt')):
             with _apt_mounts():
-                run_apt_step('reconcile')
+                _reconcile_packages()
 
         installed = not deps_changed or _install_requirements()
         if not installed:
@@ -397,8 +397,7 @@ def _reconcile_packages():
         return
     code, lines = _apt_step('reconcile')
     if code != 0:
-        print("⚠️ Auto-update: declared packages could not be "
-              "reconciled after the upgrade")
+        print("⚠️ Auto-update: some system packages mempaper needs could not be installed")
     for line in lines:
         if line.startswith(('📌', '🔓', '⚠️', '❌')):
             _print_indented(line)

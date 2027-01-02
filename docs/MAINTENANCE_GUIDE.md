@@ -143,7 +143,7 @@ git stash list >/dev/null && git status --short apt-requirements.txt   # start c
 sed -i 's/^\([A-Za-z0-9][A-Za-z0-9+.-]*\)=[^[:space:]#]*/\1/' apt-requirements.txt
 
 # Releases every hold, because nothing declares a version any more.
-sudo /usr/local/bin/mempaper-apt-install        # prints "🔓 Pin removed, now floating: …"
+sudo /usr/local/bin/mempaper-apt-install        # prints "🔓 No longer kept at a fixed version: …"
 apt-mark showhold                               # expect only python3/-dev/-venv
 ```
 

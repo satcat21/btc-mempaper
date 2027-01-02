@@ -1,7 +1,7 @@
 """System packages: dependency status, system update and full upgrade.
 """
-from flask import jsonify
-from services.system_upgrade import FullUpgrade, upgrade_preview
+from flask import jsonify, request
+from services.system_upgrade import FullUpgrade, preview_is_ready, upgrade_preview
 from utils.session_emit import emit_to_sessions
 from utils.errors import safe_error
 from utils.route_group import RouteGroup, signed_in
@@ -34,16 +34,22 @@ def start_upgrade_preview(self):
     will wait for one HTTP response. So this returns at once and emits
     `upgrade_preview_done` when apt is done. A second click while one is
     running joins it rather than starting another simulation.
+
+    The settings page calls this with ?prepare=1 when it opens, so that the
+    answer is usually there before anyone asks.
     """
+    prepare = request.args.get('prepare') == '1'
     if _busy(self):
         return jsonify({'success': False, 'message': 'An update is already in progress'}), 409
     if self._preview_running:
         return jsonify({'success': True, 'message': 'Preview already running'})
+    if prepare and preview_is_ready():
+        return jsonify({'success': True, 'message': 'Preview is ready'})
+    self._preview_running = True
 
     def _run():
-        self._preview_running = True
         try:
-            payload = upgrade_preview()
+            payload = upgrade_preview(low_priority=prepare)
         except Exception as exc:
             payload = {'success': False,
                        'message': safe_error(exc, 'Could not simulate the full upgrade')}

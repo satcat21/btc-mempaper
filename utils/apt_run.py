@@ -8,6 +8,8 @@ from utils.apt_requirements import package_names, parse_apt_requirements
 from utils.errors import safe_error
 from utils.mounts import remount_readonly
 from utils.paths import PROJECT_ROOT
+from utils.script_messages import translate_script_line
+import contextlib
 import os
 import re
 import subprocess
@@ -150,6 +152,26 @@ def run_apt_step(step, say=None):
     return _follow_apt_step(step, unit, say)
 
 
+def package_list_time():
+    """When the package list was last refreshed, as a timestamp, or None.
+
+    apt leaves the list alone if nothing is new, so the traces of a refresh
+    count as well: the stamp of Debian's daily job and the last 'update' step
+    here. apt-get update also reports success without a network, but then its
+    log has 'Err:' lines.
+    """
+    times = []
+    for path in ('/var/lib/apt/lists', '/var/lib/apt/periodic/update-stamp',
+                 '/var/lib/apt/periodic/update-success-stamp'):
+        with contextlib.suppress(OSError):
+            times.append(os.path.getmtime(path))
+    log = _read_text(os.path.join(APT_STATE_DIR, 'update.log'))
+    if _read_text(_apt_status_path('update')) == 'exit=0' and not re.search(r'^Err:', log, re.MULTILINE):
+        with contextlib.suppress(OSError):
+            times.append(os.path.getmtime(_apt_status_path('update')))
+    return max(times, default=None)
+
+
 def _start_apt_unit(unit):
     """Start the unit. False most likely on a device whose sudoers predates the grant."""
     try:
@@ -258,24 +280,22 @@ PILLOW_NATIVE_DEPS = (
 PYTHON_PINS = ('python3', 'python3-dev', 'python3-venv')
 
 
-def permissions_hint(translations, key, default, project_dir):
-    """The 'run this over SSH' line, translated and filled in.
+def permissions_hint(translations, project_dir):
+    """What to run over SSH when root's helper scripts are missing or outdated.
 
-    Two substitutions matter and neither is guessable by whoever reads it:
-
-      {path}  install.sh *moves* the repo into the service user's home, so it
-              is not under the admin's ~ and a relative path resolves elsewhere.
-      {user}  the account the grants are for — which is not the account running
-              the command. The service user is a system account with no
-              password and no sudo-group membership, and the scoped sudoers set
-              grants named commands rather than bash, so it cannot run this at
-              all. It has to be done from an account that can sudo.
+    With an absolute path, as the checkout is in the service user's home rather
+    than the admin's, and with the account the grants are for, which cannot run
+    this itself.
 
     A translation missing a placeholder is fine; one with a stray brace is not,
     so formatting failures fall back to the unformatted string rather than
     taking the update down over a message.
     """
-    text = (translations or {}).get(key) or default
+    text = (translations or {}).get(
+        'helpers_not_updated',
+        'Warning: the helper scripts do not match this version. If you want to keep this version, '
+        'run over SSH as a user that can use sudo: '
+        'cd {path} && sudo bash tools/install_permissions.sh {user}')
     try:
         return text.format(path=project_dir, user=os.environ.get('USER', 'mempaper'))
     except (KeyError, IndexError, ValueError):
@@ -294,7 +314,7 @@ _APT_SIM_ACTION = re.compile(
 )
 
 
-def simulate_dist_upgrade_detailed():
+def simulate_dist_upgrade_detailed(low_priority=False):
     """What a full upgrade would do, without doing any of it.
 
     `apt-get -s` prints one machine-readable verb per action - Inst, Conf,
@@ -326,7 +346,7 @@ def simulate_dist_upgrade_detailed():
     """
     try:
         proc = subprocess.run(
-            ['apt-get', '-s', 'dist-upgrade'],
+            [*(('nice', '-n', '19') if low_priority else ()), 'apt-get', '-s', 'dist-upgrade'],
             capture_output=True, text=True, timeout=180
         )
     except (subprocess.SubprocessError, OSError) as exc:
@@ -399,15 +419,16 @@ def clean_line(line):
     return _ANSI_RE.sub('', line).rstrip('\n').rstrip()
 
 
-def line_emitter(emit, event, phase):
+def line_emitter(emit, event, phase, language):
     """Adapt a route's socket emit into the emit(line, header=False) callback
     the helpers below take, so they stay free of event names and phase labels.
+    What the helper scripts print is shown in the user's language.
 
     'header' is added only when true, keeping the payload byte-identical to the
     ones built inline everywhere else - the page keys off its presence.
     """
     def _say(line, header=False):
-        payload = {'line': line, 'phase': phase}
+        payload = {'line': translate_script_line(line, language), 'phase': phase}
         if header:
             payload['header'] = True
         emit(event, payload)
@@ -522,12 +543,7 @@ def refresh_root_helpers(project_dir, translations, emit):
                 return True
         except (subprocess.SubprocessError, OSError) as e:
             emit(f'Warning: {e}')
-    # An absolute path and the account name: the checkout is in the service
-    # user's home, and that user cannot run this itself.
-    user = os.environ.get('USER', 'mempaper')
-    emit('Warning: helper scripts were not updated. If this version is the one you want, '
-         f'run over SSH as a user that can sudo: cd {project_dir} && '
-         f'sudo bash tools/install_permissions.sh {user}', header=True)
+    emit(permissions_hint(translations, project_dir), header=True)
     return False
 
 
@@ -571,14 +587,16 @@ def run_postinstall(wrapper, translations, emit):
 
     if changed or proc.returncode != 0:
         emit(t.get('applying_postinstall',
-                   'Applying post-install system configuration...'), header=True)
+                   'Applying system settings...'), header=True)
         for text in buffered:
             emit(text)
     else:
         emit(t.get('postinstall_unchanged',
-                   'System configuration already applied — nothing to do'), header=True)
+                   'System settings are already correct'), header=True)
     if proc.returncode != 0:
-        emit(f'Warning: post-install configuration exited {proc.returncode}', header=True)
+        emit(t.get('postinstall_failed',
+                   'Warning: not all system settings could be applied (exit code {code})')
+             .format(code=proc.returncode), header=True)
     return proc.returncode
 
 

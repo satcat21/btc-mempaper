@@ -133,13 +133,14 @@ class SoftwareUpdate:
 
     def _emitter(self, phase):
         """The say(line, header=False) callback the apt helpers take."""
-        return line_emitter(self._emit, 'update_output', phase)
+        return line_emitter(self._emit, 'update_output', phase,
+                            self.app.config.get('language', 'en'))
 
     def _say(self, phase, line, header=True):
         self._emitter(phase)(line, header=header)
 
-    def _text(self, key, default):
-        return self.app.translations.get(key, default)
+    def _text(self, key, default, **values):
+        return self.app.translations.get(key, default).format(**values)
 
     def _stream(self, phase, cmd, **kwargs):
         """Run a command, showing its output; returns the exit code."""
@@ -200,10 +201,10 @@ class SoftwareUpdate:
         restart_service()
 
     def _checkout(self):
-        self._say('git', self._text('checking_out_code', 'Checking out {tag}...').format(tag=self.tag))
+        self._say('git', self._text('checking_out_code', 'Switching to {tag}...', tag=self.tag))
         _git('reset', '--hard')
         _git('checkout', f'refs/tags/{self.tag}')
-        self._say('git', self._text('checked_out', 'Checked out {tag}').format(tag=self.tag))
+        self._say('git', self._text('checked_out', 'The files of {tag} are in place', tag=self.tag))
 
     def _upgrade_python(self):
         """Move to the Python minor this release needs, if it needs a newer one.
@@ -214,18 +215,24 @@ class SoftwareUpdate:
         required = required_python_minor()
         if required is None or sys.version_info.minor >= required:
             return
-        self._say('pip', f'Python 3.{required} required (currently 3.{sys.version_info.minor}) '
-                         f'— upgrading Python first...')
-        self._say('pip', 'This may take 20-30 minutes on Pi Zero 1 WH (compiling from source).',
-                  header=False)
+        self._say('pip', self._text(
+            'python_upgrade_start', 'This release needs Python 3.{required}, installed is 3.{current}. '
+            'Python is upgraded first...', required=required, current=sys.version_info.minor))
+        self._say('pip', self._text(
+            'python_upgrade_time', 'All Python packages are installed again, '
+            'which takes 20 to 30 minutes on a Pi Zero.'), header=False)
         try:
             code = self._stream('pip', ['sudo', PYTHON_UPGRADE_WRAPPER])
         except Exception as e:
-            self._abort(f'Python upgrade failed: {e}. Run tools/upgrade_python.sh via SSH.')
+            self._say('pip', f'Warning: {e}', header=False)
+            code = None
         if code != 0:
-            self._abort(f'Python upgrade to 3.{required} failed. Check logs or run '
-                        f'tools/upgrade_python.sh manually via SSH.')
-        self._say('pip', f'Python 3.{required} upgrade complete — continuing with mempaper update.')
+            self._abort(self._text(
+                'python_upgrade_failed', 'Python could not be upgraded to 3.{required}. Try it over SSH: '
+                'cd {path} && sudo bash tools/upgrade_python.sh', required=required, path=PROJECT_ROOT))
+        self._say('pip', self._text(
+            'python_upgrade_done', 'Python 3.{required} is installed, the mempaper update continues',
+            required=required))
 
     def _install_apt_packages(self, declaration_changed):
         """Bring the installed packages in line with apt-requirements.txt.
@@ -241,16 +248,19 @@ class SoftwareUpdate:
 
         missing = self.app._missing_apt_packages(names)
         if missing:
-            self._say('apt', 'Declared but not installed: ' + ', '.join(missing))
+            self._say('apt', self._text('packages_missing', 'Not installed yet: {names}',
+                                        names=', '.join(missing)))
         drifted = self.app._drifted_pins(pinned_versions(entries))
         if drifted:
-            self._say('apt', 'Pinned to another version: ' + ', '.join(drifted))
+            self._say('apt', self._text('packages_other_version', 'Not at the required version: {names}',
+                                        names=', '.join(drifted)))
         if not (declaration_changed or missing or drifted):
             self._say('apt', self._text('system_deps_unchanged',
-                                        'System dependencies unchanged — skipping apt install'))
+                                        'All system packages mempaper needs are already installed'))
             return
 
-        self._say('apt', self._text('installing_system_deps', 'Installing system dependencies...'))
+        self._say('apt', self._text('installing_system_deps',
+                                    'Installing the system packages mempaper needs...'))
         try:
             # They may be read-only after an unclean shutdown, and a hook that
             # cannot write fails dpkg's configure step and every later apt run.
@@ -258,11 +268,7 @@ class SoftwareUpdate:
                 subprocess.run(['sudo', 'mount', '-o', 'remount,rw', target],
                                timeout=10, capture_output=True)
             if not os.path.exists(APT_INSTALL_WRAPPER):
-                # With the account and an absolute path, as this gets pasted into
-                # a root shell and the checkout is not under the admin's home.
-                user = os.environ.get('USER', 'mempaper')
-                self._say('apt', f'{APT_INSTALL_WRAPPER} not found — over SSH, run: '
-                                 f'cd {PROJECT_ROOT} && sudo bash tools/install_permissions.sh {user}')
+                self._say('apt', permissions_hint(self.app.translations, PROJECT_ROOT))
                 return
             run_apt_step('reconcile', self._emitter('apt'))
             # Ask dpkg rather than trust the exit code: the user needs to know
@@ -270,12 +276,15 @@ class SoftwareUpdate:
             missing = self.app._missing_apt_packages(names)
             drifted = self.app._drifted_pins(pinned_versions(entries))
             if missing:
-                self._say('apt', 'Warning: still missing after install: ' + ', '.join(missing))
+                self._say('apt', self._text('packages_still_missing', 'Warning: could not be installed: {names}',
+                                            names=', '.join(missing)))
             if drifted:
-                self._say('apt', 'Warning: still pinned to another version after install: '
-                                 + ', '.join(drifted))
+                self._say('apt', self._text('packages_still_other_version',
+                                            'Warning: still not at the required version: {names}',
+                                            names=', '.join(drifted)))
             if not missing and not drifted:
-                self._say('apt', self._text('system_deps_installed', 'System dependencies installed'))
+                self._say('apt', self._text('system_deps_installed',
+                                            'All system packages mempaper needs are installed'))
         except Exception as e:
             self._say('apt', f'Warning: {e}', header=False)
 
@@ -289,34 +298,30 @@ class SoftwareUpdate:
             run_postinstall(POSTINSTALL_WRAPPER, self.app.translations, self._emitter('apt'))
             return
         # Creating the wrapper needs root, so name the command that does it.
-        # Translated here because the page cannot look up a line that carries
-        # the project path.
-        self._say('apt', permissions_hint(
-            self.app.translations, 'skipping_postinstall',
-            'Skipping post-install configuration — over SSH, run once: '
-            'cd {path} && sudo bash tools/install_permissions.sh {user}',
-            PROJECT_ROOT))
+        self._say('apt', permissions_hint(self.app.translations, PROJECT_ROOT))
 
     def _install_python_packages(self, declaration_changed):
         if not declaration_changed:
             self._say('pip', self._text('python_deps_unchanged',
-                                        'Python dependencies unchanged — skipping pip install'))
+                                        'This release needs no new Python packages'))
             return
         venv_pip = os.path.join(PROJECT_ROOT, '.venv', 'bin', 'pip')
         requirements = os.path.join(PROJECT_ROOT, 'requirements.txt')
         if not (os.path.exists(venv_pip) and os.path.exists(requirements)):
             return
-        self._say('pip', self._text('installing_python_deps', 'Installing Python dependencies...'))
+        self._say('pip', self._text('installing_python_deps', 'Installing Python packages...'))
         # Scratch space on disk: a version with no wheel for this platform is
         # built from source, and /tmp is a tmpfs sized from RAM.
         with swap_for_build():
             code = self._stream('pip', [venv_pip, 'install', '-r', requirements], env=build_env())
         if code != 0:
             self._say('pip', self._text('pip_install_failed_rollback',
-                                        'pip install failed, rolling back...'))
+                                        'The Python packages could not be installed, '
+                                        'going back to the previous version...'))
             self._abort(self._text('dep_install_failed_rollback',
-                                   'Dependency installation failed. Rolled back to previous version.'))
-        self._say('pip', self._text('python_deps_installed', 'Python dependencies installed'))
+                                   'The Python packages could not be installed. '
+                                   'mempaper stays on the previous version.'))
+        self._say('pip', self._text('python_deps_installed', 'Python packages installed'))
 
     def _flag_foreign_wheels(self):
         """Record extension modules this CPU cannot run.
@@ -329,9 +334,10 @@ class SoftwareUpdate:
             foreign = incompatible_dists()
             save_pending([(n, v, 0) for n, v, _ in foreign])
             if foreign:
-                self._say('pip', self._text('wheel_rebuild_scheduled',
-                                            'Built for a newer CPU than this device; a rebuild is available')
-                          + ': ' + ', '.join(n for n, _, _ in foreign))
+                self._say('pip', self._text(
+                    'wheel_rebuild_scheduled', 'Built for a newer processor than this device has, '
+                    'can be rebuilt on the settings page: {names}',
+                    names=', '.join(n for n, _, _ in foreign)))
         except Exception as e:
             self._say('pip', f'Wheel platform check skipped: {e}', header=False)
 
@@ -350,14 +356,16 @@ class SoftwareUpdate:
         dists = [os.path.join(PROJECT_ROOT, 'static', kind, 'dist') for kind in ('js', 'css')]
         if not os.path.exists(script) or not any(os.path.isdir(d) and os.listdir(d) for d in dists):
             return
-        self._say('pip', 'Re-minifying JavaScript and CSS...')
+        self._say('pip', self._text('reminifying_js_css',
+                                    'Shrinking JavaScript and CSS for faster loading...'))
         try:
             if self._stream('pip', [sys.executable, script]) == 0:
-                self._say('pip', 'JavaScript and CSS minified successfully')
+                self._say('pip', self._text('js_css_minified_success', 'JavaScript and CSS are ready'))
             else:
-                self._say('pip', 'Minification failed — app will use source files')
+                self._say('pip', self._text('minification_failed', 'Warning: JavaScript and CSS could not '
+                                            'be shrunk, so pages load a little slower'))
         except Exception as e:
-            self._say('pip', f'JS minification skipped: {e}', header=False)
+            self._say('pip', f'Warning: {e}', header=False)
 
     def _wait_for_display(self):
         """Let an e-ink refresh in progress finish before the restart."""

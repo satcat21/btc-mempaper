@@ -62,7 +62,7 @@ fi
 if ( : > "$_root_probe" ) 2>/dev/null; then
     rm -f "$_root_probe"
 else
-    echo "⚠️  / is read-only and could not be remounted — steps that write to /etc will be skipped" >&2
+    echo "⚠️  / is read-only and could not be made writable, so steps that write to /etc are skipped" >&2
 fi
 
 # ── Periodic TRIM ─────────────────────────────────────────────────────────
@@ -79,15 +79,15 @@ fi
 step "Periodic TRIM"
 if fstrim / >/dev/null 2>&1; then
     if systemctl is-enabled fstrim.timer >/dev/null 2>&1; then
-        ok "TRIM supported — fstrim.timer already enabled (weekly)"
+        ok "TRIM works and already runs every week"
     elif systemctl enable --now fstrim.timer >/dev/null 2>&1; then
         changed
-        ok "TRIM supported — fstrim.timer enabled (weekly)"
+        ok "TRIM works and now runs every week"
     else
-        warn "TRIM works but fstrim.timer could not be enabled — run 'sudo fstrim /' periodically"
+        warn "TRIM works but could not be scheduled. Run it now and then: sudo fstrim /"
     fi
 else
-    warn "This card does not support TRIM — freed blocks keep their old contents"
+    warn "This card does not support TRIM, so deleted data can stay on it"
     warn "If it ever held wallet data in clear text, only re-flashing erases it"
 fi
 
@@ -98,14 +98,14 @@ fi
 SWAP_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/setup_swap.sh"
 step "Swap for source builds"
 if [ ! -f "$SWAP_SCRIPT" ]; then
-    warn "setup_swap.sh not found — skipping"
+    warn "setup_swap.sh is missing, swap is not set up"
 else
     swap_rc=0
     bash "$SWAP_SCRIPT" || swap_rc=$?
     case "$swap_rc" in
         10) changed; ok "Swap file created for source builds" ;;
-        0)  ok "Swap already as it should be" ;;
-        *)  warn "Swap file could not be set up — source builds may run out of memory" ;;
+        0)  ok "Swap is already set up correctly" ;;
+        *)  warn "Swap file could not be set up, building packages may run out of memory" ;;
     esac
     # The file is for builds, not for running a dashboard, and it is registered
     # noauto so a reboot leaves it off. This is what gets a device that has had
@@ -114,8 +114,9 @@ else
     if [ -x /usr/local/bin/mempaper-swap ]; then
         swap_state="$(/usr/local/bin/mempaper-swap settle 2>&1)"
         case "$swap_state" in
-            "swap off") changed; ok "Swap switched off — builds switch it back on when needed" ;;
-            *)          ok "Swap: ${swap_state}" ;;
+            "swap off") changed; ok "Swap turned off, it is turned on when it is needed" ;;
+            "")         ;;
+            *)          ok "${swap_state}" ;;
         esac
     fi
 fi
@@ -137,7 +138,7 @@ fi
 SYSCTL_FILE="/etc/sysctl.d/60-mempaper-swappiness.conf"
 step "Swap only under pressure"
 if [ "$(cat /proc/sys/vm/swappiness 2>/dev/null)" = "1" ]    && [ -f "$SYSCTL_FILE" ]; then
-    ok "Swappiness already 1 — swap is a backstop, not everyday storage"
+    ok "Swap is only used when memory runs out"
 else
     # Written for the next boot and applied to this one: a device that is not
     # rebooted after an update would otherwise keep the old behaviour
@@ -152,18 +153,18 @@ SYSCTL
         chmod 644 "$SYSCTL_FILE"
         if sysctl -q -w vm.swappiness=1 2>/dev/null; then
             changed
-            ok "Swappiness set to 1, now and on every boot"
+            ok "Swap is only used when memory runs out"
         else
             changed
-            warn "Swappiness will apply on the next boot — could not set it live"
+            warn "Swap is only used when memory runs out, starting with the next boot"
         fi
     else
-        warn "Could not write ${SYSCTL_FILE} — swappiness stays at the default"
+        warn "Could not write ${SYSCTL_FILE}, so the system default decides when swap is used"
     fi
 fi
 
 echo
-ok "Post-install system configuration complete"
+ok "System settings checked"
 
 # Machine-readable, always last, stripped by the updater before display.
 if [ "${CHANGED}" -eq 0 ]; then

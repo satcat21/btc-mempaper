@@ -1101,36 +1101,6 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
     };
 }
 
-const _updateLineI18n = {
-    'Re-minifying JavaScript and CSS...':          () => window.translations?.reminifying_js_css,
-    'JavaScript and CSS minified successfully':    () => window.translations?.js_css_minified_success,
-    'Minification failed — app will use source files': () => window.translations?.minification_failed,
-    // Emitted by the updater around the post-install step…
-    'Applying post-install system configuration...': () => window.translations?.applying_postinstall,
-    // …and by tools/postinstall.sh itself, whose output is streamed through
-    // verbatim. Keyed without the ▶ / ✅ / ⚠️ marker, which _translateUpdateLine
-    // splits off and puts back, so the marker keeps carrying the severity.
-    'Periodic TRIM':                               () => window.translations?.postinstall_trim_step,
-    'TRIM supported — fstrim.timer already enabled (weekly)': () => window.translations?.postinstall_trim_already_on,
-    'TRIM supported — fstrim.timer enabled (weekly)':         () => window.translations?.postinstall_trim_enabled,
-    "TRIM works but fstrim.timer could not be enabled — run 'sudo fstrim /' periodically":
-        () => window.translations?.postinstall_trim_timer_failed,
-    'This card does not support TRIM — freed blocks keep their old contents':
-        () => window.translations?.postinstall_trim_unsupported,
-    'If it ever held wallet data in clear text, only re-flashing erases it':
-        () => window.translations?.postinstall_trim_unsupported_note,
-    'Post-install system configuration complete':  () => window.translations?.postinstall_complete,
-};
-
-// Leading status marker, kept as-is while the text after it is translated.
-const _UPDATE_LINE_MARKER = /^((?:▶|✅|⚠️?)\s*)(\S.*)$/u;
-
-function _translateUpdateLine(line) {
-    const [, marker, text] = _UPDATE_LINE_MARKER.exec(line) || [null, '', line];
-    const translated = _updateLineI18n[text]?.();
-    return translated ? marker + translated : line;
-}
-
 /** The modal that follows an update on the device: phase, progress and log. */
 class UpdateDialog {
     constructor(title, phase) {
@@ -1222,7 +1192,7 @@ class UpdateDialog {
  * `events` names the socket events, as in <events>_output and <events>_done.
  * onSuccess(dialog, data) handles the end of a run that worked.
  */
-async function _followUpdate({ button, title, phase, phases, events, url, body, translate = line => line, onSuccess }) {
+async function _followUpdate({ button, title, phase, phases, events, url, body, onSuccess }) {
     const t = window.translations || {};
     const buttonText = button.textContent;
     button.disabled = true;
@@ -1231,7 +1201,7 @@ async function _followUpdate({ button, title, phase, phases, events, url, body, 
     const dialog = new UpdateDialog(title, phase);
 
     const onOutput = (data) => {
-        dialog.append(translate(data.line), data.header);
+        dialog.append(data.line, data.header);
         dialog.setPhase(phases[data.phase]);
     };
     const end = () => {
@@ -1288,7 +1258,6 @@ async function _performUpdate(tag, updateBtn) {
         events: 'update',
         url: '/api/update/install',
         body: { tag },
-        translate: _translateUpdateLine,
         onSuccess(dialog, data) {
             // The log stays visible above the countdown to the restart.
             dialog.phase.textContent = '';
@@ -1783,8 +1752,9 @@ function createSystemUpdateSection() {
     // a timeout between browser and Pi on a cold package cache.
     //
     // Resolves with the payload, or {success: false, message} on any failure.
-    // The server gives apt 180 s; the wait here is longer so a slow apt run
-    // still reports its own error rather than a client-side timeout.
+    // The server gives apt 180 s, after refreshing an old package list; the wait
+    // here is longer so a slow apt run still reports its own error rather than a
+    // client-side timeout.
     const _requestUpgradePreview = () => {
         const socket = window.configSocket;
         if (!socket) {
@@ -1802,8 +1772,8 @@ function createSystemUpdateSection() {
             timer = setTimeout(() => finish({
                 success: false,
                 message: (window.translations?.upgrade_preview_timeout
-                          || 'no result after 4 minutes')
-            }), 240000);
+                          || 'no result after 6 minutes')
+            }), 360000);
 
             fetch('/api/system/upgrade-preview', { method: 'POST' })
                 .then(async r => {
@@ -1819,6 +1789,13 @@ function createSystemUpdateSection() {
                 .catch(err => finish({ success: false, message: String(err) }));
         });
     };
+
+    // Lets the server work the answer out ahead of a click. Delayed, as it would
+    // compete with the rest of the page for a single core.
+    setTimeout(() => {
+        fetch('/api/system/upgrade-preview?prepare=1', { method: 'POST' })
+            .catch(() => { /* the button asks again */ });
+    }, 5000);
 
     _registerUpdateLockable(fullBtn);
     fullBtn.addEventListener('click', async () => {
@@ -1853,11 +1830,15 @@ function createSystemUpdateSection() {
         const blocked = preview.blocked || [];
         const nUp = up.length;
         const nNew = ins.length;
+        const listDate = preview.list_time
+            ? '\n\n' + (t.package_list_date || 'Package list from {date}')
+                .replace('{date}', new Date(preview.list_time * 1000).toLocaleString())
+            : '';
 
         if (!nUp && !nNew && !rem.length) {
             await showConfirmModal({
                 title: t.full_upgrade || 'Update',
-                message: t.nothing_further || 'Nothing further to upgrade — the system is already up to date.',
+                message: (t.nothing_further || 'Nothing further to upgrade — the system is already up to date.') + listDate,
                 confirmText: t.ok || 'OK',
                 cancelText: null,
                 icon: '/static/icons/update.svg'
@@ -1885,7 +1866,8 @@ function createSystemUpdateSection() {
         const msg = (t.full_upgrade_confirm || 'Run a full system upgrade?')
                 + `\n\n${nUp} ${t.to_upgrade || 'to upgrade'}`
                 + `, ${nNew} ${t.to_install || 'to install'}`
-                + `, ${rem.length} ${t.to_remove || 'to remove'}.`;
+                + `, ${rem.length} ${t.to_remove || 'to remove'}.`
+                + listDate;
 
         const go = await showConfirmModal({
             title: t.full_upgrade || 'Update',
