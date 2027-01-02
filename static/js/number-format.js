@@ -6,9 +6,14 @@
 // which must win so a preview updates before a save), while the dashboard gets
 // only this one value injected as window.numberFormat.
 
+/** Whether a value has not arrived or does not exist. 0 and '' are values. */
+function _isMissing(value) {
+    return value === null || value === undefined;
+}
+
 /** Whether there is a number to print: null, undefined and NaN are not. */
 function _isNumeric(n) {
-    return n !== null && n !== undefined && !Number.isNaN(Number(n));
+    return !_isMissing(n) && !Number.isNaN(Number(n));
 }
 
 function _numStyle() {

@@ -311,11 +311,16 @@ def _hash_password(password):
 
 def _apply_credentials(config, stored, validated):
     """
-    The admin password hash and the users.
+    The mempool password, the admin password hash and the users.
 
-    A cleartext password is an input, never a stored value, so it is hashed and
-    not copied.
+    A cleartext admin password is an input, never a stored value, so it is
+    hashed and not copied.
     """
+    # The settings page posts the password only to change it. Without a user name
+    # there is no login, so clearing the name clears the password too.
+    if "mempool_password" not in config and validated["mempool_username"]:
+        validated["mempool_password"] = stored.get("mempool_password", "")
+
     if "admin_password_hash" in config:
         validated["admin_password_hash"] = config["admin_password_hash"]
     elif "admin_password_hash" in stored:

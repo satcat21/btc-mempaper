@@ -27,7 +27,7 @@ function _nostrDuration(minutes) {
 // that explains the setting, which should follow the slider as it moves.
 let _nostrWindowMinutes = null;
 function _nostrWindowText(fromForm) {
-    const saved = (typeof currentConfig !== 'undefined' && currentConfig?.nostr_pool_minutes) || 60;
+    const saved = window.currentConfig?.nostr_pool_minutes || 60;
     const form = fromForm && Number(document.querySelector('[data-config-key="nostr_pool_minutes"]')?.getValue?.());
     return _nostrDuration(form || _nostrWindowMinutes || saved);
 }
@@ -527,7 +527,7 @@ let currentNostrModalPost = null;
 function _nostrTheme() {
     const toggle = document.querySelector('[data-config-key="nostr_card_theme"]');
     const value = toggle?.getValue?.();
-    return value === 'dark' || value === 'light' ? value : ((typeof currentConfig !== 'undefined' && currentConfig?.nostr_card_theme) || 'light');
+    return value === 'dark' || value === 'light' ? value : (window.currentConfig?.nostr_card_theme || 'light');
 }
 
 // Whether the post's account is set to image only in the form, saved or

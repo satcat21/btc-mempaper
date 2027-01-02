@@ -16,6 +16,11 @@ import traceback
 routes = RouteGroup()
 register = routes.register
 
+# Settings with a route of their own, which the settings page neither receives
+# nor may change: logins and the keys that grant access.
+PRIVATE_SETTINGS = frozenset({'admin_users', 'admin_password_hash', 'admin_password',
+                              'secret_key', 'donation_webhook_token'})
+
 
 def _with_live_height(self, payload):
     """Stamp the confirmed tip onto a preview-scale payload.
@@ -177,6 +182,15 @@ def get_donations(self):
     })
 
 
+@routes.route('/api/donations/webhook-token', methods=['GET'])
+@signed_in
+def get_donation_webhook_token(self):
+    """The token of the webhook address, for showing that address to copy."""
+    response = jsonify({'token': self.config_manager.get('donation_webhook_token', '')})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @routes.route('/api/session/status', methods=['GET'])
 def session_status(self):
     """Get current session status and remaining time."""
@@ -258,7 +272,11 @@ def get_config(self):
         labels = (translations.get(request.args.get('lang', saved_lang))
                   or translations_for(saved_lang))
 
-        config_data = self.config_manager.get_current_config()
+        # The mempool password can be set on the page, but is never shown.
+        hidden = PRIVATE_SETTINGS | {'mempool_password'}
+        config_data = {setting: value
+                       for setting, value in self.config_manager.get_current_config().items()
+                       if setting not in hidden}
         _add_wallets(self, config_data)
         try:
             block_height_scale = _block_height_scale(self)
@@ -368,6 +386,8 @@ def save_config(self):
         new_config = request.json or {}
         if not isinstance(new_config, dict):
             return jsonify({'success': False, 'message': 'Invalid configuration payload'}), 400
+        new_config = {setting: value for setting, value in new_config.items()
+                      if setting not in PRIVATE_SETTINGS}
 
         # Provision the sealed key before the save, not after it. save_config
         # writes the plain half first, which lands tang_enabled=True on disk;

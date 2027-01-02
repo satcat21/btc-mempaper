@@ -17,7 +17,7 @@ function createCurrentUserUsernameField() {
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'form-input';
-    input.value = configCurrentUser;
+    input.value = window._currentUser;
     input.setAttribute('autocomplete', 'one-time-code');
     input.setAttribute('data-1p-ignore', '');
     input.setAttribute('data-lpignore', 'true');
@@ -30,23 +30,23 @@ function createCurrentUserUsernameField() {
     // same arrangement the SSH key list uses.
     const typedName = () => input.value.trim();
 
-    window._usernameIsDirty = () => !!typedName() && typedName() !== configCurrentUser;
+    window._usernameIsDirty = () => !!typedName() && typedName() !== window._currentUser;
 
     window._usernameSaveHook = async () => {
         const newName = typedName();
-        if (!newName || newName === configCurrentUser) return;
-        const resp = await fetch(`/api/users/${encodeURIComponent(configCurrentUser)}/rename`, {
+        if (!newName || newName === window._currentUser) return;
+        const resp = await fetch(`/api/users/${encodeURIComponent(window._currentUser)}/rename`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({new_username: newName})
         });
         const result = await resp.json();
         if (!result.success) {
-            input.value = configCurrentUser;
+            input.value = window._currentUser;
             showNotification(result.message || 'Failed to rename user', 'error');
             throw new Error(result.message || 'Failed to rename user');
         }
-        configCurrentUser = newName;
+        window._currentUser = newName;
     };
 
     return formGroup;
@@ -70,7 +70,7 @@ function createCurrentUserPasswordInterface() {
     const t = window.translations || {};
     return createPasswordForm(async (password) => {
         try {
-            const resp = await fetch(`/api/users/${encodeURIComponent(configCurrentUser)}/password`, {
+            const resp = await fetch(`/api/users/${encodeURIComponent(window._currentUser)}/password`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ password })

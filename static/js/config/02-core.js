@@ -2,11 +2,11 @@
 // Part 2 of the settings page. Load order matters: these run as classic
 // scripts sharing one global scope.
 
-let currentConfig = {};
+window.currentConfig = {};
 let configSchema = {};
 let categories = [];
-let configCurrentUser = '';
-let pendingLanguageChange = null;
+window._currentUser = '';
+window._languageToSave = null;
 
 function applyDarkMode(isDarkMode) {
     // Both elements, and not interchangeably. Every rule in the stylesheets is
@@ -345,8 +345,7 @@ async function loadConfiguration() {
             throw new Error(`Server error: ${data.error}`);
         }
 
-        currentConfig = data.config;
-        window.currentConfig = data.config; // Make available globally for wallet loading
+        window.currentConfig = data.config;
         configSchema = data.schema;
         categories = data.categories;
         window.btcHolidays = data.btc_holidays || {};
@@ -355,10 +354,10 @@ async function loadConfiguration() {
         window.blockHeightPreview = data.block_height_preview || {};
         window.mempoolOnionPresets = data.mempool_onion_presets || [];
         window._rebootWindow = data.reboot_window || null;
-        configCurrentUser = data.current_user || '';
+        window._currentUser = data.current_user || '';
 
-        if (currentConfig.color_mode_dark !== undefined) {
-            applyDarkMode(currentConfig.color_mode_dark);
+        if (window.currentConfig.color_mode_dark !== undefined) {
+            applyDarkMode(window.currentConfig.color_mode_dark);
         }
 
         renderConfigurationForm();

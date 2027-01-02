@@ -99,14 +99,14 @@ const _PREVIEW_CARDS = {
         const asHour = cfg.moscow_time_unit === 'hour';
         const currency = cfg.btc_price_currency || 'USD';
         const moscow = m => {
-            if (m == null) return '…';
+            if (_isMissing(m)) return '…';
             if (!asHour) return `${_fmtNum(m)} sats`;
             return `${String(Math.floor(m / 100)).padStart(2, '0')}:${String(m % 100).padStart(2, '0')}`;
         };
         return {
             labels: [t.btc_price || 'BTC price', asHour ? (t.moscow_time || 'Moscow time') : `1 ${currency} =`],
             values: d => [
-                d?.price == null ? '…' : `${_CURRENCY_SYMBOLS[currency] || currency} ${_fmtNum(d.price)}`,
+                _isMissing(d?.price) ? '…' : `${_CURRENCY_SYMBOLS[currency] || currency} ${_fmtNum(d.price)}`,
                 moscow(d?.moscow_time),
             ],
         };
@@ -116,14 +116,14 @@ const _PREVIEW_CARDS = {
         const byDifficulty = cfg.bitaxe_display_mode === 'difficulty';
         const waiting = (cfg.bitaxe_miner_table || []).some(a => a.address?.trim());
         const hashrate = ths => {
-            if (ths == null) return waiting ? '…' : `0${_decMark()}0 kH/s`;
+            if (_isMissing(ths)) return waiting ? '…' : `0${_decMark()}0 kH/s`;
             if (ths >= 1000) return `${_fmtFixed(ths / 1000, 2)} PH/s`;
             return ths >= 1 ? `${_fmtFixed(ths, 2)} TH/s` : `${_fmtFixed(ths * 1000, 1)} GH/s`;
         };
-        const difficulty = d => d == null ? '0.0K' : formatBitaxeDifficulty(d);
+        const difficulty = d => _isMissing(d) ? '0.0K' : formatBitaxeDifficulty(d);
         const result = d => {
             const value = byDifficulty ? d?.best_difficulty : d?.valid_blocks;
-            if (value == null && waiting) return '…';
+            if (_isMissing(value) && waiting) return '…';
             return byDifficulty ? difficulty(value) : String(value ?? 0);
         };
         return {
@@ -139,14 +139,14 @@ const _PREVIEW_CARDS = {
         const symbol = _CURRENCY_SYMBOLS[currency] || currency;
         const waiting = (cfg.wallet_balance_addresses_with_comments || []).some(a => a.address?.trim());
         const total = btc => {
-            if (btc == null && waiting) return '…';
+            if (_isMissing(btc) && waiting) return '…';
             return inSats ? _fmtNum((btc ?? 0) * 1e8) : _fmtFixed(btc ?? 0, 8);
         };
         const fiat = d => {
-            if (d?.fiat_value != null) return `${_fmtNum(d.fiat_value)} ${symbol}`;
+            if (!_isMissing(d?.fiat_value)) return `${_fmtNum(d.fiat_value)} ${symbol}`;
             // The server sends none where its price is in another currency.
             const price = window._previewData.price?.price;
-            if (price && d?.total_btc != null) return `${_fmtNum(d.total_btc * price)} ${symbol}`;
+            if (price && !_isMissing(d?.total_btc)) return `${_fmtNum(d.total_btc * price)} ${symbol}`;
             return waiting ? '…' : `${_fmtFixed(0, 2)} ${symbol}`;
         };
         return {
@@ -180,8 +180,8 @@ const _PREVIEW_CARDS = {
         };
         return {
             labels: [t.btc_remaining || 'BTC Remaining', t.pct_mined || '% Mined'],
-            values: d => [d?.remaining_btc == null ? '…' : `${_fmtNum(d.remaining_btc, 2)} BTC`,
-                          d?.pct_mined == null ? '…' : percent(d.pct_mined)],
+            values: d => [_isMissing(d?.remaining_btc) ? '…' : `${_fmtNum(d.remaining_btc, 2)} BTC`,
+                          _isMissing(d?.pct_mined) ? '…' : percent(d.pct_mined)],
         };
     },
 
@@ -209,8 +209,8 @@ const _PREVIEW_CARDS = {
         const hashUnits = [[1e18, 'EH/s'], [1e15, 'PH/s'], [1e12, 'TH/s'], [1e9, 'GH/s']];
         return {
             labels: [t.network_hashrate || 'Network Hashrate', t.network_difficulty || 'Difficulty'],
-            values: d => [d?.hashrate == null ? '…' : _inUnit(d.hashrate, hashUnits, ' H/s'),
-                          d?.difficulty == null ? '…' : _inUnit(d.difficulty, [[1e12, 'T'], [1e9, 'G'], [1e6, 'M']], '')],
+            values: d => [_isMissing(d?.hashrate) ? '…' : _inUnit(d.hashrate, hashUnits, ' H/s'),
+                          _isMissing(d?.difficulty) ? '…' : _inUnit(d.difficulty, [[1e12, 'T'], [1e9, 'G'], [1e6, 'M']], '')],
         };
     },
 
@@ -219,9 +219,9 @@ const _PREVIEW_CARDS = {
         return {
             labels: [t.difficulty_retarget || 'Retarget In', t.difficulty_change || 'Difficulty Change'],
             values: d => [
-                d?.remaining_blocks == null ? '…' : `${_fmtNum(d.remaining_blocks)} ${t.blocks_unit || 'blocks'}`,
+                _isMissing(d?.remaining_blocks) ? '…' : `${_fmtNum(d.remaining_blocks)} ${t.blocks_unit || 'blocks'}`,
                 // Signed, as on the panel: a retarget downwards must not read as one up.
-                d?.change_percent == null ? '…' : signed(d.change_percent),
+                _isMissing(d?.change_percent) ? '…' : signed(d.change_percent),
             ],
         };
     },
@@ -591,7 +591,7 @@ function createBlockHeightColorGroup() {
     // base color, which is precisely what the renderer does with its own null.
     const feeColorFor = (fee, mode) => {
         if (mode === 'constant') return null;
-        if (fee === null || fee === undefined || !Number.isFinite(fee)) return UNKNOWN;
+        if (!Number.isFinite(fee)) return UNKNOWN;
         if (mode === 'manual' || !BASELINE) return toHex(interpolate(manualStops(), fee));
         if (CHEAP_FLOOR && fee <= CHEAP_FLOOR && CHEAP_FLOOR < BASELINE) {
             return COOL.length ? toHex(COOL[0].rgb) : UNKNOWN;
@@ -1762,7 +1762,7 @@ async function _clearWallets(tbody, updateTableVisibility) {
             try {
                 tbody.innerHTML = '';
                 updateTableVisibility();
-                if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
+                window.currentConfig.wallet_balance_addresses_with_comments = [];
                 if (!await postConfig({ wallet_balance_addresses_with_comments: [] })) return;
                 // Clear again in case a socket event repopulated rows during save
                 tbody.innerHTML = '';
@@ -1959,7 +1959,7 @@ async function _clearBlockRewards(tbody, updateTableVisibility) {
     if (!ok) return;
     tbody.replaceChildren();
     updateTableVisibility();
-    currentConfig.block_reward_addresses_table = [];
+    window.currentConfig.block_reward_addresses_table = [];
     if (!await postConfig({ block_reward_addresses_table: [] })) return;
     showNotification(t.clear_block_reward_data_success || 'Block reward data cleared successfully', 'success');
     _markClean();

@@ -4,7 +4,7 @@
 
 async function loadCachedWalletBalances(tbody) {
     try {
-        const configured = (window.currentConfig || currentConfig)?.wallet_balance_addresses_with_comments;
+        const configured = window.currentConfig?.wallet_balance_addresses_with_comments;
         if (configured) {
             // These come with the balances of the last scan.
             const entries = configured.filter(entry => entry.address);

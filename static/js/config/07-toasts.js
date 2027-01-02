@@ -108,7 +108,7 @@ async function _maySave(values) {
         return false;
     }
     // Warn before addresses go to a new host that is not marked as private.
-    const savedHost = (currentConfig.mempool_host || '').trim().toLowerCase();
+    const savedHost = (window.currentConfig.mempool_host || '').trim().toLowerCase();
     const newHost = (values.mempool_host || '').trim().toLowerCase();
     return !newHost || newHost === savedHost || values.mempool_is_private || _showPrivacyWarning();
 }
@@ -162,15 +162,14 @@ function _showPartialSave(skipped) {
  */
 async function saveConfiguration(extra = {}) {
     const values = { ..._collectFormValues(), ...extra };
-    if (pendingLanguageChange) values.language = pendingLanguageChange;
+    if (window._languageToSave) values.language = window._languageToSave;
     if (!await _maySave(values)) return false;
 
     const result = await postConfig(values);
     if (!result) return false;
 
-    currentConfig = { ...currentConfig, ...values };
-    window.currentConfig = currentConfig;
-    pendingLanguageChange = null;
+    window.currentConfig = { ...window.currentConfig, ...values };
+    window._languageToSave = null;
 
     // Before _markClean(), or the SSH keys and a changed username would still
     // count as unsaved. Both hooks show their own errors.

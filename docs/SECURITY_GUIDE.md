@@ -613,6 +613,11 @@ The separate file is kept at permissions `600` while `config/config.json` stays
 group-readable, it is the unit Tang seals, and keeping `tang_url` out of it is
 what lets the Tang client start up before the sensitive file is read.
 
+`GET /api/config`, which fills the settings page, leaves out the admin users and
+password hashes, the session key, the mempool password and the webhook token.
+The page asks for the token on its own, to show the webhook address. Admin
+logins and the token cannot be changed through `POST /api/config` either.
+
 ### Encryption at rest
 
 **This file is stored in the clear unless Tang is configured, and that is a

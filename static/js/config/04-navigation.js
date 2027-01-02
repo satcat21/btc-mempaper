@@ -291,13 +291,13 @@ function _createSectionToggle(key, section) {
         toggle.classList.toggle('enabled', on);
         section.classList.toggle('section-disabled', !on);
     };
-    show(!!currentConfig[key]);
+    show(!!window.currentConfig[key]);
 
     toggle.addEventListener('click', async () => {
         const on = !toggle.getValue();
         if (on && _revealsAddresses(key) && _isPublicMempool() && !await _showPrivacyWarning()) return;
         show(on);
-        currentConfig[key] = on;
+        window.currentConfig[key] = on;
     });
 
     const container = document.createElement('div');
@@ -310,7 +310,7 @@ function _createSectionToggle(key, section) {
 function _revealsAddresses(toggleKey) {
     if (toggleKey === 'show_wallet_balances_block') return true;
     return toggleKey === 'show_bitaxe_block'
-        && (currentConfig.block_reward_addresses_table || []).some(e => e.address?.trim());
+        && (window.currentConfig.block_reward_addresses_table || []).some(e => e.address?.trim());
 }
 
 function _addSectionFields(categoryId, section, toggleKey, addAdvanced) {
@@ -320,7 +320,7 @@ function _addSectionFields(categoryId, section, toggleKey, addAdvanced) {
         .sort(([, a], [, b]) => (a.order ?? 999) - (b.order ?? 999))
         .forEach(([key, field]) => {
             try {
-                const formGroup = createFormField(key, field, currentConfig[key]);
+                const formGroup = createFormField(key, field, window.currentConfig[key]);
                 if (field.always_visible) formGroup.classList.add('form-group--always-visible');
                 if (field.advanced) addAdvanced(formGroup);
                 else section.appendChild(formGroup);
@@ -333,7 +333,7 @@ function _addSectionFields(categoryId, section, toggleKey, addAdvanced) {
 /** Parts of a section that are no settings. */
 function _addSectionExtras(categoryId, section, addAdvanced) {
     if (categoryId === 'general') {
-        if (configCurrentUser) addAdvanced(createCurrentUserUsernameField(), createCurrentUserPasswordField());
+        if (window._currentUser) addAdvanced(createCurrentUserUsernameField(), createCurrentUserPasswordField());
         // The reset is last in a section behind a fold: the one control here
         // that destroys the device's contents should take some deliberate
         // scrolling to reach.
@@ -836,7 +836,7 @@ function _withPrivateInstanceCheck(hostInput) {
     checkRow.className = 'mempool-private-check';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = !!(currentConfig && currentConfig.mempool_is_private);
+    cb.checked = !!(window.currentConfig?.mempool_is_private);
     cb.dataset.configKey = 'mempool_is_private';
     cb.getValue = function () { return cb.checked; };
     const span = document.createElement('span');
@@ -861,7 +861,7 @@ function _withPrivateInstanceCheck(hostInput) {
     // Tor mode changes what belongs in this field, so keep the
     // placeholder and hint in step with the toggle.
     hostInput.id = 'mempool-host-input';
-    _applyTorHostHint(hostInput, !!(currentConfig && currentConfig.mempool_use_tor));
+    _applyTorHostHint(hostInput, !!(window.currentConfig?.mempool_use_tor));
     return wrapper;
 }
 
@@ -992,10 +992,10 @@ function _createSelectField(key, field, value) {
         input.addEventListener('change', (e) => {
             const newLanguage = e.target.value;
 
-            if (newLanguage !== currentConfig.language) {
-                pendingLanguageChange = newLanguage;
+            if (newLanguage !== window.currentConfig.language) {
+                window._languageToSave = newLanguage;
             } else {
-                pendingLanguageChange = null;
+                window._languageToSave = null;
             }
             // Apply translations immediately — no page reload needed
             window._pendingLanguage = newLanguage;
@@ -1199,12 +1199,21 @@ function _createInfoBox(field) {
         infoBox.innerHTML = h.replace(/\{BASE_URL\}/g, window.location.origin);
     };
     _rebuildInfoBox();
-    // For donation_webhook: fetch LAN IP once and re-render to show the IP-based URL
-    if (field._html_builder === 'donation_webhook' && !window._mpaLanIp) {
-        fetch('/api/system/lan-ip')
-            .then(r => r.ok ? r.json() : null)
-            .then(d => { if (d?.success && d.ip) { window._mpaLanIp = d.ip; _rebuildInfoBox(); } })
-            .catch(() => {});
+    if (field._html_builder === 'donation_webhook') {
+        // Each address part is asked for once and filled in when it arrives.
+        const fill = (name, url, read) => {
+            if (window[name] !== undefined) return;
+            fetch(url)
+                .then(response => response.ok ? response.json() : null)
+                .then(data => {
+                    if (!data) return;
+                    window[name] = read(data);
+                    _rebuildInfoBox();
+                })
+                .catch(() => {});
+        };
+        fill('_mpaLanIp', '/api/system/lan-ip', data => data.ip || '');
+        fill('_mpaWebhookToken', '/api/donations/webhook-token', data => data.token || '');
     }
     // Not a config value — excluded from saves
     infoBox.getValue = () => null;

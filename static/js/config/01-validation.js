@@ -548,7 +548,7 @@ function _buildInfoHtml(builder, t) {
     if (builder !== 'donation_webhook') return '';
     const cfg = window.currentConfig || {};
     return `<div style="margin-bottom:8px"><strong>${t.webhook_options_title || 'Choose how to receive donations:'}</strong></div>`
-        + _directWebhookHtml(cfg.donation_webhook_token || '', t)
+        + _directWebhookHtml(window._mpaWebhookToken, t)
         + _webhookRelayHtml((cfg.webhook_relay_ws_url || '').trim(), t);
 }
 
@@ -559,13 +559,16 @@ function _copyableUrlHtml(url, label) {
     return `<div style="margin-top:4px">${display}<code class="info-copyable" onclick="copyText(this.textContent).then(ok => this.classList.toggle('copied', ok))" title="Click to copy">${escapeHtml(url)}</code></div>`;
 }
 
-// The token makes the URL unguessable, so this option is always shown.
+// The token makes the URL unguessable, so this option is always shown. It is
+// undefined until the server has answered, and empty if there is none.
 function _directWebhookHtml(token, t) {
     const { origin, protocol, hostname, port } = window.location;
     const path = `/api/donation-webhook/${token}`;
     const lanIp = window._mpaLanIp || '';
     let urls;
-    if (!token) {
+    if (token === undefined) {
+        urls = '<div style="margin:4px 0">…</div>';
+    } else if (!token) {
         urls = `<div style="font-size:.85em;color:var(--danger,#ef4444);margin:4px 0">${t.webhook_no_token || 'Token not yet generated. Restart the mempaper service to generate it.'}</div>`;
     } else if (lanIp && lanIp !== hostname) {
         urls = _copyableUrlHtml(`${protocol}//${lanIp}${port ? ':' + port : ''}${path}`, t.webhook_option_a_lan_label || 'LAN (same network):')
@@ -679,7 +682,7 @@ function setLanguage(lang) {
     // 4. Re-render all sections that have already been populated so field labels refresh.
     //    Lazy sections (not yet visible) will use the updated schema when they are rendered.
     const savedScrollY = window.pageYOffset;
-    currentConfig.language = lang; // so language dropdown re-renders with the pending selection
+    window.currentConfig.language = lang; // so language dropdown re-renders with the pending selection
 
     document.querySelectorAll('.config-section[id]').forEach(section => {
         if (section.dataset.lazy === 'true') return;
