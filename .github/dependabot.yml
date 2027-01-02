@@ -42,9 +42,6 @@ updates:
       # testing under gevent.
       - dependency-name: watchdog
         update-types: ["version-update:semver-major"]
-      # Held at 6.0.0: no ARMv6 wheel is published after it, so any newer
-      # release is a source build on every Pi Zero install.
-      - dependency-name: psutil
     labels: ["dependencies"]
 
   - package-ecosystem: github-actions

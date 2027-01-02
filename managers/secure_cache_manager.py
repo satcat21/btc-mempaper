@@ -1,16 +1,4 @@
-"""
-Secure Cache Manager
-
-Provides encryption for address derivation cache files containing sensitive XPUB data.
-Integrates with the existing cache system to transparently encrypt/decrypt cache data.
-
-Security Features:
-- Encrypts entire cache files containing XPUBs and derived addresses
-- Uses same encryption system as secure config
-- Transparent integration with existing cache code
-- Performance optimized for frequent cache operations
-
-"""
+"""The cache of derived addresses on disk, sealed when Tang is switched on."""
 
 import os
 import threading
@@ -19,103 +7,54 @@ from managers.secure_config_manager import SecureConfigManager
 
 
 class SecureCacheManager:
-    """Manages encrypted cache files for sensitive address derivation data."""
+    """Reads and writes one cache file that holds sensitive address data."""
 
     def __init__(self, cache_file: str):
         """
-        Initialize secure cache manager.
-
         Args:
-            cache_file: Path to cache file to encrypt
+            cache_file: Path of the cache; stored as <name>.sensitive.json
         """
         self.cache_file = cache_file
         self.encrypted_cache_file = cache_file.replace('.json', '.sensitive.json')
         self.cache_lock = threading.RLock()
 
         cache_dir = os.path.dirname(cache_file)
-        if cache_dir and not os.path.exists(cache_dir):
+        if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
 
-        # Use shared encryption system from secure config
-        # Always look for config in the root directory, not in cache subdirectory
-        if cache_dir.startswith('cache'):
-            config_path = 'config/config.json'
-        else:
-            config_dir = os.path.dirname(cache_file) or '.'
-            config_path = os.path.join(config_dir, 'config.json')
-
-        try:
-            self.secure_manager = SecureConfigManager(config_path)
-            self.encryption_available = True
-        except Exception as e:
-            print(f"⚠️ Cache encryption unavailable: {e}")
-            self.encryption_available = False
-            self.secure_manager = None
+        # The cache directory has no configuration of its own.
+        config_path = ('config/config.json' if cache_dir.startswith('cache')
+                       else os.path.join(cache_dir or '.', 'config.json'))
+        self.secure_manager = SecureConfigManager(config_path)
 
     def load_cache(self) -> dict[str, Any]:
-        """
-        Load cache data with automatic decryption.
-
-        Returns:
-            Cache data dictionary
-        """
+        """The cached data, or an empty dictionary if there is none to read."""
         with self.cache_lock:
-            # Load encrypted cache only
-            if self.encryption_available and os.path.exists(self.encrypted_cache_file):
+            if os.path.exists(self.encrypted_cache_file):
                 try:
-                    encrypted_data = self.secure_manager._read_possibly_sealed(
-                        self.encrypted_cache_file) or {}
-
-                    if encrypted_data.get('_encrypted_cache'):
-                        # Written by a version that still encrypted at rest.
-                        # Decrypt once; the next save rewrites it in the clear.
-                        decrypted_data = self.secure_manager._decrypt_data(encrypted_data['data'])
-                        if decrypted_data is not None:
-                            self.save_cache(decrypted_data)
-                            return decrypted_data
-                        print(f"⚠️ Failed to decrypt cache: {self.encrypted_cache_file}")
-                    elif isinstance(encrypted_data.get('data'), dict):
-                        return encrypted_data['data']
+                    stored = self.secure_manager._read_possibly_sealed(self.encrypted_cache_file) or {}
+                    if isinstance(stored.get('data'), dict):
+                        return stored['data']
                 except Exception as e:
-                    print(f"⚠️ Error loading encrypted cache: {e}")
-
+                    print(f"⚠️ Error loading address cache: {e}")
             return {}
 
     def save_cache(self, cache_data: dict[str, Any]) -> bool:
-        """
-        Save cache data with automatic encryption.
-
-        Args:
-            cache_data: Cache data to save
-
-        Returns:
-            True if saved successfully
-        """
+        """Write the cache; True if it was saved."""
         with self.cache_lock:
             try:
-                if self.encryption_available and self.secure_manager:
-                    # Plain, like the other sensitive files: a device key could
-                    # be recomputed by anyone holding the Pi. Tang seals this
-                    # file when it is switched on.
-                    encrypted_cache = {
-                        '_encrypted_cache': False,
-                        '_version': '2.0',
-                        '_cache_type': 'address_derivation',
-                        'data': cache_data
-                    }
-
-                    self.secure_manager._write_possibly_sealed(
-                        self.encrypted_cache_file, encrypted_cache)
-                    return True
-                print("❌ Encryption not available - cannot save cache")
-                return False
-
+                self.secure_manager._write_possibly_sealed(self.encrypted_cache_file, {
+                    '_version': '2.0',
+                    '_cache_type': 'address_derivation',
+                    'data': cache_data,
+                })
+                return True
             except Exception as e:
                 print(f"❌ Error saving cache: {e}")
                 return False
 
     def clear_cache(self) -> bool:
-        """Clear encrypted cache file."""
+        """Delete the cache file."""
         if os.path.exists(self.encrypted_cache_file):
             try:
                 os.remove(self.encrypted_cache_file)

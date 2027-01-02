@@ -34,7 +34,6 @@ gevent==26.9.0
 gevent-websocket==0.10.1
 
 cryptography==51.0.1
-psutil==6.0.0
 
 PySocks==1.7.1  # SOCKS5 for requests (Tor)
 python-socks==3.2.2  # SOCKS5 for websocket-client, which does not use PySocks

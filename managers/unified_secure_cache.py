@@ -1,20 +1,12 @@
 """
 Unified Secure Cache Manager
 
-Provides encryption for all sensitive cache data including:
+Keeps all sensitive cache data in one file, cache.sensitive.json:
 - Block reward monitoring cache (Bitcoin addresses and coinbase counts)
 - Optimized balance cache (XPUB data and derived addresses)
 - Wallet balance cache (address balances and comments)
 
-All cache data is encrypted into a single cache.sensitive.json file using the same
-encryption system as config.sensitive.json.
-
-Security Features:
-- Single encrypted file for all cache data
-- Uses same encryption key as secure config
-- Thread-safe operations
-- Transparent migration from individual cache files
-- Performance optimized for frequent cache operations
+The file is sealed like config.sensitive.json when Tang is switched on.
 
 Cache Structure:
 {
@@ -46,7 +38,7 @@ SAVE_DEBOUNCE_SECONDS = 1800
 
 
 class UnifiedSecureCache:
-    """Manages all sensitive cache data in a single encrypted file."""
+    """Manages all sensitive cache data in a single file."""
 
     CacheType = Literal["block_reward_cache", "optimized_balance_cache", "wallet_balance_cache"]
 
@@ -98,7 +90,7 @@ class UnifiedSecureCache:
         """Load existing secure cache or migrate from individual cache files."""
         with self.cache_lock:
             try:
-                loaded, encrypted = self._read_cache_file()
+                loaded = self._read_cache_file()
             except TangLocked as e:
                 # Sealed is not the same as absent: migrating from the per-type
                 # files would resurrect stale data and then fail to save it.
@@ -112,26 +104,19 @@ class UnifiedSecureCache:
                 self._migrate_individual_cache_files()
                 return
             self.cache_data = loaded
-            if encrypted:
-                print("🔄 Rewriting the cache without device encryption")
-                with contextlib.suppress(Exception):  # reported where it happens
-                    self._write_cache_to_disk()
 
-    def _read_cache_file(self):
-        """(content, whether it was device-encrypted). The content is None if
-        there is no usable file. Version 2 files are encrypted, version 3 are not."""
+    def _read_cache_file(self) -> dict[str, Any] | None:
+        """The stored content, or None if there is no usable file."""
         if not os.path.exists(self.secure_cache_file):
-            return None, False
+            return None
         stored = self.secure_manager._read_possibly_sealed(self.secure_cache_file) or {}
-        encrypted = 'data' not in stored and 'encrypted_data' in stored
-        loaded = (self.secure_manager._decrypt_data(stored['encrypted_data']) if encrypted
-                  else stored.get('data'))
+        loaded = stored.get('data')
         if not loaded or not isinstance(loaded, dict):
-            return None, False
+            return None
         if not self._validate_cache_structure(loaded):
             print("⚠️ Invalid secure cache structure, will migrate individual files")
-            return None, False
-        return loaded, encrypted
+            return None
+        return loaded
 
     def _migrate_individual_cache_files(self) -> None:
         """Migrate data from individual cache files to unified secure cache."""
@@ -191,13 +176,10 @@ class UnifiedSecureCache:
         self._write_cache_to_disk()
 
     def _write_cache_to_disk(self) -> None:
-        """Actually encrypt and write cache data to the secure cache file."""
+        """Write the cache data to the secure cache file."""
         try:
             self.cache_data["last_updated"] = time.time()
 
-            # Written in the clear, like the sensitive config: a device key
-            # could be recomputed by anyone holding the Pi. Tang seals the file
-            # when it is switched on, which is the protection that holds.
             secure_data = {
                 "data": self.cache_data,
                 "version": "3.0",

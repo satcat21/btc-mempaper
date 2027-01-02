@@ -5,7 +5,6 @@
 | `config.json` | The live configuration. Created from `config.json.example` on install |
 | `config.json.example` | The shipped defaults, copied verbatim by `install.sh` |
 | `config.sensitive.json` | Wallet addresses, admin users, secrets. Sealed when Tang is on |
-| `.config_key` | Device key for the sensitive half. Never copy it off the device |
 
 ## Every setting is documented in [../docs/CONFIG_REFERENCE.md](../docs/CONFIG_REFERENCE.md)
 

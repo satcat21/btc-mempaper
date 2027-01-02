@@ -67,12 +67,6 @@ class ConfigManager:
         self.last_skipped_sensitive = []
         self.config = self.load_config()
 
-        # Only rewrites a file that an old version has encrypted.
-        try:
-            self.secure_manager.migrate_encrypted_to_plaintext()
-        except Exception as e:
-            print(f"⚠️ Secure config migration skipped: {e}")
-
         self.config_lock = threading.RLock()  # Thread-safe config access
         self.change_callbacks = []  # List of callbacks to call when config changes
         self.file_observer = None

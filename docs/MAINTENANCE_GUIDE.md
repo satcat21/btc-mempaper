@@ -198,7 +198,7 @@ directly rather than trusting a clean start:
 ```bash
 .venv/bin/python -c "import gevent.ssl; print('gevent ok')"
 .venv/bin/python -c "from PIL import Image; import io; b=io.BytesIO(); Image.new('RGB',(1,1)).save(b,'WEBP'); print('pillow webp ok')"
-.venv/bin/python -c "import cryptography, psutil, babel; print('imports ok')"
+.venv/bin/python -c "import cryptography, babel; print('imports ok')"
 
 curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' http://localhost:5000/
 journalctl -u mempaper.service --since "5 min ago" -p warning --no-pager
@@ -253,7 +253,7 @@ python tools/check_wheels.py --platform linux_armv6l --python cp313 --arm-level 
 
 ```
 cryptography           51.0.1       OK       ARMv6
-psutil                 7.2.2        BUILDS   no wheel published for this platform; newest safe: 6.0.0
+<package>              <version>    BUILDS   no wheel published for this platform; newest safe: <version>
 ```
 
 `--suggest` names the newest published version that would install as a wheel, so

@@ -20,14 +20,11 @@ encrypted. It is what keeps the file out of Git and out of backups by default.
 
 ### By default: filesystem permissions only
 
-Earlier versions encrypted this file under a key derived from the device —
-CPU serial, MAC address, hostname. That was removed, because the key was
-reconstructible by anyone who had the device the file was on. It cost an
-Argon2id derivation at every process start and defended against nothing that
-actually happens: an attacker with a copied SD image has the serial numbers too.
-
-Encrypting under a key stored next to the ciphertext is not encryption. Writing
-in the clear is the honest description of the same security.
+The file is not encrypted under a key derived from the device, such as its CPU
+serial or MAC address. Anyone who holds the device, or a copy of its SD card and
+its serial number, can rebuild such a key. Encrypting under a key stored next to
+the ciphertext protects nothing, so writing in the clear is the honest
+description of the same security.
 
 ### With Tang enabled: sealed to a key that is not on the device
 
@@ -61,17 +58,10 @@ Setup and limits: [Self-Hosting Guide → Tang](SELF_HOSTING_GUIDE.md#part-8--ta
 }
 ```
 
-| Envelope `version` | Meaning |
-|---|---|
-| `3.0` | Current. Payload under `data`, in the clear — or the whole envelope sealed to Tang |
-| `2.x` | Legacy. Payload under `encrypted_data`, wrapped with the old device key |
+The envelope `version` is `3.0`. With Tang enabled the whole envelope is sealed. A
+file in any other format is ignored and the cache is built again.
 
-A version-2 file is decrypted once on read using the legacy device key, then
-rewritten in the clear (`🔄 Rewriting the cache without device encryption`).
-The derivation is lazy — it only ever runs if such a file is actually found —
-so a device that has already migrated never pays for it again.
-
-Note that the envelope `version` and the `cache_version` field *inside* `data`
+The envelope `version` and the `cache_version` field *inside* `data`
 are different things and do not track each other; `cache_version` describes the
 shape of the cache payload and is currently `2.0`.
 
@@ -140,7 +130,6 @@ the Tang store), so a crash mid-write cannot leave a truncated file.
 
 | Message | Meaning |
 |---|---|
-| `🔄 Rewriting the cache without device encryption` | A legacy version-2 file was found and migrated. Happens once |
 | `❌ Failed to save unified cache` | Write failed — disk full, read-only root, or Tang enabled and unreachable |
 | `Tang is enabled but the sealed store is unavailable` | Refused to write clear text over a sealed file. Fix the Tang host; nothing was overwritten |
 
@@ -149,6 +138,5 @@ the Tang store), so a crash mid-write cannot leave a truncated file.
 ## Requirements
 
 - Python 3.7+
-- `cryptography` — still required for the Tang seal path and for reading legacy
-  version-2 files
+- `cryptography` — for the Tang seal path
 - `clevis` — only when `tang_enabled`; see [`apt-requirements.txt`](../apt-requirements.txt)
