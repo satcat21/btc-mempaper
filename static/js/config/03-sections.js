@@ -301,8 +301,7 @@ function _updateWifiSaveButton() {
         saveBtn.className = 'wifi-btn wifi-btn-save';
         saveBtn.textContent = t.save || 'Save';
         saveBtn.addEventListener('click', () => _saveWifiPreferred());
-        const list = document.getElementById('wifi-saved-list');
-        if (list) list.after(saveBtn);
+        document.querySelector('.wifi-actions')?.append(saveBtn);
     } else if (!changed && saveBtn) {
         saveBtn.remove();
     }

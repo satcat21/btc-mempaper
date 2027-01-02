@@ -2355,6 +2355,7 @@ body.dark-mode .wifi-badge-saved {
 
 .wifi-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 12px;
 }
