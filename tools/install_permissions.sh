@@ -1301,7 +1301,14 @@ else
 fi
 
 # --- Setup hotspot ------------------------------------------------------------
+# enable, disable, mask and daemon-reload each make systemd read all its units
+# again, which takes seconds on a Pi Zero. So from here on they only run where
+# something has to change.
 HOTSPOT_READY=1
+
+_is_masked() {
+    [ "$(systemctl is-enabled "$1" 2>/dev/null)" = "masked" ]
+}
 
 # package: mempaper runs the program in a unit of its own, so the one from the
 # package must never start. Masking also survives a reinstall of the package.
@@ -1310,13 +1317,15 @@ claim_program() {
         echo "📦 Installing $1 for the setup hotspot..."
         apt-get install -y "$1" >/dev/null 2>&1 || true
     fi
-    systemctl stop "$1" 2>/dev/null || true
-    systemctl disable "$1" 2>/dev/null || true
-    systemctl mask "$1" 2>/dev/null || true
+    if ! _is_masked "$1" || systemctl is-active --quiet "$1" 2>/dev/null; then
+        systemctl stop "$1" 2>/dev/null || true
+        systemctl disable "$1" 2>/dev/null || true
+        systemctl mask "$1" 2>/dev/null || true
+    fi
     if ! command -v "$1" >/dev/null 2>&1; then
         HOTSPOT_READY=0
         echo "⚠️  Could not install $1, which the setup hotspot needs. Try: sudo apt-get install $1"
-    elif [ "$(systemctl is-enabled "$1" 2>/dev/null)" != "masked" ]; then
+    elif ! _is_masked "$1"; then
         HOTSPOT_READY=0
         echo "⚠️  Could not turn off the system's own $1 service, which can block the setup hotspot"
     else
@@ -1334,26 +1343,47 @@ claim_program hostapd   # the access point itself
 # They read their config through mempaper-hotspot-config, which takes it from
 # <project>/cache/. Not /tmp: mempaper.service's PrivateTmp would put a /tmp
 # write in a namespace private to that service, invisible to these units.
-install -m 644 "${SCRIPT_DIR}/mempaper-hostapd.service" /etc/systemd/system/mempaper-hostapd.service
-install -m 644 "${SCRIPT_DIR}/mempaper-dnsmasq.service" /etc/systemd/system/mempaper-dnsmasq.service
+UNITS_CHANGED=0
+# unit name, content from stdin
+install_unit() {
+    local target="/etc/systemd/system/$1" new
+    new="$(mktemp)"
+    cat > "${new}"
+    if ! cmp -s "${new}" "${target}"; then
+        install -m 644 "${new}" "${target}"
+        UNITS_CHANGED=1
+    fi
+    rm -f "${new}"
+}
+install_unit mempaper-hostapd.service < "${SCRIPT_DIR}/mempaper-hostapd.service"
+install_unit mempaper-dnsmasq.service < "${SCRIPT_DIR}/mempaper-dnsmasq.service"
 # Package work that runs for hours lives in a unit of its own, so restarting
 # mempaper.service cannot kill it. Not enabled: mempaper writes a queue and
 # starts it on demand.
-sed -e "s|__PROJECT_DIR__|${PROJECT_DIR}|g" -e "s|__SERVICE_USER__|${SERVICE_USER}|g"     "${SCRIPT_DIR}/mempaper-build.service" > /etc/systemd/system/mempaper-build.service
+BUILD_UNIT="$(mktemp)"
+sed -e "s|__PROJECT_DIR__|${PROJECT_DIR}|g" -e "s|__SERVICE_USER__|${SERVICE_USER}|g" \
+    "${SCRIPT_DIR}/mempaper-build.service" > "${BUILD_UNIT}"
+install_unit mempaper-build.service < "${BUILD_UNIT}"
+rm -f "${BUILD_UNIT}"
 # apt steps likewise, so dpkg never runs inside mempaper.service's cgroup. A
 # template with nothing to substitute; mempaper starts one instance per step.
-install -m 644 "${SCRIPT_DIR}/mempaper-apt@.service" /etc/systemd/system/mempaper-apt@.service
-systemctl daemon-reload
-detail "✅ Services for the setup hotspot, apt and package builds written"
+install_unit mempaper-apt@.service < "${SCRIPT_DIR}/mempaper-apt@.service"
+[ "${UNITS_CHANGED}" = "0" ] || systemctl daemon-reload
+detail "✅ Services for the setup hotspot, apt and package builds are in place"
 
 # Disable nftables systemd service so its inet-filter DROP policy never loads.
 # Trixie's default /etc/nftables.conf creates an 'inet filter input' chain with
 # policy drop, which silently kills DHCP DISCOVER broadcasts (UDP 67) from
 # hotspot clients. NM's iptables-nft NAT and DHCP rules use separate 'ip nat'
 # and 'ip filter' tables (policy accept) — they work correctly without this service.
-systemctl stop nftables    2>/dev/null || true
-systemctl disable nftables 2>/dev/null || true
-if systemctl is-enabled --quiet nftables 2>/dev/null || systemctl is-active --quiet nftables 2>/dev/null; then
+_nftables_is_on() {
+    systemctl is-enabled --quiet nftables 2>/dev/null || systemctl is-active --quiet nftables 2>/dev/null
+}
+if _nftables_is_on; then
+    systemctl stop nftables 2>/dev/null || true
+    systemctl disable nftables 2>/dev/null || true
+fi
+if _nftables_is_on; then
     HOTSPOT_READY=0
     echo "⚠️  Could not turn off the nftables service, which can block the setup hotspot"
 else
@@ -1363,13 +1393,16 @@ fi
 
 # --- Integrated mode cleanup -------------------------------------------------
 # The setup hotspot is part of mempaper.service, without a service of its own.
-systemctl stop mempaper-onboarding.service 2>/dev/null || true
-systemctl disable mempaper-onboarding.service 2>/dev/null || true
-systemctl mask mempaper-onboarding.service 2>/dev/null || true
-rm -f /etc/systemd/system/mempaper-onboarding.service
-systemctl daemon-reload
+ONBOARDING_UNIT=/etc/systemd/system/mempaper-onboarding.service
+if [ -e "${ONBOARDING_UNIT}" ] || [ -L "${ONBOARDING_UNIT}" ]; then
+    systemctl stop mempaper-onboarding.service 2>/dev/null || true
+    systemctl disable mempaper-onboarding.service 2>/dev/null || true
+    rm -f "${ONBOARDING_UNIT}"
+    systemctl daemon-reload
+fi
 
-if systemctl enable mempaper.service 2>/dev/null; then
+if systemctl is-enabled --quiet mempaper.service 2>/dev/null \
+    || systemctl enable mempaper.service 2>/dev/null; then
     detail "✅ mempaper.service starts at boot"
 else
     echo "⚠️  Could not set mempaper.service to start at boot. Before its first installation this is normal"
