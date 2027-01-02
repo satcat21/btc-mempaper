@@ -3,6 +3,7 @@ monitor, and decides what happens when a block arrives. The behaviour of each
 other area is in the mixins of the services package.
 """
 
+import _thread
 import logging
 import os
 import queue
@@ -654,10 +655,21 @@ class MempaperApp(StartupMixin, WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"⚠️ Failed to flush cache metadata on shutdown: {e}")
 
     def _install_shutdown_flush_handler(self):
-        """Flush pending cache writes before the process exits on SIGTERM."""
+        """Flush pending cache writes before the process exits on SIGTERM.
+
+        Gunicorn has a handler of its own by now, which lets open requests
+        finish. It still runs, and the flush goes on beside it: a handler can
+        interrupt gevent's event loop, where waiting for a lock is an error.
+        """
+        server_handler = signal.getsignal(signal.SIGTERM)
+
         def _handler(signum, frame):
-            self._flush_pending_caches_on_shutdown()
-            os._exit(0)
+            if callable(server_handler):
+                _thread.start_new_thread(self._flush_pending_caches_on_shutdown, ())
+                server_handler(signum, frame)
+            else:
+                self._flush_pending_caches_on_shutdown()
+                os._exit(0)
         try:
             signal.signal(signal.SIGTERM, _handler)
         except Exception as e:
@@ -666,7 +678,6 @@ class MempaperApp(StartupMixin, WifiHotspotMixin, DonationsMixin, RecoveryMixin,
     def run(self, host='0.0.0.0', port=5000, debug=False):
         """Serve the app without gunicorn."""
         print(f"🚀 Starting mempaper server on {host}:{port}")
-        self._install_shutdown_flush_handler()
 
         if self.socketio:
             self.socketio.run(self.app, host=host, port=port, debug=debug, allow_unsafe_werkzeug=True)
@@ -683,6 +694,7 @@ def get_app_instance():
     global _app_instance
     if _app_instance is None:
         _app_instance = MempaperApp()
+        _app_instance._install_shutdown_flush_handler()
         # Start background tasks (runs under both gunicorn and direct mode)
         _app_instance._start_pillow_rebuild_if_needed()
         _app_instance._start_wheel_rebuild_if_needed(start=False)
@@ -703,5 +715,5 @@ def get_socketio():
 if __name__ == '__main__':
     print("🚀 Starting mempaper Bitcoin Dashboard (Direct Mode)")
     print("=" * 60)
-    mempaper_app = MempaperApp()
+    mempaper_app = get_app_instance()
     mempaper_app.run(debug=False)

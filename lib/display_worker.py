@@ -51,6 +51,9 @@ def main():
     display = WaveshareDisplay(config=config_manager.config)
 
     def cleanup():
+        # On a service stop the signal comes from systemd and from the app. The
+        # second one must not interrupt the release of the GPIO lines.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         with contextlib.suppress(Exception):
             display.cleanup()
 

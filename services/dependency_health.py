@@ -242,7 +242,7 @@ class DependencyHealthMixin:
     def _check_syntax(name, argv, stdin=None):
         try:
             result = subprocess.run(argv, input=stdin, capture_output=True, text=True,
-                                    errors='replace', timeout=5)
+                                    errors='replace', timeout=30)  # the device is busy at startup
         except Exception as e:
             print(f'⚠️ Dependency check ({name}): {e}')
             return {'name': name, 'detail': str(e)}
