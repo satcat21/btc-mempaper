@@ -8,12 +8,9 @@ import os
 import re
 import requests
 import subprocess
-import time
 
-# The result of the last check, which the page shows while a new one runs. The
-# file's age is the age of the check.
+# The result of the last check, which the page shows while a new one runs.
 CACHE_FILE = os.path.join(PROJECT_ROOT, 'cache', 'releases.json')
-MAX_AGE_SECONDS = 3600
 
 # The first version that supports updates from the web page. Installing an older
 # one would leave the user no way back without SSH.
@@ -309,35 +306,25 @@ def _cached_entries(cached):
 
 def _store(cached, fresh):
     """Keep a check for the next page load, writing only what changed."""
+    if fresh == cached:
+        return
     try:
-        if fresh == cached:
-            os.utime(CACHE_FILE)
-        else:
-            atomic_write_json(CACHE_FILE, fresh, ensure_ascii=False)
+        atomic_write_json(CACHE_FILE, fresh, ensure_ascii=False)
     except OSError as e:
         print(f"⚠️ Could not store the release list: {e}")
-
-
-def _is_stale():
-    try:
-        age = time.time() - os.stat(CACHE_FILE).st_mtime
-    except OSError:
-        return True
-    # A device without a clock battery can have a file dated ahead of it.
-    return not 0 <= age < MAX_AGE_SECONDS
 
 
 def available_releases(refresh=False):
     """The installable releases, newest first, and where to read about them.
 
     Without `refresh` this is the result of the last check, if there is one.
-    'stale' then says that it is time for another. 'offline' says that a check
-    did not reach the remote, so the list is the last one known.
+    'cached' then tells the page to ask again with `refresh`. 'offline' says that
+    a check did not reach the remote, so the list is the last one known.
     """
     cached = _read_cache()
     if cached and not refresh:
-        return {**cached['result'], 'stale': _is_stale(), 'offline': False}
-    return {**_check_remote(cached), 'stale': False}
+        return {**cached['result'], 'cached': True, 'offline': False}
+    return {**_check_remote(cached), 'cached': False}
 
 
 # Where a host lists its releases. One that keeps no release objects has no such

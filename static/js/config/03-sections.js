@@ -824,8 +824,9 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer, r
         if (refresh && releasesData.offline) {
             showNotification(window.translations?.releases_load_failed || 'Failed to load releases', 'error');
         }
-        // Not awaited: the list on screen is usable while the next one loads.
-        if (releasesData.stale) {
+        // Every page load looks for a new release. Not awaited: the list on
+        // screen is usable meanwhile.
+        if (releasesData.cached) {
             _refreshReleases(releasesData, versionData, selectEl, updateBtn, notesContainer);
         }
     } catch (err) {
