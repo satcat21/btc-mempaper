@@ -428,7 +428,7 @@ When the installer finishes, the device goes **straight into normal operation** 
 - Copies the example config (skipped if `config/config.json` already exists)
 - Configures the e-ink display (interactive prompt)
 - Generates and installs the `mempaper.service` systemd unit
-- Sets up Wi-Fi hotspot permissions
+- Gives mempaper the system access it needs and prepares the setup hotspot
 - Disables UFW and `nftables` — their default chains drop the DHCP broadcasts the setup hotspot depends on
 - Optionally configures fail2ban
 - Starts the service

@@ -23,6 +23,12 @@
 
 set -e
 
+# What was done step by step, for a run over SSH. During an update, where
+# verify_release.py names the release, the log only shows the results.
+detail() {
+    [ -n "${MEMPAPER_RELEASE:-}" ] || echo "$1"
+}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RULES_SRC="${SCRIPT_DIR}/90-mempaper-wifi.rules"
 RULES_DEST="/etc/polkit-1/rules.d/90-mempaper-wifi.rules"
@@ -63,12 +69,11 @@ if ! id "${SERVICE_USER}" >/dev/null 2>&1; then
     echo "    sudo bash $0 mempaper"
     exit 1
 fi
-echo "👤  Installing permissions for service user: ${SERVICE_USER}"
+detail "👤 Installing permissions for service user: ${SERVICE_USER}"
 
-echo "📋 Installing polkit rule for mempaper Wi-Fi onboarding…"
 cp "${RULES_SRC}" "${RULES_DEST}"
 chmod 644 "${RULES_DEST}"
-echo "✅  Rule installed: ${RULES_DEST}"
+detail "✅ polkit rule written: ${RULES_DEST}"
 
 # --- sudoers: scoped passwordless sudo for all mempaper operations ----------
 # settings.modify.system cannot be granted via polkit rules/pkla on
@@ -77,10 +82,11 @@ echo "✅  Rule installed: ${RULES_DEST}"
 # All rules are restricted to the exact commands mempaper actually runs.
 # See docs/SECURITY_GUIDE.md for threat model and rationale.
 SUDOERS_FILE="/etc/sudoers.d/mempaper"
+# sudo skips files with a dot in their name, so the rules have no effect until
+# they are validated and renamed.
+SUDOERS_NEW="${SUDOERS_FILE}.new"
 # What this file was called when it only carried Wi-Fi grants. Removed once the
-# new one has been written *and* validated — never before, because a sudoers
-# file that fails validation is deleted below, and doing the removal first would
-# turn a syntax error into a device with no grants at all.
+# new one is in place, so that a device always has grants.
 LEGACY_SUDOERS_FILE="/etc/sudoers.d/mempaper-wifi"
 APT_INSTALL_WRAPPER="/usr/local/bin/mempaper-apt-install"
 ROOT_LIB="/usr/local/lib/mempaper"
@@ -131,7 +137,7 @@ rm -rf "${ROOT_LIB}.old"
 [ ! -d "${ROOT_LIB}" ] || mv "${ROOT_LIB}" "${ROOT_LIB}.old"
 mv "${ROOT_LIB}.new" "${ROOT_LIB}"
 rm -rf "${ROOT_LIB}.old"
-echo "✅  Root-owned helper files installed: ${ROOT_LIB}"
+detail "✅ Helper files written: ${ROOT_LIB}"
 
 # verify_release.py checks signatures with gpgv.
 if ! command -v gpgv >/dev/null 2>&1; then
@@ -477,7 +483,7 @@ WRAPPER
 } > "${APT_INSTALL_WRAPPER}"
 chown root:root "${APT_INSTALL_WRAPPER}"
 chmod 755 "${APT_INSTALL_WRAPPER}"
-echo "✅  apt install wrapper installed: ${APT_INSTALL_WRAPPER}"
+detail "✅ apt install wrapper written: ${APT_INSTALL_WRAPPER}"
 
 # Install the apt step runner - what mempaper-apt@<step>.service executes. It
 # takes one argument, and only a fixed step name is accepted, each mapped to a
@@ -587,7 +593,7 @@ exit "$RC"
 RUNNER
 chown root:root "${APT_RUNNER}"
 chmod 755 "${APT_RUNNER}"
-echo "✅  apt step runner installed: ${APT_RUNNER}"
+detail "✅ apt step runner written: ${APT_RUNNER}"
 
 # Install the swap switch. The disk-backed swap file is registered noauto (see
 # tools/setup_swap.sh), so nothing mounts it at boot: a dashboard that is only
@@ -694,7 +700,7 @@ esac
 SWAPPER
 chown root:root "${SWAP_HELPER}"
 chmod 755 "${SWAP_HELPER}"
-echo "✅  swap switch installed: ${SWAP_HELPER}"
+detail "✅ swap switch written: ${SWAP_HELPER}"
 
 # Install Python upgrade wrapper — runs tools/upgrade_python.sh --force --no-restart
 # Scoped: no arguments, executes a single known script path, cannot be used arbitrarily.
@@ -706,7 +712,7 @@ exec bash "${ROOT_LIB}/tools/upgrade_python.sh" --force --no-restart
 WRAPPER
 chown root:root "${UPGRADE_PYTHON_WRAPPER}"
 chmod 755 "${UPGRADE_PYTHON_WRAPPER}"
-echo "✅  Python upgrade wrapper installed: ${UPGRADE_PYTHON_WRAPPER}"
+detail "✅ Python upgrade wrapper written: ${UPGRADE_PYTHON_WRAPPER}"
 
 # Install post-install wrapper — applies system configuration (periodic TRIM and
 # anything else added later) that the web updater cannot apply on its own.
@@ -718,7 +724,7 @@ exec bash "${ROOT_LIB}/tools/postinstall.sh"
 WRAPPER
 chown root:root "${POSTINSTALL_WRAPPER}"
 chmod 755 "${POSTINSTALL_WRAPPER}"
-echo "✅  Post-install wrapper installed: ${POSTINSTALL_WRAPPER}"
+detail "✅ Post-install wrapper written: ${POSTINSTALL_WRAPPER}"
 
 # Install permissions-refresh wrapper — brings the root-owned files, these
 # wrappers and the sudoers set up to the checked-out release.
@@ -735,7 +741,7 @@ exec /usr/bin/python3 -I "${ROOT_LIB}/tools/verify_release.py" "${PROJECT_DIR}" 
 WRAPPER
 chown root:root "${REFRESH_PERMS_WRAPPER}"
 chmod 755 "${REFRESH_PERMS_WRAPPER}"
-echo "✅  Permissions refresh wrapper installed: ${REFRESH_PERMS_WRAPPER}"
+detail "✅ Permissions refresh wrapper written: ${REFRESH_PERMS_WRAPPER}"
 
 # --- Tor recovery ladder: the rungs that need configuring ---------------------
 # utils/tor_recovery escalates when nothing has reached the mempool host for a
@@ -751,9 +757,10 @@ echo "✅  Permissions refresh wrapper installed: ${REFRESH_PERMS_WRAPPER}"
 # points that already stopped answering.
 if command -v tor >/dev/null 2>&1 && [ -f /etc/tor/torrc ]; then
     TOR_RECONFIGURED=0
+    TOR_READY=1
 
     if grep -qE '^[[:space:]]*(ControlSocket|ControlPort)[[:space:]]' /etc/tor/torrc; then
-        echo "✅  tor already exposes a control endpoint — torrc left alone"
+        detail "✅ Tor already offers a control connection, /etc/tor/torrc not changed"
     else
         # A unix socket rather than the TCP port: guarded by file permissions
         # rather than merely by being on loopback, where any local account
@@ -769,7 +776,7 @@ CookieAuthentication 1
 CookieAuthFileGroupReadable 1
 TORRC
         TOR_RECONFIGURED=1
-        echo "✅  tor control socket enabled (NEWNYM rung)"
+        detail "✅ Tor control connection added to /etc/tor/torrc"
     fi
 
     # Reading the control cookie is what the group membership is for. usermod
@@ -777,18 +784,20 @@ TORRC
     # is a wrapper whose behaviour has shifted between Debian releases, while
     # usermod is the tool already proven to work on this device.
     if ! getent group debian-tor >/dev/null 2>&1; then
-        echo "⚠️  No debian-tor group on this device — NEWNYM stays unavailable"
+        TOR_READY=0
+        echo "⚠️  No debian-tor group on this device, so mempaper cannot ask Tor for a new connection"
     elif id -nG "${SERVICE_USER}" 2>/dev/null | grep -qw debian-tor; then
-        echo "✅  ${SERVICE_USER} is already in the debian-tor group"
+        detail "✅ ${SERVICE_USER} is in the debian-tor group"
     else
         # Reported with whatever the tool said. Swallowing it leaves an operator
         # with a rung that is off and nothing to explain why.
         if TOR_GROUP_ERR="$(usermod -aG debian-tor "${SERVICE_USER}" 2>&1)"; then
-            echo "✅  ${SERVICE_USER} added to the debian-tor group"
+            detail "✅ ${SERVICE_USER} added to the debian-tor group"
             TOR_RECONFIGURED=1
         else
-            echo "⚠️  Could not add ${SERVICE_USER} to debian-tor — NEWNYM stays unavailable"
-            [ -n "${TOR_GROUP_ERR}" ] && echo "    ${TOR_GROUP_ERR}"
+            TOR_READY=0
+            echo "⚠️  Could not add ${SERVICE_USER} to the debian-tor group, so mempaper cannot ask Tor for a new connection"
+            [ -z "${TOR_GROUP_ERR}" ] || echo "    ${TOR_GROUP_ERR}"
         fi
     fi
 
@@ -805,23 +814,28 @@ SUDOERS
     # every account on the device, including the one that would repair it.
     if visudo -c -f "${TOR_SUDOERS_TMP}" >/dev/null 2>&1; then
         install -m 0440 -o root -g root "${TOR_SUDOERS_TMP}" /etc/sudoers.d/mempaper-tor
-        echo "✅  tor restart permission installed (tor_auto_restart rung)"
+        detail "✅ sudo rule for restarting Tor written: /etc/sudoers.d/mempaper-tor"
     else
-        echo "⚠️  Generated tor sudoers rule was rejected by visudo — not installed"
+        TOR_READY=0
+        echo "⚠️  The sudo rule for restarting Tor is not valid and was not installed"
     fi
     rm -f "${TOR_SUDOERS_TMP}"
 
     if [ "${TOR_RECONFIGURED}" = "1" ]; then
-        systemctl restart tor@default.service >/dev/null 2>&1 \
-            || systemctl restart tor.service >/dev/null 2>&1 \
-            || echo "⚠️  Could not restart tor — the control socket appears on its next restart"
+        if systemctl restart tor@default.service >/dev/null 2>&1 \
+            || systemctl restart tor.service >/dev/null 2>&1; then
+            detail "✅ Tor restarted"
+        else
+            TOR_READY=0
+            echo "⚠️  Could not restart Tor. Its new settings apply after its next restart"
+        fi
         # Deliberately no mempaper restart here. This script runs *inside* an
         # update, invoked by the very process it would kill; the updater
         # restarts the service itself once it is finished, and install.sh
         # starts it fresh. An unavailable rung is remembered for the life of
         # the process, so that restart is what makes the new rungs visible.
-        echo "✅  tor restarted; mempaper picks up the new rungs on its next start"
     fi
+    [ "${TOR_READY}" = "0" ] || echo "✅ Tor control available"
 fi
 
 # The updater compares the files in ROOT_LIB directly, so no stamp is needed.
@@ -904,7 +918,7 @@ fi
 WRAPPER
 chown root:root "${CLEAR_WIFI_WRAPPER}"
 chmod 755 "${CLEAR_WIFI_WRAPPER}"
-echo "✅  WiFi clear wrapper installed: ${CLEAR_WIFI_WRAPPER}"
+detail "✅ WiFi clear wrapper written: ${CLEAR_WIFI_WRAPPER}"
 
 # Saved-WiFi-check wrapper — root-owned since connection files aren't
 # readable by the service user. Exit 0 = a saved network exists, 1 = none.
@@ -926,7 +940,7 @@ exit 1
 WRAPPER
 chown root:root "${HAS_SAVED_WIFI_WRAPPER}"
 chmod 755 "${HAS_SAVED_WIFI_WRAPPER}"
-echo "✅  Saved-WiFi-check wrapper installed: ${HAS_SAVED_WIFI_WRAPPER}"
+detail "✅ Saved-WiFi-check wrapper written: ${HAS_SAVED_WIFI_WRAPPER}"
 
 # Hotspot config wrapper — run as root by the hostapd and dnsmasq units before
 # they start. The app writes both files as the service user, and dnsmasq's
@@ -973,7 +987,7 @@ WRAPPER
 } > "${HOTSPOT_CONFIG_WRAPPER}"
 chown root:root "${HOTSPOT_CONFIG_WRAPPER}"
 chmod 755 "${HOTSPOT_CONFIG_WRAPPER}"
-echo "✅  Hotspot config wrapper installed: ${HOTSPOT_CONFIG_WRAPPER}"
+detail "✅ Hotspot config wrapper written: ${HOTSPOT_CONFIG_WRAPPER}"
 
 # Network override wrapper — writes the two small config files a WiFi reset
 # needs. Their contents are fixed here: cloud-init runs commands it finds in its
@@ -998,9 +1012,10 @@ esac
 WRAPPER
 chown root:root "${NET_OVERRIDE_WRAPPER}"
 chmod 755 "${NET_OVERRIDE_WRAPPER}"
-echo "✅  Network override wrapper installed: ${NET_OVERRIDE_WRAPPER}"
+detail "✅ Network override wrapper written: ${NET_OVERRIDE_WRAPPER}"
+echo "✅ Helper scripts up to date (${ROOT_LIB})"
 
-cat > "${SUDOERS_FILE}" <<EOF
+cat > "${SUDOERS_NEW}" <<EOF
 # mempaper sudoers rules — generated by tools/install_permissions.sh
 # Rules are scoped to the exact commands mempaper runs. See docs/SECURITY_GUIDE.md.
 
@@ -1213,37 +1228,33 @@ ${SERVICE_USER} ALL=(root) NOPASSWD: ${CHMOD_BIN} 700 /home/pi/.ssh
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${CHMOD_BIN} 600 /home/pi/.ssh/authorized_keys
 ${SERVICE_USER} ALL=(root) NOPASSWD: ${CAT_BIN} /home/pi/.ssh/authorized_keys
 EOF
-chmod 440 "${SUDOERS_FILE}"
-# Validate the file (visudo -c exits non-zero if syntax is wrong)
-if visudo -c -f "${SUDOERS_FILE}" >/dev/null 2>&1; then
-    echo "✅  Sudoers rule installed: ${SUDOERS_FILE}"
-    # Only now is the old file safe to drop. Two sudoers files in
-    # /etc/sudoers.d are both live, so leaving the legacy one behind would keep
-    # granting whatever it listed - including grants deliberately removed from
-    # the new set, which is the kind of leftover a security review is meant to
-    # catch and a rename is a silly way to introduce.
+chmod 440 "${SUDOERS_NEW}"
+# Without valid rules the files already there stay in force, and the script
+# carries on but ends with an error.
+SUDOERS_OK=1
+if SUDOERS_ERR="$(visudo -c -f "${SUDOERS_NEW}" 2>&1)"; then
+    mv -f "${SUDOERS_NEW}" "${SUDOERS_FILE}"
+    detail "✅ sudo rules written: ${SUDOERS_FILE}"
+    echo "✅ sudo rules checked and active"
+    # Files in /etc/sudoers.d are all live, so the legacy one would keep
+    # granting what the new set leaves out.
     if [ -f "${LEGACY_SUDOERS_FILE}" ]; then
         rm -f "${LEGACY_SUDOERS_FILE}"
-        echo "🧹  Removed superseded ${LEGACY_SUDOERS_FILE}"
+        detail "🧹 Removed ${LEGACY_SUDOERS_FILE}, which the new rules replace"
     fi
 else
-    echo "❌  Sudoers rule invalid — removing to avoid lockout"
-    rm -f "${SUDOERS_FILE}"
-    # The legacy file is deliberately left where it is. It is stale, but it is
-    # valid and it is what the running device is currently relying on; removing
-    # it here would leave no grants at all and take the hotspot, the updater and
-    # the recovery paths down with it.
-    [ -f "${LEGACY_SUDOERS_FILE}" ] \
-        && echo "⚠️  Keeping ${LEGACY_SUDOERS_FILE} — it is out of date, but removing it would leave no sudo grants at all"
+    SUDOERS_OK=0
+    rm -f "${SUDOERS_NEW}"
+    echo "❌ The new sudo rules are not valid and were not installed:"
+    echo "${SUDOERS_ERR}"
 fi
 
 # Ensure the service user is in the 'netdev' group
 if id -nG "${SERVICE_USER}" | grep -qw netdev; then
-    echo "✅  User '${SERVICE_USER}' is already in the 'netdev' group"
+    detail "✅ ${SERVICE_USER} is in the netdev group"
 else
-    echo "➕  Adding '${SERVICE_USER}' to the 'netdev' group…"
     usermod -aG netdev "${SERVICE_USER}"
-    echo "✅  Done — group change takes effect on next login / reboot"
+    detail "✅ ${SERVICE_USER} added to the netdev group"
 fi
 
 # Also install a .pkla (legacy localauthority) file for settings.modify.system
@@ -1274,61 +1285,55 @@ ResultInactive=yes
 ResultActive=yes
 EOF
 chmod 644 "${PKLA_FILE}"
-echo "✅  Legacy pkla rule installed: ${PKLA_FILE}"
+detail "✅ polkit rule for older systems written: ${PKLA_FILE}"
 
 # Restart polkit so the new rule is picked up immediately
-echo "🔄  Restarting polkit…"
-if systemctl restart polkit 2>/dev/null; then
-    echo "✅  polkit restarted"
+# Some older Pi OS images use the second unit name.
+if systemctl restart polkit 2>/dev/null || systemctl restart polkitd 2>/dev/null; then
+    detail "✅ polkit restarted"
 else
-    # Some older Pi OS images use a different unit name
-    systemctl restart polkitd 2>/dev/null && echo "✅  polkitd restarted" \
-        || echo "⚠️  Could not restart polkit — reboot the Pi to apply the rule"
+    echo "⚠️  Could not restart polkit. Reboot the Pi to apply the new rules"
 fi
 
-echo ""
 if command -v nmcli >/dev/null 2>&1; then
-    _PERMS=$(sudo -u "$SERVICE_USER" nmcli general permissions 2>/dev/null || true)
-    _MODIFY=$(echo "$_PERMS" | grep -c 'settings\.modify\.system.*\(yes\|ja\)' || true)
-    _SHARE=$(echo  "$_PERMS" | grep -c 'wifi\.share\.protected.*\(yes\|ja\)'   || true)
+    _PERMS=$(sudo -u "$SERVICE_USER" env LC_ALL=C nmcli general permissions 2>/dev/null || true)
+    _MODIFY=$(echo "$_PERMS" | grep -c 'settings\.modify\.system.*yes' || true)
+    _SHARE=$(echo  "$_PERMS" | grep -c 'wifi\.share\.protected.*yes'   || true)
     if [ "$_MODIFY" -ge 1 ] && [ "$_SHARE" -ge 1 ]; then
-        echo "✅  Wi-Fi permissions installed and verified."
+        echo "✅ mempaper can change Wi-Fi settings"
     else
-        echo "✅  Wi-Fi permissions installed."
-        echo "⚠️  Permissions not yet active — a reboot may be required for polkit rules to take effect."
+        echo "⚠️  mempaper cannot change Wi-Fi settings yet. Reboot the Pi to apply the new rules"
     fi
 else
-    echo "✅  Wi-Fi permissions installed."
+    echo "⚠️  mempaper cannot change Wi-Fi settings, because nmcli (NetworkManager) is not installed"
 fi
-echo ""
 
-# --- Captive-portal DNS (dnsmasq) ---------------------------------------------
-# Ensure dnsmasq is installed for wildcard DNS during setup hotspot.
-if ! command -v dnsmasq >/dev/null 2>&1; then
-    echo "📦  Installing dnsmasq for captive-portal DNS..."
-    apt-get install -y dnsmasq >/dev/null 2>&1 || true
-fi
-# Stop, disable, and MASK the system dnsmasq service so it can never auto-start
-# (masking survives 'apt-get install dnsmasq' re-runs, unlike plain disable).
-# mempaper runs its own dnsmasq under mempaper-dnsmasq.service (installed below).
-systemctl stop dnsmasq 2>/dev/null || true
-systemctl disable dnsmasq 2>/dev/null || true
-systemctl mask dnsmasq 2>/dev/null || true
-echo "✅  System dnsmasq masked (mempaper-dnsmasq.service owns DHCP/DNS for the setup hotspot)"
+# --- Setup hotspot ------------------------------------------------------------
+HOTSPOT_READY=1
 
-# --- Setup hotspot AP (hostapd) ------------------------------------------------
-# hostapd creates the setup-hotspot access point directly
-if ! command -v hostapd >/dev/null 2>&1; then
-    echo "📦  Installing hostapd for the setup hotspot..."
-    apt-get install -y hostapd >/dev/null 2>&1 || true
-fi
-# Stop, disable, and MASK the system hostapd service so it never auto-starts
-# or conflicts with mempaper-hostapd.service (which takes over wlan0 only
-# while the setup hotspot is active).
-systemctl stop hostapd 2>/dev/null || true
-systemctl disable hostapd 2>/dev/null || true
-systemctl mask hostapd 2>/dev/null || true
-echo "✅  System hostapd masked (mempaper-hostapd.service owns the setup hotspot AP)"
+# package: mempaper runs the program in a unit of its own, so the one from the
+# package must never start. Masking also survives a reinstall of the package.
+claim_program() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "📦 Installing $1 for the setup hotspot..."
+        apt-get install -y "$1" >/dev/null 2>&1 || true
+    fi
+    systemctl stop "$1" 2>/dev/null || true
+    systemctl disable "$1" 2>/dev/null || true
+    systemctl mask "$1" 2>/dev/null || true
+    if ! command -v "$1" >/dev/null 2>&1; then
+        HOTSPOT_READY=0
+        echo "⚠️  Could not install $1, which the setup hotspot needs. Try: sudo apt-get install $1"
+    elif [ "$(systemctl is-enabled "$1" 2>/dev/null)" != "masked" ]; then
+        HOTSPOT_READY=0
+        echo "⚠️  Could not turn off the system's own $1 service, which can block the setup hotspot"
+    else
+        detail "✅ The system's own $1 service is turned off"
+    fi
+}
+
+claim_program dnsmasq   # DHCP and wildcard DNS for the captive portal
+claim_program hostapd   # the access point itself
 
 # Install the two on-demand systemd units mempaper starts/stops for the setup
 # hotspot. Neither is enabled — mempaper_app.py controls them directly via
@@ -1347,7 +1352,7 @@ sed -e "s|__PROJECT_DIR__|${PROJECT_DIR}|g" -e "s|__SERVICE_USER__|${SERVICE_USE
 # template with nothing to substitute; mempaper starts one instance per step.
 install -m 644 "${SCRIPT_DIR}/mempaper-apt@.service" /etc/systemd/system/mempaper-apt@.service
 systemctl daemon-reload
-echo "✅  mempaper-hostapd.service and mempaper-dnsmasq.service installed"
+detail "✅ Services for the setup hotspot, apt and package builds written"
 
 # Disable nftables systemd service so its inet-filter DROP policy never loads.
 # Trixie's default /etc/nftables.conf creates an 'inet filter input' chain with
@@ -1356,10 +1361,16 @@ echo "✅  mempaper-hostapd.service and mempaper-dnsmasq.service installed"
 # and 'ip filter' tables (policy accept) — they work correctly without this service.
 systemctl stop nftables    2>/dev/null || true
 systemctl disable nftables 2>/dev/null || true
-echo "✅  nftables service disabled (prevents DHCP broadcast drop on Trixie)"
+if systemctl is-enabled --quiet nftables 2>/dev/null || systemctl is-active --quiet nftables 2>/dev/null; then
+    HOTSPOT_READY=0
+    echo "⚠️  Could not turn off the nftables service, which can block the setup hotspot"
+else
+    detail "✅ The nftables service is turned off"
+fi
+[ "${HOTSPOT_READY}" = "0" ] || echo "✅ Setup hotspot services ready"
 
 # --- Integrated mode cleanup -------------------------------------------------
-echo "🔧 Enforcing integrated service mode (no separate onboarding service)…"
+# The setup hotspot is part of mempaper.service, without a service of its own.
 systemctl stop mempaper-onboarding.service 2>/dev/null || true
 systemctl disable mempaper-onboarding.service 2>/dev/null || true
 systemctl mask mempaper-onboarding.service 2>/dev/null || true
@@ -1367,11 +1378,13 @@ rm -f /etc/systemd/system/mempaper-onboarding.service
 systemctl daemon-reload
 
 if systemctl enable mempaper.service 2>/dev/null; then
-    echo "✅  mempaper.service enabled"
+    detail "✅ mempaper.service starts at boot"
 else
-    echo "⚠️  Could not enable mempaper.service (generate/install it first if missing)"
+    echo "⚠️  Could not set mempaper.service to start at boot. Before its first installation this is normal"
 fi
 
-echo ""
-echo "✅  All done. Reboot to verify integrated hotspot onboarding in mempaper.service."
-echo "   Monitor:  sudo journalctl -u mempaper.service -f"
+if [ "${SUDOERS_OK}" = "0" ]; then
+    echo "❌ Finished without the new sudo rules. Functions that need them, such as updates and the setup hotspot, may fail"
+    exit 1
+fi
+detail "✅ Done. New group memberships apply after: sudo systemctl restart mempaper.service"

@@ -50,7 +50,7 @@ dropping privileges correctly.
 - [11. Admin account](#11-admin-account)
 - [12. E-ink display and SPI](#12-e-ink-display-and-spi)
 - [13. Systemd service](#13-systemd-service)
-- [14. Wi-Fi permissions and radio](#14-wi-fi-permissions-and-radio)
+- [14. System access and Wi-Fi radio](#14-system-access-and-wi-fi-radio)
 - [15. Wi-Fi power management](#15-wi-fi-power-management)
 - [16. Login banner and CLI](#16-login-banner-and-cli)
 - [17. Optional hardening](#17-optional-hardening)
@@ -72,7 +72,7 @@ The installer asks these upfront and then runs unattended. Decide them now:
 | fail2ban | Yes | [Step 17](#17-optional-hardening) |
 | Unattended security updates | Yes | [Step 17](#17-optional-hardening) |
 | Persistent logging | **No** | [Step 2](#2-persistent-logging-optional) |
-| Wi-Fi country code | `DE` | [Step 14](#14-wi-fi-permissions-and-radio) |
+| Wi-Fi country code | `DE` | [Step 14](#14-system-access-and-wi-fi-radio) |
 | Disable SSH password auth | Yes | [Step 17](#17-optional-hardening) |
 
 The admin password is validated: at least 16 characters, with an uppercase
@@ -545,7 +545,7 @@ sudo systemctl daemon-reload
 
 ---
 
-## 14. Wi-Fi permissions and radio
+## 14. System access and Wi-Fi radio
 
 Installs the polkit rule and sudoers entries that let the service manage
 NetworkManager connections, the hotspot, and its iptables rules without a

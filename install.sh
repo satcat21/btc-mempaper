@@ -21,7 +21,7 @@
 #   4. Copies example config and applies the chosen mempool source
 #   5. Configures e-ink display (interactive selection + driver download)
 #   6. Generates and installs systemd service file
-#   7. Installs WiFi/hotspot permissions (polkit + sudoers)
+#   7. Sets up system access and the setup hotspot (polkit + sudoers)
 #   8. Disables WiFi power management (prevents BCM43430 beacon misses)
 #   9. Enables and starts the mempaper service
 #
@@ -1258,11 +1258,14 @@ EOF
     ok "tor slightly deprioritized (Nice=5) without delaying its startup"
 fi
 
-# ── Step 7: WiFi/hotspot permissions ───────────────────────────────────────
-step "Step 7/9 — Installing WiFi hotspot permissions"
+# ── Step 7: System access and hotspot ───────────────────────────────────────
+step "Step 7/9 — Setting up system access and the setup hotspot"
 
-sudo bash tools/install_permissions.sh "$SERVICE_USER"
-ok "WiFi permissions installed"
+if sudo bash tools/install_permissions.sh "$SERVICE_USER"; then
+    ok "System access and setup hotspot ready"
+else
+    warn "System access is incomplete, see the messages above"
+fi
 
 # Apply any version pins declared in apt-requirements.txt. Step 1 installed the
 # packages — 'name=version' is a spec apt-get install already understands — but
