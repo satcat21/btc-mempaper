@@ -1,7 +1,7 @@
 // Form-level input validation: addresses, xpubs, SSH keys, colors,
 // plus address masking and the wallet-balance privacy toggle.
-// Part 1 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Part 1 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 // What a number input is worth when the form is collected.
 //
@@ -556,7 +556,7 @@ const _WEBHOOK_ACTIVE_BADGE = '<span style="font-size:.75em;font-weight:600;colo
 
 function _copyableUrlHtml(url, label) {
     const display = label ? `<span style="font-size:.75em;opacity:.6;margin-right:5px">${label}</span>` : '';
-    return `<div style="margin-top:4px">${display}<code class="info-copyable" onclick="navigator.clipboard.writeText(this.textContent).then(()=>this.classList.add('copied'))" title="Click to copy">${_escHtml(url)}</code></div>`;
+    return `<div style="margin-top:4px">${display}<code class="info-copyable" onclick="copyText(this.textContent).then(ok => this.classList.toggle('copied', ok))" title="Click to copy">${escapeHtml(url)}</code></div>`;
 }
 
 // The token makes the URL unguessable, so this option is always shown.
@@ -595,7 +595,7 @@ function _webhookRelayHtml(relayWsUrl, t) {
             t.webhook_option_b_step2 || 'Create a session — note the token UUID. Set the LNbits Webhook URL to <code>https://your-host/{token}</code>.',
             t.webhook_option_b_step3 || 'Paste the full WebSocket URL (e.g. <code>wss://your-host/ws/{token}</code>) in the field below.',
         ];
-        body = `<ol style="margin:0;padding-left:1.4em;font-size:.9em;line-height:1.7">${steps.map(step => `<li>${step}</li>`).join('')}</ol>`;
+        body = `<ol style="margin:0;padding-left:1.4em;font-size:.9em;line-height:1.7"><li>${steps.join('</li><li>')}</li></ol>`;
     }
     return '<div style="border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:10px 12px">'
         + `<div style="font-weight:600;margin-bottom:6px">${t.webhook_option_b_title || 'Option B — Self-hosted webhook-tester'} <small style="opacity:.65;font-weight:400">${t.webhook_option_b_subtitle || '(works over the internet)'}</small>${relayWsUrl ? _WEBHOOK_ACTIVE_BADGE : ''}</div>`
@@ -700,297 +700,161 @@ function setLanguage(lang) {
     window.scrollTo({ top: savedScrollY, behavior: 'instant' });
 }
 
-// Fix: Define closeOpsecModal globally for HTML onclick handlers
-function closeOpsecModal() {
-    const opsecModal = document.getElementById('opsec-modal');
-    if (opsecModal) {
-        opsecModal.style.display = 'none';
-        opsecModal.style.position = '';
-        opsecModal.style.top = '';
-        opsecModal.style.left = '';
-        opsecModal.style.transform = '';
-        opsecModal.style.margin = '';
-    }
-    window.currentModalOpsec = null;
+function escapeHtml(text) {
+    return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// Fix: Define closeMemeModal globally for HTML onclick handlers
-function closeMemeModal() {
-    const memeModal = document.getElementById('meme-modal');
-    if (memeModal) {
-        memeModal.style.display = 'none';
-        // Clear any inline styles that might interfere with centering
-        memeModal.style.position = '';
-        memeModal.style.top = '';
-        memeModal.style.left = '';
-        memeModal.style.transform = '';
-        memeModal.style.margin = '';
-    }
-    window.currentModalMeme = null;
-}
-// One Socket.IO connection for the whole settings page, pinned to polling.
-//
-// The default client opens on polling and then probes a WebSocket upgrade.
-// That probe does not survive this server - a single cooperatively scheduled
-// gevent worker - and when it fails it takes the polling transport down with
-// it, so the client reconnects straight back into the same failure for as
-// long as the page is open. The dashboard has always pinned polling and set
-// its own timeouts for this reason; these are its settings.
-//
-// Sharing one connection matters as much as the transport. Engine.IO expects
-// a single request in flight per transport, and the page was opening two
-// independent sockets, doubling the polling traffic a one-worker server has
-// to answer.
-function getConfigSocket() {
-    if (window.configSocket) return window.configSocket;
-    if (typeof io === 'undefined') return null;
-    window.configSocket = io({
-        transports: ['polling'],
-        upgrade: false,
-        rememberUpgrade: false,
-        autoConnect: true,
-        forceNew: false,
-        timeout: 20000,
-        reconnection: true,
-        reconnectionAttempts: Infinity,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 3000,
-        withCredentials: false,
-        pollingTimeout: 30000
-    });
-    return window.configSocket;
-}
-
-    function initializeWebSocket() {
-        // Connect to backend using Socket.IO
-        const socket = getConfigSocket();
-        if (socket) {
-            if (window._configEventsBound) return;
-            window._configEventsBound = true;
-
-            socket.on('disconnect', function(reason) {
-                console.warn('Config WebSocket disconnected:', reason);
-            });
-
-            socket.on('connect_error', function(error) {
-                console.error('Config WebSocket connection error:', error);
-            });
-
-            // Running totals while a wallet scan is still going
-            socket.on('wallet_scan_progress', function(data) {
-                if (window._suppressWalletUpdates) return;
-                try {
-                    _handleWalletScanProgress(data);
-                } catch (e) {
-                    console.warn('Could not apply wallet scan progress:', e);
-                }
-            });
-
-            // A scan has ended, however it ended
-            socket.on('wallet_scan_finished', function() {
-                // Backstop for rows the per-key progress events did not settle,
-                // so a scan that ends without reporting every row still clears.
-                document.querySelectorAll('.wallet-table tbody tr').forEach(row => {
-                    const display = row.querySelector('.wallet-balance-display');
-                    if (display && display.dataset.preScanValue !== undefined) {
-                        // Nothing reported this row, so the zero it was started
-                        // at is not its balance - put back what it had.
-                        _setWalletBalanceText(display, display.dataset.preScanValue);
-                        delete display.dataset.preScanValue;
-                    }
-                    _setWalletRowScanning(row, false);
-                });
-                // Rows restored above change the total the card should show.
-                _refreshWalletPreviewFromRows();
-            });
-
-            socket.on('wallet_balance_updated', function(data) {
-                if (window._suppressWalletUpdates) return;
-                const tbody = document.querySelector('.wallet-table tbody');
-                if (!tbody) return;
-                const allEntries = [].concat(data.addresses || [], data.xpubs || []);
-                const prevAddrs = data.prev_addresses || [];
-                const prevXpubs = data.prev_xpubs || [];
-                const allPrev = [].concat(prevAddrs, prevXpubs);
-                // Each entry is matched to its row by the key it carries, not
-                // by position. The broadcast carries only the addresses that
-                // hold a balance and keeps extended keys in a separate list,
-                // while the table holds every entry in configuration order - so
-                // the two orders part company as soon as one address sits at
-                // zero, and matching by position writes a balance onto whatever
-                // row happens to be in that slot. Extended keys were left out
-                // of the update entirely for the same reason.
-                allEntries.forEach(entry => {
-                    const key = entry.address || entry.xpub || '';
-                    const row = _walletRowForKey(key);
-                    if (!row) return;
-                    const display = row.querySelector('.wallet-balance-display');
-                    if (!display) return;
-                    const bal = entry.balance_btc || entry.balance || entry.cached_balance || 0;
-                    _setWalletBalanceText(display, bal.toFixed(8));
-                    _settleWalletRow(display);
-                    display.style.color = 'var(--accent)';
-                    display.style.opacity = '1';
-                    display.title = 'Live balance data';
-                    // A settled balance means no scan is outstanding.
-                    _setWalletRowScanning(row, false);
-                });
-
-                // Toast notifications per entry
-                allEntries.forEach(entry => {
-                    const label = entry.comment || entry.xpub_short || 'Wallet';
-                    const bal = entry.balance_btc || 0;
-                    const addr = entry.address || entry.xpub || '';
-                    const prev = allPrev.find(p => (p.address || p.xpub) === addr);
-                    const prevBal = prev ? (prev.balance_btc || 0) : -1;
-
-                    var isStartup = data.startup_refresh || data.after_config_save || false;
-                    if (prevBal < 0 || isStartup) {
-                        // Skip toast on startup/config-save — only toast for genuinely new wallets
-                    } else if (bal !== prevBal) {
-                        showLiveToast(window.translations?.toast_wallet_title || 'Wallet', `'${label}' balance: ${prevBal.toFixed(8)} → ${bal.toFixed(8)} BTC`, 'color_wallets');
-                    }
-                });
-            });
-
-            socket.on('bitaxe_stats_updated', function(data) {
-                if (!data || !data.miners) return;
-                const rows = document.querySelectorAll('.bitaxe-table-container tbody tr');
-                rows.forEach(row => {
-                    const ipInput = row.querySelector('.bitaxe-address-input');
-                    const diffDisplay = row.querySelector('.bitaxe-best-diff-display');
-                    if (!ipInput || !diffDisplay) return;
-                    const ip = ipInput.value.trim();
-                    const minerData = data.miners[ip];
-                    if (!minerData) return;
-                    if (minerData.online) {
-                        diffDisplay.textContent = formatBitaxeDifficulty(minerData.best_diff);
-                        diffDisplay.style.color = 'var(--accent)';
-                    } else {
-                        diffDisplay.textContent = 'Offline';
-                        diffDisplay.style.color = '#ff6b6b';
-                    }
-                    // Toast for best diff changes — only when a real previous value exists
-                    const label = minerData.label || ip;
-                    if (minerData.best_diff > 0 && minerData.prev_best_diff > 0 && minerData.best_diff !== minerData.prev_best_diff) {
-                        showLiveToast(window.translations?.toast_bitaxe_title || 'Bitaxe', `New best diff for ${label}: ${formatBitaxeDifficulty(minerData.best_diff)}`, 'color_bitaxe_stats');
-                    }
-
-                });
-            });
-
-            socket.on('found_blocks_updated', function(data) {
-                if (!data || !data.blocks) return;
-                const rows = document.querySelectorAll('.block-reward-table-container tbody tr');
-                rows.forEach(row => {
-                    const addrInput = row.querySelector('.block-reward-address-input');
-                    if (!addrInput) return;
-                    const address = addrInput.value.trim();
-                    const blockData = data.blocks[address];
-                    if (!blockData) return;
-                    let cell = row.querySelector('td[data-address]');
-                    if (!cell) {
-                        const cells = row.querySelectorAll('td');
-                        if (cells.length >= 3) cell = cells[2];
-                    }
-                    if (cell) {
-                        cell.textContent = blockData.count || '0';
-                        cell.style.color = 'var(--accent)';
-                    }
-                    if (blockData.count > blockData.prev_count) {
-                        const diff = blockData.count - blockData.prev_count;
-                        showLiveToast(window.translations?.toast_block_found_title || 'Block Found', `${blockData.label}: ${diff} new block${diff > 1 ? 's' : ''} found! (total: ${blockData.count})`, 'color_bitaxe_stats');
-                    }
-                })
-            });
-
-            socket.on('donation_received', function(donation) {
-                // Prepend new row to table if it is currently visible
-                const tbody = document.getElementById('donation-history-tbody');
-                if (tbody) {
-                    // Remove the "No donations yet" placeholder row if present
-                    if (tbody.rows.length === 1 && tbody.rows[0].cells.length === 1) {
-                        tbody.innerHTML = '';
-                    }
-                    const ts = _formatDonationTime(donation.timestamp);
-                    const bh = donation.block_height != null ? _fmtNum(donation.block_height) : '—';
-                    const sats = _fmtNum(donation.amount_sats || 0);
-                    const msg = donation.message
-                        ? escapeHtml(donation.message) : '<em style="color:#888">—</em>';
-                    const tr = document.createElement('tr');
-                    tr.style.cssText = 'border-bottom:1px solid var(--border-color);';
-                    tr.innerHTML = `
-                        <td style="padding:5px 8px; white-space:nowrap;">${ts}</td>
-                        <td style="padding:5px 8px; text-align:right; font-family:var(--font-mono); color:var(--text-secondary);">${bh}</td>
-                        <td style="padding:5px 8px; text-align:right; font-weight:bold; color:var(--accent); font-family:var(--font-mono);">${sats}</td>
-                        <td style="padding:5px 8px;">${msg}</td>`;
-                    tbody.insertBefore(tr, tbody.firstChild);
-                    const totalEl = document.getElementById('donation-total-sats');
-                    if (totalEl) {
-                        const prev = parseInt(totalEl.dataset.total || '0', 10);
-                        const next = prev + (donation.amount_sats || 0);
-                        totalEl.dataset.total = next;
-                        totalEl.textContent = _fmtNum(next) + ' sats';
-                    }
-                }
-                showDonationToast(donation);
-            });
-
-            // Auto-update started — show toast notification
-            socket.on('auto_update_started', function() {
-                const t = window.translations || {};
-                _buildLiveToast(
-                    [_toastIcon('update', 'accent'), ' ' + (t.auto_update_started || 'Auto-update started')],
-                    [t.auto_update_started_body || 'Checking for system and software updates...'],
-                    '#F7931A',
-                    10000
-                );
-            });
-
-            // Display status - keep the hint below the display selector current
-            // and report an error with what actually failed. A successful refresh
-            // clears the hint.
-            socket.on('display_update', function(data) {
-                const hint = document.getElementById('display-driver-hint');
-                if (data.status === 'success') {
-                    if (hint) _setDisplayHint(hint, 'ok');
-                    return;
-                }
-                if (data.status !== 'error') return;
-                const t = window.translations || {};
-                if (hint) _setDisplayHint(hint,
-                    data.display_state === 'error' ? 'error_state' : 'error', data.message);
-                _buildLiveToast(
-                    [_toastIcon('error'), ' ' + (t.toast_error || 'Error')],
-                    [_displayErrorText(data.message)],
-                    '#dc3545',
-                    12000
-                );
-            });
-
-            // Auto-update service restart — show countdown modal
-            socket.on('service_restarting', function(data) {
-                const t = window.translations || {};
-                const _icon = '<img src="/static/icons/update.svg" alt="" class="modal-title-icon">';
-                const title = data.reason === 'auto_update'
-                    ? `${_icon} ${(t.auto_updating_to || 'Auto-updating to')} ${data.tag || ''}`
-                    : (t.service_restarting || 'Service restarting...');
-                // Capture current process start time so polling can detect a fresh process
-                fetch('/api/health', { cache: 'no-store' })
-                    .then(r => r.json())
-                    .then(h => {
-                        window._restartPending = { oldStarted: h.started, tag: data.tag };
-                        _showRestartCountdown(title, data.estimated_seconds || 25, { updateTag: data.tag, oldStarted: h.started });
-                    })
-                    .catch(() => {
-                        window._restartPending = { oldStarted: null, tag: data.tag };
-                        _showRestartCountdown(title, data.estimated_seconds || 25, { updateTag: data.tag });
-                    });
-            });
-        } else {
-            console.error('Socket.IO client (window.io) not found. Make sure socket.io.min.js is loaded.');
+/** Put text on the clipboard. Returns whether that worked. */
+async function copyText(text) {
+    // navigator.clipboard only exists in secure contexts, and the device is
+    // usually reached over plain HTTP on the LAN.
+    if (navigator.clipboard) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (error) {
+            console.warn('Clipboard refused, using a selection instead:', error);
         }
     }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;opacity:0;top:0;left:0;pointer-events:none';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+}
+
+/** Keep the address tables and the donation history current, and report changes. */
+function bindTableUpdates(socket) {
+    socket.on('wallet_scan_progress', (data) => {
+        if (window._suppressWalletUpdates) return;
+        try {
+            _handleWalletScanProgress(data);
+        } catch (e) {
+            console.warn('Could not apply wallet scan progress:', e);
+        }
+    });
+    socket.on('wallet_scan_finished', _settleScannedRows);
+    socket.on('wallet_balance_updated', _showWalletBalances);
+    socket.on('bitaxe_stats_updated', _showMinerStats);
+    socket.on('found_blocks_updated', _showFoundBlocks);
+    socket.on('donation_received', _showDonation);
+    socket.on('auto_update_started', announceAutoUpdate);
+    socket.on('display_update', _showDisplayUpdate);
+    socket.on('service_restarting', _showServiceRestart);
+}
+
+/** A scan has ended. Rows that no progress event settled get their value back. */
+function _settleScannedRows() {
+    document.querySelectorAll('.wallet-table tbody tr').forEach(row => {
+        const display = row.querySelector('.wallet-balance-display');
+        if (display?.dataset.preScanValue !== undefined) {
+            _setWalletBalanceText(display, display.dataset.preScanValue);
+            delete display.dataset.preScanValue;
+        }
+        _setWalletRowScanning(row, false);
+    });
+    // The restored rows change the total the card should show.
+    _refreshWalletPreviewFromRows();
+}
+
+// Entries are matched to rows by key: the broadcast holds only the addresses
+// with a balance and lists extended keys separately, so positions do not agree.
+function _showWalletBalances(data) {
+    if (window._suppressWalletUpdates || !document.querySelector('.wallet-table tbody')) return;
+    for (const entry of [...(data.addresses || []), ...(data.xpubs || [])]) {
+        const row = _walletRowForKey(entry.address || entry.xpub || '');
+        const display = row?.querySelector('.wallet-balance-display');
+        if (!display) continue;
+        const balance = entry.balance_btc || entry.balance || entry.cached_balance || 0;
+        _setWalletBalanceText(display, balance.toFixed(8));
+        _settleWalletRow(display);
+        Object.assign(display.style, { color: 'var(--accent)', opacity: '1' });
+        display.title = 'Live balance data';
+        // A settled balance means no scan is outstanding.
+        _setWalletRowScanning(row, false);
+    }
+    forEachBalanceChange(data, (label, before, after) => showLiveToast(
+        window.translations?.toast_wallet_title || 'Wallet',
+        `'${label}' balance: ${before.toFixed(8)} → ${after.toFixed(8)} BTC`, 'color_wallets'));
+}
+
+function _showMinerStats(data) {
+    document.querySelectorAll('.bitaxe-table-container tbody tr').forEach(row => {
+        const ip = row.querySelector('.bitaxe-address-input')?.value.trim();
+        const display = row.querySelector('.bitaxe-best-diff-display');
+        const miner = data?.miners?.[ip];
+        if (!miner || !display) return;
+        display.textContent = miner.online ? formatBitaxeDifficulty(miner.best_diff) : 'Offline';
+        display.style.color = miner.online ? 'var(--accent)' : '#ff6b6b';
+        // Only a real previous value makes this a new record.
+        if (miner.best_diff > 0 && miner.prev_best_diff > 0 && miner.best_diff !== miner.prev_best_diff) {
+            showLiveToast(window.translations?.toast_bitaxe_title || 'Bitaxe',
+                `New best diff for ${miner.label || ip}: ${formatBitaxeDifficulty(miner.best_diff)}`,
+                'color_bitaxe_stats');
+        }
+    });
+}
+
+function _showFoundBlocks(data) {
+    document.querySelectorAll('.block-reward-table-container tbody tr').forEach(row => {
+        const address = row.querySelector('.block-reward-address-input')?.value.trim();
+        const blocks = data?.blocks?.[address];
+        if (!blocks) return;
+        const cell = row.querySelector('td[data-address]');
+        cell.textContent = blocks.count || '0';
+        cell.style.color = 'var(--accent)';
+        if (blocks.count > blocks.prev_count) {
+            showLiveToast(window.translations?.toast_block_found_title || 'Block Found',
+                foundBlocksText(blocks), 'color_bitaxe_stats');
+        }
+    });
+}
+
+function _showDonation(donation) {
+    const tbody = document.getElementById('donation-history-tbody');
+    if (tbody) {
+        // The "No donations yet" line is a single cell.
+        if (tbody.rows.length === 1 && tbody.rows[0].cells.length === 1) tbody.replaceChildren();
+        tbody.insertAdjacentHTML('afterbegin', _donationRowHtml(donation));
+        const total = document.getElementById('donation-total-sats');
+        if (total) {
+            total.dataset.total = parseInt(total.dataset.total || '0', 10) + (donation.amount_sats || 0);
+            total.textContent = `${_fmtNum(total.dataset.total)} sats`;
+        }
+    }
+    showDonationToast(donation);
+}
+
+/** Keep the hint below the display selector current and report what failed. */
+function _showDisplayUpdate(data) {
+    const hint = document.getElementById('display-driver-hint');
+    if (data.status === 'success') {
+        if (hint) _setDisplayHint(hint, 'ok');
+        return;
+    }
+    if (data.status !== 'error') return;
+    if (hint) _setDisplayHint(hint, data.display_state === 'error' ? 'error_state' : 'error', data.message);
+    _buildLiveToast(
+        [_toastIcon('error'), ` ${window.translations?.toast_error || 'Error'}`],
+        [_displayErrorText(data.message)],
+        '#dc3545',
+        12000
+    );
+}
+
+async function _showServiceRestart(data) {
+    const t = window.translations || {};
+    const title = data.reason === 'auto_update'
+        ? `<img src="/static/icons/update.svg" alt="" class="modal-title-icon"> ${t.auto_updating_to || 'Auto-updating to'} ${escapeHtml(data.tag || '')}`
+        : (t.service_restarting || 'Service restarting...');
+    // The start time of the process that is about to stop tells it from the next one.
+    const oldStarted = (await fetchHealth())?.started || null;
+    window._restartPending = { oldStarted, tag: data.tag };
+    _showRestartCountdown(title, data.estimated_seconds || 25, { updateTag: data.tag, oldStarted });
+}
 
 // A v3 hidden service address is 56 base32 characters. Anything else ending in
 // .onion is a typo: it cannot resolve, and the transport rules key off the

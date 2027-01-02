@@ -14,6 +14,7 @@ theirs. Under gevent, threading.local is greenlet-local, which is the same.
 Cookies are refused, so a call behaves as the stateless requests.get() did.
 network_gate patches Session.request on the class, so it covers these too.
 """
+import contextlib
 import threading
 from http.cookiejar import DefaultCookiePolicy
 
@@ -27,6 +28,17 @@ _local = threading.local()
 _MAX_PROXY_POOLS = 8
 
 
+def _drop_surplus_proxy_pools(session):
+    """Close the pools of all proxies once there are too many of them."""
+    for adapter in session.adapters.values():
+        managers = getattr(adapter, 'proxy_manager', {})
+        if len(managers) > _MAX_PROXY_POOLS:
+            for manager in managers.values():
+                with contextlib.suppress(Exception):
+                    manager.clear()
+            managers.clear()
+
+
 def http_session() -> requests.Session:
     """This thread's pooled session."""
     session = getattr(_local, 'session', None)
@@ -35,13 +47,5 @@ def http_session() -> requests.Session:
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         _local.session = session
     else:
-        for adapter in session.adapters.values():
-            managers = getattr(adapter, 'proxy_manager', None)
-            if managers and len(managers) > _MAX_PROXY_POOLS:
-                for manager in managers.values():
-                    try:
-                        manager.clear()
-                    except Exception:
-                        pass
-                managers.clear()
+        _drop_surplus_proxy_pools(session)
     return session

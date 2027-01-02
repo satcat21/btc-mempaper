@@ -1,7 +1,8 @@
 """Mempool validation, session status, and reading/writing configuration.
 """
 
-from utils.translations import translations
+import contextlib
+from utils.translations import translations, translations_for
 from flask import jsonify
 from flask import request
 from flask import session
@@ -30,12 +31,10 @@ def _with_live_height(self, payload):
     Live blocks after page load arrive on countdown_updated, which already
     carries block_height; this only has to be right for the first paint.
     """
-    try:
-        height = getattr(self, 'current_block_height', None)
+    with contextlib.suppress(TypeError, ValueError):
+        height = self.current_block_height
         if height is not None and isinstance(payload, dict):
             payload['block_height'] = int(height)
-    except (TypeError, ValueError):
-        pass
     return payload
 
 
@@ -67,14 +66,12 @@ def validate_tang_connection(self):
     # 'key' and failure identity as 'code', so both can be looked up without
     # matching on English text - and the English already in the entry is the
     # fallback for a language that has no wording yet.
-    _t = translations.get(self.config.get('language', 'en'), translations['en'])
+    texts = translations_for(self.config.get('language'))
     for check in checks:
-        key = check.get('key')
-        if key:
-            check['name'] = _t.get(f'tang_check_{key}', check['name'])
-        code = check.get('code')
-        if code:
-            check['error'] = _t.get(f'tang_err_{code}', check.get('error', ''))
+        if key := check.get('key'):
+            check['name'] = texts.get(f'tang_check_{key}', check['name'])
+        if code := check.get('code'):
+            check['error'] = texts.get(f'tang_err_{code}', check.get('error', ''))
 
     # Offer the value the operator needs when nothing is pinned yet, so the
     # page can fill it in rather than making them copy it off the server.
@@ -103,7 +100,7 @@ def preview_tang_disable(self):
     recoverable=false means the server cannot be reached, so the sealed
     data can never be opened again and switching off can only discard it.
     """
-    store = getattr(self, 'tang_store', None)
+    store = self.tang_store
     if store is None:
         return jsonify({'recoverable': True, 'items': [], 'reason': ''})
     try:
@@ -125,7 +122,7 @@ def disable_tang(self):
     from managers.tang_store import TangLocked
     from flask import request as _request
 
-    store = getattr(self, 'tang_store', None)
+    store = self.tang_store
     if store is None:
         return jsonify({'error': 'Tang store unavailable'}), 500
 
@@ -159,7 +156,6 @@ def disable_tang(self):
         'unsealed': len(result['unsealed']),
         'deleted': len(result['deleted']),
     })
-
 
 
 @routes.route('/api/mempool/validate', methods=['GET'])
@@ -197,11 +193,10 @@ def session_refresh(self):
             'message': 'Session refreshed successfully',
             'session_info': self.auth_manager.get_session_info()
         })
-    else:
-        return jsonify({
-            'success': False,
-            'message': 'Session could not be refreshed'
-        }), 401
+    return jsonify({
+        'success': False,
+        'message': 'Session could not be refreshed'
+    }), 401
 
 
 def _with_cached_balances(wallet_api, entries):
@@ -209,17 +204,15 @@ def _with_cached_balances(wallet_api, entries):
     cached = wallet_api.get_cached_wallet_balances()
     if not cached or 'addresses' not in cached:
         return entries, None
-    balances = {row['address']: row['balance_btc'] for row in cached['addresses']}
-    balances.update((row['xpub'], row['balance_btc']) for row in cached.get('xpubs', ()))
+    balances = ({row['address']: row['balance_btc'] for row in cached['addresses']}
+                | {row['xpub']: row['balance_btc'] for row in cached.get('xpubs', ())})
     return ([{**entry, 'cached_balance': balances.get(entry.get('address'), 0.0)} for entry in entries],
             cached.get('total_btc', 0.0))
 
 
 def _add_wallets(self, config_data):
     """Put the wallets of the secure configuration, with balances, into a config payload."""
-    wallet_api = getattr(self.image_renderer, 'wallet_api', None)
-    if not wallet_api or not wallet_api.secure_config_manager:
-        return
+    wallet_api = self.image_renderer.wallet_api
     entries = (wallet_api.secure_config_manager.load_secure_config() or {}).get(
         'wallet_balance_addresses_with_comments')
     if entries is None:
@@ -263,7 +256,7 @@ def get_config(self):
         # language other than the saved one.
         saved_lang = self.config.get("language", "en")
         labels = (translations.get(request.args.get('lang', saved_lang))
-                  or translations.get(saved_lang, translations["en"]))
+                  or translations_for(saved_lang))
 
         config_data = self.config_manager.get_current_config()
         _add_wallets(self, config_data)
@@ -279,7 +272,6 @@ def get_config(self):
             'block_height_preview': block_height_scale,
             'schema': self.config_manager.get_config_schema(labels),
             'categories': self.config_manager.get_categories(labels),
-            'color_options': self.config_manager.get_color_options(),
             # Offered as dropdown suggestions on the mempool host field
             # when Tor is enabled; the field stays free-text so a
             # self-hosted hidden service can be entered instead.
@@ -292,7 +284,6 @@ def get_config(self):
         print(f"Error in get_config: {e}")
         traceback.print_exc()
         return jsonify({'error': safe_error(e)}), 500
-
 
 
 @routes.route('/api/config/block-height-scale', methods=['GET'])
@@ -325,25 +316,6 @@ def get_config_preview_data(self):
         return jsonify({'error': safe_error(e)}), 500
 
 
-def _seal_with_tang(self):
-    """Seal what is already on disk, after Tang was switched on.
-
-    Switching off is not handled here: that has to unseal or discard, so it goes
-    through /api/tang/disable before the config is ever saved.
-    """
-    try:
-        store = getattr(self, 'tang_store', None)
-        if store is None:
-            return
-        outcome = store.enable()
-        print(f"🔐 Tang enabled — sealed: {outcome['sealed']}, "
-              f"already sealed: {len(outcome['already_sealed'])}")
-        for failure in outcome['failed']:
-            print(f"⚠️ Could not seal {failure['label']}: {failure['error']}")
-    except Exception as e:
-        print(f"❌ Tang could not be enabled: {e}")
-
-
 def _refresh_wallet_after_save(self):
     """Fetch the balances for the saved wallets and push them to the browsers."""
     try:
@@ -353,13 +325,12 @@ def _refresh_wallet_after_save(self):
         if not fresh or fresh.get('error'):
             return
         wallet_api.update_cache(fresh)
-        if getattr(self, 'socketio', None):
-            self.socketio.emit('wallet_balance_updated', {
-                **fresh,
-                'after_config_save': True,
-                'prev_addresses': before.get('addresses', []),
-                'prev_xpubs': before.get('xpubs', []),
-            }, room='authenticated')
+        self._tell_signed_in('wallet_balance_updated', {
+            **fresh,
+            'after_config_save': True,
+            'prev_addresses': before.get('addresses', []),
+            'prev_xpubs': before.get('xpubs', []),
+        })
     except Exception as e:
         print(f"⚠️ Background wallet refresh after config save failed: {e}")
 
@@ -369,7 +340,9 @@ def _after_save(self, old_config, new_config, tang_switched_on):
     try:
         # Before the rest, so that later steps write through the sealed store.
         if tang_switched_on:
-            _seal_with_tang(self)
+            # Switching off goes through /api/tang/disable, which has to unseal
+            # or discard before the config is saved.
+            self._seal_clear_files()
         if old_config:
             self._cleanup_removed_wallet_caches(old_config, new_config)
         # Creates a new ImageRenderer and API clients.
@@ -403,7 +376,7 @@ def save_config(self):
         # created here — a save that fails after this point leaves an unused key
         # rather than sealed files that nothing could read.
         tang_switched_on = bool(new_config.get('tang_enabled') and not old_config.get('tang_enabled'))
-        store = getattr(self, 'tang_store', None)
+        store = self.tang_store
         if tang_switched_on and store is not None:
             try:
                 if not store.has_sealed_key():
@@ -431,8 +404,7 @@ def save_config(self):
         # A save made while the sealed store is unreachable writes the public
         # settings and leaves the sensitive ones alone. Say which ones did not
         # take, so that the operator does not believe the edit was applied.
-        skipped = getattr(self.config_manager, 'last_skipped_sensitive', None)
-        if skipped:
+        if skipped := self.config_manager.last_skipped_sensitive:
             answer.update(partial=True, skipped_sensitive=skipped,
                           message='General settings saved. Encrypted storage is '
                                   'unavailable, so these were left unchanged: '

@@ -117,23 +117,25 @@ class _TextDraw:
             text = text[:-1]
         return text.rstrip() + '…'
 
+    def _wrap_paragraph(self, text, font, width):
+        lines, line = [], ''
+        for word in text.split(' '):
+            candidate = f'{line} {word}' if line else word
+            if self.measure(candidate, font) <= width:
+                line = candidate
+                continue
+            if line:
+                lines.append(line)
+            # Shortened if it is wider than the line - a long link, mostly.
+            line = self.fit(word, font, width) if self.measure(word, font) > width else word
+        return [*lines, line]
+
     def wrap(self, text, font, width, max_lines):
         """Lines of at most width, at most max_lines, the last one ellipsised
         when text remains."""
         lines = []
         for paragraph in text.split('\n'):
-            words = paragraph.split(' ')
-            line = ''
-            for word in words:
-                candidate = f'{line} {word}' if line else word
-                if self.measure(candidate, font) <= width:
-                    line = candidate
-                    continue
-                if line:
-                    lines.append(line)
-                # A single word wider than the line - a long link, mostly.
-                line = self.fit(word, font, width) if self.measure(word, font) > width else word
-            lines.append(line)
+            lines += self._wrap_paragraph(paragraph, font, width)
             if len(lines) > max_lines:
                 break
         if len(lines) > max_lines:
@@ -156,6 +158,38 @@ def _rounded(img, radius):
     return mask.resize(img.size, Image.LANCZOS)
 
 
+def _fit_picture(image, width, background):
+    """The whole picture as RGB at this width, or narrower if it would otherwise
+    be taller than _MAX_IMAGE_ASPECT allows."""
+    if image.mode in ('RGBA', 'LA', 'P'):
+        rgba = image.convert('RGBA')
+        image = Image.new('RGB', image.size, background)
+        image.paste(rgba, mask=rgba.split()[-1])
+    else:
+        image = image.convert('RGB')
+    height = round(width * image.height / image.width)
+    if height > width * _MAX_IMAGE_ASPECT:
+        height = round(width * _MAX_IMAGE_ASPECT)
+        width = max(1, round(height * image.width / image.height))
+    return image.resize((width, height), Image.LANCZOS)
+
+
+def _draw_avatar(card, draw, path, name, colors):
+    """The avatar, or the first letter of the name on a grey disc."""
+    try:
+        disc, mask = _circle(Image.open(path), _AVATAR) if path else (None, None)
+    except OSError:
+        disc = None
+    if disc:
+        card.paste(disc, (_PAD, _PAD), mask)
+        return
+    draw.ellipse((_PAD, _PAD, _PAD + _AVATAR, _PAD + _AVATAR), fill=colors['placeholder'])
+    initial = (name or '?').strip()[:1].upper() or '?'
+    font = _font(_FONT_BOLD, 52)
+    width = draw.textlength(initial, font=font)
+    draw.text((_PAD + (_AVATAR - width) / 2, _PAD + _AVATAR / 2 - 30), initial, font=font, fill=colors['meta'])
+
+
 def render_card(image, name, text, created_at, avatar_path=None, theme='light', now=None):
     """The post as one RGB image, WIDTH wide and as tall as it needs.
 
@@ -172,44 +206,15 @@ def render_card(image, name, text, created_at, avatar_path=None, theme='light', 
     probe = _TextDraw(ImageDraw.Draw(Image.new('RGB', (1, 1))), None)
     lines = probe.wrap(text, body_font, inner, _MAX_TEXT_LINES) if text else []
 
-    # Image: full width, or - when taller than _MAX_IMAGE_ASPECT allows -
-    # scaled down to that height and centred, the whole picture kept.
-    if image.mode in ('RGBA', 'LA', 'P'):
-        flat = Image.new('RGB', image.size, colors['bg'])
-        rgba = image.convert('RGBA')
-        flat.paste(rgba, mask=rgba.split()[-1])
-        image = flat
-    else:
-        image = image.convert('RGB')
-    img_h = round(inner * image.height / image.width)
-    img_w = inner
-    if img_h > inner * _MAX_IMAGE_ASPECT:
-        img_h = round(inner * _MAX_IMAGE_ASPECT)
-        img_w = max(1, round(img_h * image.width / image.height))
-    picture = image.resize((img_w, img_h), Image.LANCZOS)
+    picture = _fit_picture(image, inner, colors['bg'])
 
     text_h = len(lines) * line_height
-    height = (_PAD + _AVATAR + _GAP + (text_h + _GAP if lines else 0) + img_h + _PAD)
+    height = (_PAD + _AVATAR + _GAP + (text_h + _GAP if lines else 0) + picture.height + _PAD)
     card = Image.new('RGB', (WIDTH, height), colors['bg'])
     draw = ImageDraw.Draw(card)
     td = _TextDraw(draw, card)
 
-    # Avatar, or the first letter of the name on a grey disc.
-    avatar = None
-    if avatar_path and os.path.exists(avatar_path):
-        try:
-            avatar = Image.open(avatar_path)
-        except OSError:
-            avatar = None
-    if avatar is not None:
-        disc, mask = _circle(avatar, _AVATAR)
-        card.paste(disc, (_PAD, _PAD), mask)
-    else:
-        draw.ellipse((_PAD, _PAD, _PAD + _AVATAR, _PAD + _AVATAR), fill=colors['placeholder'])
-        initial = (name or '?').strip()[:1].upper() or '?'
-        f = _font(_FONT_BOLD, 52)
-        w = draw.textlength(initial, font=f)
-        draw.text((_PAD + (_AVATAR - w) / 2, _PAD + _AVATAR / 2 - 30), initial, font=f, fill=colors['meta'])
+    _draw_avatar(card, draw, avatar_path, name, colors)
 
     # Name · age, vertically centred on the avatar.
     x = _PAD + _AVATAR + 24
@@ -227,5 +232,5 @@ def render_card(image, name, text, created_at, avatar_path=None, theme='light', 
     if lines:
         y += _GAP
 
-    card.paste(picture, (_PAD + (inner - img_w) // 2, y), _rounded(picture, _RADIUS))
+    card.paste(picture, (_PAD + (inner - picture.width) // 2, y), _rounded(picture, _RADIUS))
     return card

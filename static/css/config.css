@@ -639,87 +639,6 @@ body.dark-mode .form-input[type="date"] {
     }
 }
 
-/* ── Color Select ───────────────────────────────────────────── */
-.color-select-container {
-    position: relative;
-    width: 100%;
-}
-
-.color-select-trigger {
-    width: 100%;
-    padding: 10px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    font-size: 0.875rem;
-    background: var(--bg-input);
-    color: var(--text-primary);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 42px;
-}
-
-.color-select-trigger:hover {
-    border-color: var(--accent);
-}
-
-.color-select-container.open .color-select-trigger {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-dim);
-}
-
-.color-select-options {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-elevated);
-    z-index: 1000;
-    max-height: 300px;
-    overflow-y: auto;
-    margin-top: 4px;
-}
-
-.color-category-header {
-    padding: 8px 12px;
-    font-weight: 700;
-    font-size: 0.7rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    background: var(--bg-card);
-    border-bottom: 1px solid var(--border-subtle);
-}
-
-.color-select-option {
-    padding: 10px 12px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    border-bottom: 1px solid var(--border-subtle);
-    transition: background-color var(--transition);
-    color: var(--text-primary);
-}
-
-.color-select-option:hover {
-    background: rgba(255,255,255,0.04);
-}
-
-.color-select-option.selected {
-    background: var(--accent-dim) !important;
-    color: var(--accent);
-    font-weight: 500;
-}
-
-.color-select-option:last-child {
-    border-bottom: none;
-}
-
 /* ── Toggle Group ───────────────────────────────────────────── */
 .toggle-group {
     display: flex;
@@ -2206,51 +2125,6 @@ body.dark-mode .meme-filename {
     background: var(--text-muted);
 }
 
-/* Loading shimmer for lazy images */
-.meme-lazy {
-    transition: opacity 0.3s ease;
-    opacity: 0.6;
-}
-
-/* Placeholder state: small centered grey icon */
-.meme-lazy:not(.loaded) {
-    width: 32px;
-    height: 32px;
-    object-fit: contain;
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    padding: 0;
-    opacity: 1;
-    filter: brightness(0) invert(0.4); /* dark grey on light background */
-}
-
-.meme-lazy:not(.loaded):hover {
-    transform: translate(-50%, -50%); /* prevent scale(1.03) on placeholder */
-}
-
-/* Dark mode: light grey icon */
-body.dark-mode .meme-lazy:not(.loaded) {
-    filter: brightness(0) invert(0.7);
-}
-
-.meme-lazy.loaded {
-    opacity: 1;
-    object-fit: cover;
-    padding: 0;
-    filter: none;
-}
-
-.meme-lazy.error {
-    opacity: 0.3;
-    filter: grayscale(1);
-}
-
-.meme-thumbnail.loaded {
-    animation: none;
-}
-
 /* ── Config-specific responsive overrides ───────────────────── */
 
 @media (min-width: 1000px) {
@@ -2401,81 +2275,6 @@ body.dark-mode .meme-lazy:not(.loaded) {
 @media (max-width: 600px) {
     .form-group-color {
         width: 100%;
-    }
-}
-
-/* ── Logout button ──────────────────────────────────────────── */
-.logout-button {
-    background: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-    text-decoration: none !important;
-    padding: 10px 18px !important;
-    border-radius: 50px !important;
-    font-size: 0.82rem !important;
-    font-weight: 500 !important;
-    transition: all var(--transition) !important;
-    border: 1px solid var(--border-color) !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    cursor: pointer !important;
-    gap: 8px !important;
-}
-
-.logout-button:hover {
-    background: var(--bg-card-hover) !important;
-    border-color: var(--accent-border) !important;
-    transform: translateY(-1px) !important;
-}
-
-@media (max-width: 480px) {
-    .logout-button {
-        padding: 10px !important;
-        border-radius: 50% !important;
-        width: 40px !important;
-        height: 40px !important;
-        justify-content: center !important;
-    }
-}
-
-/* ── Donation / live toasts — legacy classes (no longer used by JS) ─────────
-   All live toasts now use the shared glass-card style rendered inline
-   via _buildLiveToast() and are appended to #block-toast-container.
-   ─────────────────────────────────────────────────────────────────────────── */
-
-/* ── Block Toast Notifications ──────────────────────────────── */
-#block-toast-container {
-    pointer-events: none;
-}
-
-#block-toast-container > div {
-    pointer-events: auto;
-}
-
-@media (max-width: 999px) {
-    #block-toast-container {
-        top: 10px !important;
-        right: 10px !important;
-        left: 10px !important;
-        width: auto !important;
-    }
-    #block-toast-container > div {
-        min-width: auto !important;
-        max-width: none !important;
-        width: 100% !important;
-        font-size: 13px !important;
-    }
-}
-
-@media (max-width: 480px) {
-    #block-toast-container {
-        top: 5px !important;
-        right: 5px !important;
-        left: 5px !important;
-    }
-    #block-toast-container > div {
-        padding: 12px 16px !important;
-        font-size: 12px !important;
     }
 }
 
@@ -3803,40 +3602,11 @@ body.dark-mode .preview-card-dark {
 }
 
 .ssh-connect-cmd {
-    display: inline-block;
     flex: 1;
     min-width: 0;
-    font-family: monospace;
-    font-size: 0.8rem;
-    color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    background: rgba(255,255,255,0.06);
-    padding: 2px 7px;
-    border-radius: 4px;
-    cursor: pointer;
-    transition: background 0.15s;
-}
-
-.ssh-connect-cmd:hover {
-    background: rgba(255,255,255,0.1);
-}
-
-.ssh-connect-cmd.copied::after {
-    content: '';
-    display: inline-block;
-    width: 0.85em;
-    height: 0.85em;
-    margin-left: 4px;
-    background-color: var(--success);
-    -webkit-mask-image: url('/static/icons/check.svg');
-    mask-image: url('/static/icons/check.svg');
-    -webkit-mask-size: contain;
-    mask-size: contain;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-    vertical-align: -0.1em;
 }
 
 @media (max-width: 600px) {

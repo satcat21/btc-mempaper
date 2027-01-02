@@ -16,7 +16,6 @@ import hashlib
 import hmac
 import threading
 import time
-from typing import Dict, List, Tuple, Optional
 import struct
 from utils.privacy_utils import BitcoinPrivacyMasker
 
@@ -39,7 +38,7 @@ _G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
 # is built once per process and a wallet scan derives hundreds of addresses
 # under it, so the larger build pays for itself well inside a single scan.
 _WINDOW = 6
-_G_TABLE: Optional[List[List[Tuple[int, int]]]] = None
+_G_TABLE: list[list[tuple[int, int]]] | None = None
 _G_TABLE_LOCK = threading.Lock()
 
 
@@ -59,7 +58,10 @@ def _breathe() -> None:
     time.sleep(0)
 
 
-def _batch_inverse(values: List[int]) -> List[int]:
+_BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _batch_inverse(values: list[int]) -> list[int]:
     """
     The modular inverse of every value, for the cost of one inversion.
 
@@ -83,37 +85,41 @@ def _batch_inverse(values: List[int]) -> List[int]:
     return out
 
 
-def _g_table() -> List[List[Tuple[int, int]]]:
+def _to_affine_batch(points) -> list[tuple[int, int]]:
+    """Jacobian points as affine ones, with one inversion for all of them."""
+    inverses = _batch_inverse([z for _, _, z in points])
+    return [(x * zinv * zinv % _P, y * zinv * zinv * zinv % _P)
+            for (x, y, _), zinv in zip(points, inverses)]
+
+
+def _build_g_table() -> list[list[tuple[int, int]]]:
+    # Enough rows to cover a 256-bit scalar. Dividing without rounding up drops
+    # the top digits whenever the window does not divide 256, which derives
+    # wrong addresses in silence.
+    rows = (256 + _WINDOW - 1) // _WINDOW
+    per_row = (1 << _WINDOW) - 1
+    points = []          # every entry, Jacobian
+    base = _G            # affine base of the current row
+    for r in range(rows):
+        point = (base[0], base[1], 1)
+        points.append(point)
+        for _ in range(per_row - 1):
+            point = _jacobian_add_affine(point, base)
+            points.append(point)
+        _breathe()
+        if r + 1 < rows:
+            # 2^WINDOW * base, affine, to build the next row from.
+            base = _to_affine(_jacobian_add_affine(point, base))
+    affine = _to_affine_batch(points)
+    return [affine[i * per_row:(i + 1) * per_row] for i in range(rows)]
+
+
+def _g_table() -> list[list[tuple[int, int]]]:
     global _G_TABLE
     if _G_TABLE is None:
         with _G_TABLE_LOCK:
             if _G_TABLE is None:
-                # Enough rows to cover a 256-bit scalar. Dividing without
-                # rounding up drops the top digits whenever the window does
-                # not divide 256, which derives wrong addresses in silence.
-                rows = (256 + _WINDOW - 1) // _WINDOW
-                per_row = (1 << _WINDOW) - 1
-                flat = []            # every entry, Jacobian
-                base = _G            # affine base of the current row
-                for r in range(rows):
-                    point = (base[0], base[1], 1)
-                    row = [point]
-                    for _ in range(per_row - 1):
-                        point = _jacobian_add_affine(point, base)
-                        row.append(point)
-                    flat.extend(row)
-                    _breathe()
-                    if r + 1 < rows:
-                        # 2^WINDOW * base, affine, to build the next row from.
-                        base = _to_affine(_jacobian_add_affine(row[-1], base))
-                # One inversion for every entry rather than one per entry.
-                invs = _batch_inverse([pt[2] for pt in flat])
-                affine = []
-                for (x, y, _z), zinv in zip(flat, invs):
-                    zinv2 = zinv * zinv % _P
-                    affine.append((x * zinv2 % _P, y * zinv2 * zinv % _P))
-                _G_TABLE = [affine[i * per_row:(i + 1) * per_row]
-                            for i in range(rows)]
+                _G_TABLE = _build_g_table()
     return _G_TABLE
 
 
@@ -151,7 +157,7 @@ _PARENT_POINTS_LOCK = threading.Lock()
 _MAX_PARENT_POINTS = 64
 
 
-def _parent_point(parent_key: bytes) -> Tuple[int, int]:
+def _parent_point(parent_key: bytes) -> tuple[int, int]:
     """
     The public key as a curve point, decompressing it at most once.
 
@@ -159,8 +165,7 @@ def _parent_point(parent_key: bytes) -> Tuple[int, int]:
     one chain is derived from the same parent - so doing it per address spent
     an exponentiation apiece to recompute an answer that never changed.
     """
-    point = _PARENT_POINTS.get(parent_key)
-    if point is not None:
+    if (point := _PARENT_POINTS.get(parent_key)) is not None:
         return point
     if len(parent_key) != 33:
         raise ValueError("Invalid public key format")
@@ -177,7 +182,7 @@ def _parent_point(parent_key: bytes) -> Tuple[int, int]:
     return point
 
 
-def _compress_point(point: Tuple[int, int]) -> bytes:
+def _compress_point(point: tuple[int, int]) -> bytes:
     """A curve point in compressed SEC form."""
     x, y = point
     return bytes([0x02 if y % 2 == 0 else 0x03]) + x.to_bytes(32, 'big')
@@ -199,8 +204,7 @@ def _mul_g(k: int):
     result = None
     i = 0
     while k:
-        digit = k & mask
-        if digit:
+        if digit := k & mask:
             result = _jacobian_add_affine(result, table[i][digit - 1])
         k >>= _WINDOW
         i += 1
@@ -225,10 +229,10 @@ class AddressDerivation:
     def __init__(self):
         """Initialize address derivation."""
         # (extended key, chain) -> (chain pubkey, chain code, address format)
-        self._chain_cache: Dict[Tuple[str, int], Tuple[bytes, bytes, str]] = {}
+        self._chain_cache: dict[tuple[str, int], tuple[bytes, bytes, str]] = {}
         # (extended key, chain, index) -> address
-        self._address_cache: Dict[Tuple[str, int, int], str] = {}
-    
+        self._address_cache: dict[tuple[str, int, int], str] = {}
+
     def _base58_decode(self, s: str) -> bytes:
         """Decode base58 string to bytes."""
         decoded = 0
@@ -237,56 +241,46 @@ class AddressDerivation:
         for char in s:
             decoded += multi * self.BASE58_ALPHABET.index(char)
             multi *= 58
-        
+
         h = f'{decoded:x}'
         if len(h) % 2:
-            h = '0' + h
+            h = f'0{h}'
         res = bytes.fromhex(h)
-        
-        pad = 0
-        for c in s[::-1]:
-            if c == '1':
-                pad += 1
-            else:
-                break
-        
+
+        text = s[::-1]
+        pad = len(text) - len(text.lstrip('1'))
         return b'\x00' * pad + res
-    
+
     def _base58_encode(self, b: bytes) -> str:
         """Encode bytes to base58 string."""
         decoded = int.from_bytes(b, 'big')
-        
+
         encoded = ''
         while decoded > 0:
             decoded, remainder = divmod(decoded, 58)
             encoded = self.BASE58_ALPHABET[remainder] + encoded
-        
-        for byte in b:
-            if byte == 0:
-                encoded = '1' + encoded
-            else:
-                break
-        
-        return encoded
-    
+
+        pad = len(b) - len(b.lstrip(b'\x00'))
+        return '1' * pad + encoded
+
     def _hash160(self, data: bytes) -> bytes:
         """Perform RIPEMD160(SHA256(data))."""
         sha256_hash = hashlib.sha256(data).digest()
         rmd160 = hashlib.new('ripemd160')
         rmd160.update(sha256_hash)
         return rmd160.digest()
-    
+
     def _checksum(self, data: bytes) -> bytes:
         """Calculate 4-byte checksum for base58check encoding."""
         return hashlib.sha256(hashlib.sha256(data).digest()).digest()[:4]
-    
+
     def _base58check_encode(self, version: int, payload: bytes) -> str:
         """Encode with version byte and checksum."""
         data = bytes([version]) + payload
         checksum = self._checksum(data)
         return self._base58_encode(data + checksum)
-    
-    def _bech32_polymod(self, values: List[int]) -> int:
+
+    def _bech32_polymod(self, values: list[int]) -> int:
         """Bech32 polymod function."""
         GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
         chk = 1
@@ -296,28 +290,27 @@ class AddressDerivation:
             for i in range(5):
                 chk ^= GEN[i] if ((top >> i) & 1) else 0
         return chk
-    
-    def _bech32_hrp_expand(self, hrp: str) -> List[int]:
+
+    def _bech32_hrp_expand(self, hrp: str) -> list[int]:
         """Expand HRP for bech32."""
         return [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp]
-    
-    def _bech32_verify_checksum(self, hrp: str, data: List[int]) -> bool:
+
+    def _bech32_verify_checksum(self, hrp: str, data: list[int]) -> bool:
         """Verify bech32 checksum."""
         return self._bech32_polymod(self._bech32_hrp_expand(hrp) + data) == 1
-    
-    def _bech32_create_checksum(self, hrp: str, data: List[int]) -> List[int]:
+
+    def _bech32_create_checksum(self, hrp: str, data: list[int]) -> list[int]:
         """Create bech32 checksum."""
         values = self._bech32_hrp_expand(hrp) + data
         polymod = self._bech32_polymod(values + [0, 0, 0, 0, 0, 0]) ^ 1
         return [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
-    
-    def _bech32_encode(self, hrp: str, data: List[int]) -> str:
+
+    def _bech32_encode(self, hrp: str, data: list[int]) -> str:
         """Encode bech32 address."""
-        BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
         combined = data + self._bech32_create_checksum(hrp, data)
-        return hrp + '1' + ''.join([BECH32_ALPHABET[d] for d in combined])
-    
-    def _convertbits(self, data: List[int], frombits: int, tobits: int, pad: bool = True) -> Optional[List[int]]:
+        return hrp + '1' + ''.join([_BECH32_ALPHABET[d] for d in combined])
+
+    def _convertbits(self, data: list[int], frombits: int, tobits: int, pad: bool = True) -> list[int] | None:
         """Convert between bit groups."""
         acc = 0
         bits = 0
@@ -338,20 +331,19 @@ class AddressDerivation:
         elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
             return None
         return ret
-    
+
     def _pubkey_to_p2pkh_address(self, pubkey: bytes) -> str:
         """Convert public key to P2PKH (legacy) address."""
         hash160 = self._hash160(pubkey)
         return self._base58check_encode(0x00, hash160)  # 0x00 = mainnet P2PKH
-    
+
     def _pubkey_to_p2wpkh_address(self, pubkey: bytes) -> str:
         """Convert public key to P2WPKH (segwit) address."""
         hash160 = self._hash160(pubkey)
-        converted = self._convertbits(list(hash160), 8, 5)
-        if converted is None:
+        if (converted := self._convertbits(list(hash160), 8, 5)) is None:
             raise ValueError("Failed to convert bits for bech32 encoding")
         return self._bech32_encode('bc', [0] + converted)
-    
+
     def _pubkey_to_p2sh_p2wpkh_address(self, pubkey: bytes) -> str:
         """Convert public key to P2SH-wrapped P2WPKH (ypub) address."""
         # The address commits to the redeem script, which is itself the
@@ -359,16 +351,16 @@ class AddressDerivation:
         redeem_script = b'\x00\x14' + self._hash160(pubkey)
         return self._base58check_encode(0x05, self._hash160(redeem_script))
 
-    def _derive_child_key(self, parent_key: bytes, parent_chain_code: bytes, index: int) -> Tuple[bytes, bytes]:
+    def _derive_child_key(self, parent_key: bytes, parent_chain_code: bytes, index: int) -> tuple[bytes, bytes]:
         """Derive child key using BIP32."""
         if index >= 2**31:
             raise ValueError("Hardened derivation not supported for public keys")
-        
+
         # Create data for HMAC
         data = parent_key + struct.pack('>I', index)
-        
+
         hmac_result = hmac.new(parent_chain_code, data, hashlib.sha512).digest()
-        
+
         child_key_int = int.from_bytes(hmac_result[:32], 'big')
         child_chain_code = hmac_result[32:]
         if child_key_int >= _N:
@@ -397,37 +389,35 @@ class AddressDerivation:
         hmac_result = hmac.new(parent_chain_code,
                                parent_key + struct.pack('>I', index),
                                hashlib.sha512).digest()
-        child_key_int = int.from_bytes(hmac_result[:32], 'big')
-        if child_key_int >= _N:
+        if (child_key_int := int.from_bytes(hmac_result[:32], 'big')) >= _N:
             raise ValueError("Invalid child key derivation")
-        point = _jacobian_add_affine(_mul_g(child_key_int), _parent_point(parent_key))
-        if point is None:
+        if (point := _jacobian_add_affine(_mul_g(child_key_int), _parent_point(parent_key))) is None:
             raise ValueError("Invalid child key derivation")
         return point, hmac_result[32:]
-    
-    def parse_extended_key(self, extended_key: str) -> Tuple[bytes, bytes, str]:
+
+    def parse_extended_key(self, extended_key: str) -> tuple[bytes, bytes, str]:
         """
         Parse extended public key (xpub/ypub/zpub) and return public key, chain code, and format.
-        
+
         Args:
             extended_key: Extended public key string
-            
+
         Returns:
             Tuple of (public_key, chain_code, format)
             format is 'p2pkh' for xpub, 'p2sh_p2wpkh' for ypub, 'p2wpkh' for zpub
         """
         try:
             decoded = self._base58_decode(extended_key)
-            
+
             payload = decoded[:-4]
             checksum = decoded[-4:]
             if self._checksum(payload) != checksum:
                 raise ValueError("Invalid checksum")
-            
+
             version = struct.unpack('>I', payload[:4])[0]
             chain_code = payload[13:45]
             public_key = payload[45:78]
-            
+
             if version == 0x0488B21E:  # xpub (mainnet P2PKH)
                 address_format = 'p2pkh'
             elif version == 0x049D7CB2:  # ypub (mainnet P2SH-P2WPKH)
@@ -436,54 +426,48 @@ class AddressDerivation:
                 address_format = 'p2wpkh'
             else:
                 raise ValueError(f"Unsupported extended key version: {version:08x}")
-            
+
             return public_key, chain_code, address_format
-            
+
         except Exception as e:
-            raise ValueError(f"Failed to parse extended key: {e}")
-    
+            raise ValueError(f"Failed to parse extended key: {e}") from e
+
+    def _chain_parent(self, extended_key, chain):
+        """(public key, chain code, address format) of one chain of a key."""
+        if (parent := self._chain_cache.get((extended_key, chain))) is None:
+            public_key, chain_code, address_format = self.parse_extended_key(extended_key)
+            parent = (*self._derive_child_key(public_key, chain_code, chain), address_format)
+            self._chain_cache[(extended_key, chain)] = parent
+        return parent
+
+    def _child_points(self, parent_key, parent_chain_code, chain, indices):
+        """(index, Jacobian point) of every child key that can be derived."""
+        points = []
+        for i in indices:
+            try:
+                points.append((i, self._child_point_jacobian(parent_key, parent_chain_code, i)[0]))
+                if len(points) % _YIELD_EVERY == 0:
+                    _breathe()
+            except Exception as e:
+                print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
+        return points
+
     def derive_addresses(self, extended_key: str, count: int, start_index: int = 0,
-                         chain: int = CHAIN_RECEIVE) -> List[Tuple[str, int]]:
+                         chain: int = CHAIN_RECEIVE) -> list[tuple[str, int]]:
         """
         Derive addresses from one chain of an extended public key.
-        
+
         Args:
             extended_key: Extended public key (xpub/ypub/zpub)
             count: Number of addresses to derive
             start_index: Starting derivation index (default: 0)
             chain: CHAIN_RECEIVE (0) or CHAIN_CHANGE (1)
-            
+
         Returns:
             List of (address, index) tuples
         """
         try:
-            parent = self._chain_cache.get((extended_key, chain))
-            if parent is None:
-                public_key, chain_code, address_format = self.parse_extended_key(extended_key)
-                # The chain key is the same for every index below it, so once per chain
-                chain_key, chain_chaincode = self._derive_child_key(public_key, chain_code, chain)
-                parent = (chain_key, chain_chaincode, address_format)
-                self._chain_cache[(extended_key, chain)] = parent
-            chain_key, chain_chaincode, address_format = parent
-            addresses = []
-
-            # Every index under this chain is an independent derivation from
-            # the same parent, so the curve points are all computed first and
-            # the one inversion each would have cost is shared across them.
-            pending = []
-            for i in range(start_index, start_index + count):
-                cached = self._address_cache.get((extended_key, chain, i))
-                if cached is not None:
-                    addresses.append((cached, i))
-                    continue
-                try:
-                    point, _ = self._child_point_jacobian(chain_key, chain_chaincode, i)
-                    pending.append((i, point))
-                    if len(pending) % _YIELD_EVERY == 0:
-                        _breathe()
-                except Exception as e:
-                    print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
-
+            chain_key, chain_chaincode, address_format = self._chain_parent(extended_key, chain)
             encode = {
                 'p2pkh': self._pubkey_to_p2pkh_address,
                 'p2sh_p2wpkh': self._pubkey_to_p2sh_p2wpkh_address,
@@ -491,100 +475,56 @@ class AddressDerivation:
             }.get(address_format)
             if encode is None:
                 print(f"⚠️ Unsupported address format: {address_format}")
-                return addresses
+                return []
 
-            invs = _batch_inverse([pt[2] for _, pt in pending])
-            for (i, (x, y, _z)), zinv in zip(pending, invs):
-                try:
-                    zinv2 = zinv * zinv % _P
-                    child_key = _compress_point(
-                        (x * zinv2 % _P, y * zinv2 * zinv % _P))
-                    address = encode(child_key)
-                    if len(self._address_cache) >= self._MAX_CACHED_ADDRESSES:
-                        self._address_cache.clear()
-                    self._address_cache[(extended_key, chain, i)] = address
-                    addresses.append((address, i))
-                    if len(addresses) % _YIELD_EVERY == 0:
-                        _breathe()
-                except Exception as e:
-                    print(f"⚠️ Failed to derive address at chain {chain} index {i}: {e}")
-
-            addresses.sort(key=lambda pair: pair[1])
-            return addresses
+            found = {i: self._address_cache.get((extended_key, chain, i))
+                     for i in range(start_index, start_index + count)}
+            # All points first, so that they share the one inversion each would
+            # have cost.
+            points = self._child_points(chain_key, chain_chaincode, chain,
+                                        [i for i, address in found.items() if address is None])
+            for n, ((i, _), point) in enumerate(zip(points, _to_affine_batch([pt for _, pt in points])), 1):
+                if len(self._address_cache) >= self._MAX_CACHED_ADDRESSES:
+                    self._address_cache.clear()
+                found[i] = self._address_cache[(extended_key, chain, i)] = encode(_compress_point(point))
+                if n % _YIELD_EVERY == 0:
+                    _breathe()
+            return [(address, i) for i, address in found.items() if address is not None]
 
         except Exception as e:
             print(f"❌ Error deriving addresses from {BitcoinPrivacyMasker.mask_xpub(extended_key)}: {e}")
             return []
-    
+
     def derive_addresses_range(self, extended_key: str, start_index: int, end_index: int,
-                               chain: int = CHAIN_RECEIVE) -> List[Tuple[str, int]]:
+                               chain: int = CHAIN_RECEIVE) -> list[tuple[str, int]]:
         """
         Derive addresses from one chain of an extended public key for a range.
-        
+
         Args:
             extended_key: Extended public key (xpub/ypub/zpub)
             start_index: Starting derivation index (inclusive)
             end_index: Ending derivation index (exclusive)
             chain: CHAIN_RECEIVE (0) or CHAIN_CHANGE (1)
-            
+
         Returns:
             List of (address, index) tuples for the range
         """
         if end_index <= start_index:
             return []
-        
+
         count = end_index - start_index
         return self.derive_addresses(extended_key, count, start_index, chain)
 
     def validate_address(self, address: str) -> bool:
-        """
-        Validate a Bitcoin address (P2PKH, P2SH or P2WPKH).
-        
-        Args:
-            address: Bitcoin address string
-            
-        Returns:
-            True if valid, False otherwise
-        """
+        """Whether this is a Bitcoin address (P2PKH, P2SH or P2WPKH) with a correct checksum."""
         if not address:
             return False
-            
-        # Check P2WPKH (Bech32)
-        if address.startswith('bc1'):
-            try:
-                pos = address.rfind('1')
-                if pos == -1:
-                    return False
-                    
-                hrp = address[:pos]
-                data_part = address[pos+1:]
-                
-                if hrp != 'bc':
-                    return False
-                
-                decoded_data = []
-                BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-                
-                for char in data_part:
-                    index = BECH32_ALPHABET.find(char)
-                    if index == -1:
-                        return False
-                    decoded_data.append(index)
-                
-                return self._bech32_verify_checksum(hrp, decoded_data)
-            except Exception:
-                return False
-                
-        # Check P2PKH (Base58)
-        else:
-            try:
-                decoded = self._base58_decode(address)
-                
-                payload = decoded[:-4]
-                checksum = decoded[-4:]
-                if self._checksum(payload) != checksum:
-                    return False
-                    
-                return True
-            except Exception:
-                return False
+        try:
+            if address.startswith('bc1'):
+                hrp, _, data = address.rpartition('1')
+                return hrp == 'bc' and self._bech32_verify_checksum(
+                    hrp, [_BECH32_ALPHABET.index(char) for char in data])
+            decoded = self._base58_decode(address)
+            return self._checksum(decoded[:-4]) == decoded[-4:]
+        except (ValueError, TypeError, AttributeError):
+            return False

@@ -1,7 +1,7 @@
 """
 Bitaxe Miner API Module
 
-Handles fetching hashrate data from Bitaxe miners and integrating with 
+Handles fetching hashrate data from Bitaxe miners and integrating with
 block reward monitoring for valid blocks count.
 Based on fetch_bitaxe_hashrate.py reference implementation.
 
@@ -9,20 +9,30 @@ Based on fetch_bitaxe_hashrate.py reference implementation.
 
 import ipaddress
 from utils.http_session import http_session
-from typing import Dict, List, Optional, Union
 
 
-def parse_miner_address(raw) -> Optional[str]:
+def _split_port(value):
+    """(host, port) of "host", "host:port" or "[v6]:port"; the port is None if
+    there is none. Raises ValueError if the text is none of these."""
+    if value.startswith('['):
+        host, bracket, rest = value[1:].partition(']')
+        if not bracket or (rest and not rest.startswith(':')):
+            raise ValueError('malformed address')
+        return host, rest[1:] if rest else None
+    if value.count(':') == 1:
+        host, port = value.split(':')
+        return host, port
+    return value, None  # a bare IPv6 literal has several colons
+
+
+def parse_miner_address(raw) -> str | None:
     """Validate a Bitaxe address and return a safe "host" / "host:port", else None.
 
-    A miner address is interpolated straight into a request URL, and it reaches
-    that URL from two directions: the miner table in config, and the request path
-    of /api/bitaxe/<ip>/best-diff. Neither validated it, so any string - another
-    host, a port on localhost, a full URL with its own path and query - became
-    the request target (SSRF).
+    A miner address is interpolated straight into a request URL, and comes from
+    the miner table in config or the path of /api/bitaxe/<ip>/best-diff. Anything
+    but a literal IPv4/IPv6 address with an optional port is refused, so that a
+    scheme, path, query, credentials or hostname can never reach the URL (SSRF).
 
-    Only a literal IPv4/IPv6 address with an optional port is accepted, so a
-    scheme, path, query, credentials or hostname can never reach the URL.
     Loopback, link-local (169.254.169.254 is the cloud metadata address),
     multicast, reserved and unspecified addresses are rejected as well: they are
     the usual SSRF pivots and are never a real miner. Private ranges stay allowed
@@ -30,33 +40,13 @@ def parse_miner_address(raw) -> Optional[str]:
     """
     if not isinstance(raw, str):
         return None
-    value = raw.strip()
-    if not value:
-        return None
-
-    host, port = value, None
-    if value.startswith('['):
-        # Bracketed IPv6, optionally [addr]:port
-        end = value.find(']')
-        if end == -1:
-            return None
-        host, rest = value[1:end], value[end + 1:]
-        if rest:
-            if not rest.startswith(':'):
-                return None
-            port = rest[1:]
-    elif value.count(':') == 1:
-        # Exactly one colon means host:port; a bare IPv6 literal has several
-        host, port = value.split(':', 1)
-
-    if port is not None and not (port.isdigit() and 1 <= int(port) <= 65535):
-        return None
-
     try:
+        host, port = _split_port(raw.strip())
         addr = ipaddress.ip_address(host)
     except ValueError:
         return None
-
+    if port is not None and not (port.isdigit() and 1 <= int(port) <= 65535):
+        return None
     if (addr.is_loopback or addr.is_link_local or addr.is_multicast
             or addr.is_unspecified or addr.is_reserved):
         return None
@@ -88,14 +78,33 @@ def _parse_diff_value(raw) -> float:
     return 0.0
 
 
+# Averaged hashrate fields in order of preference. AxOS names them
+# differently depending on the firmware version.
+_HASHRATE_AVERAGES = (
+    ("hashRate_5min", "5m avg"), ("hashRate_5m", "5m avg"),
+    ("hashRate_10min", "10m avg"), ("hashRate_10m", "10m avg"),
+    ("hashRate_15min", "15m avg"), ("hashRate_15m", "15m avg"),
+    ("avgHashRate", "avg"),
+)
+
+
+def _average_hashrate(data: dict) -> tuple[float, str]:
+    """(GH/s, label) of the preferred average, else the instantaneous value."""
+    for field, label in _HASHRATE_AVERAGES:
+        value = float(data.get(field) or 0)
+        if value > 0:
+            return value, label
+    return float(data.get("hashRate", 0)), "current"
+
+
 class BitaxeAPI:
     """API client for Bitaxe miner monitoring and hashrate aggregation."""
 
     # Class-level cache: persists across ImageRenderer re-instantiations.
     # Keyed by miner IP; stores last known best_diff when the device was online.
-    _best_diff_cache: Dict[str, float] = {}
+    _best_diff_cache: dict[str, float] = {}
 
-    def __init__(self, config: Dict = None):
+    def __init__(self, config: dict | None = None):
         """
         Initialize Bitaxe API client.
 
@@ -112,15 +121,15 @@ class BitaxeAPI:
         for ip in list(BitaxeAPI._best_diff_cache.keys()):
             if ip not in active:
                 del BitaxeAPI._best_diff_cache[ip]
-    
-    def get_miner_info(self, ip: str, timeout: int = 5) -> Dict:
+
+    def get_miner_info(self, ip: str, timeout: int = 5) -> dict:
         """
         Get detailed info from a single Bitaxe miner.
-        
+
         Args:
             ip: IP address of the miner
             timeout: Request timeout in seconds
-            
+
         Returns:
             Dictionary with miner information
         """
@@ -145,25 +154,7 @@ class BitaxeAPI:
             if best_diff > 0:
                 BitaxeAPI._best_diff_cache[ip] = best_diff
 
-            # Prefer a time-averaged hashrate over the instantaneous value.
-            # AxOS exposes different field names depending on firmware version.
-            hashrate_avg_ghs = None
-            hashrate_avg_label = None
-            for field, label in (
-                ("hashRate_5min", "5m avg"), ("hashRate_5m", "5m avg"),
-                ("hashRate_10min", "10m avg"), ("hashRate_10m", "10m avg"),
-                ("hashRate_15min", "15m avg"), ("hashRate_15m", "15m avg"),
-                ("avgHashRate", "avg"),
-            ):
-                val = data.get(field)
-                if val is not None and float(val) > 0:
-                    hashrate_avg_ghs = float(val)
-                    hashrate_avg_label = label
-                    break
-            if hashrate_avg_ghs is None:
-                hashrate_avg_ghs = float(data.get("hashRate", 0))
-                hashrate_avg_label = "current"
-
+            hashrate_avg_ghs, hashrate_avg_label = _average_hashrate(data)
             return {
                 "ip": ip,
                 "hashrate_ghs": data.get("hashRate", 0),
@@ -191,11 +182,11 @@ class BitaxeAPI:
                 "online": False,
                 "error": str(e)
             }
-    
-    def fetch_bitaxe_stats(self) -> Optional[Dict[str, Union[str, float, int, List]]]:
+
+    def fetch_bitaxe_stats(self) -> dict[str, str | float | int | list] | None:
         """
         Fetch comprehensive statistics from all configured Bitaxe miners.
-        
+
         Returns:
             Dict containing:
             - total_hashrate_ghs: Total hashrate in GH/s
@@ -208,52 +199,34 @@ class BitaxeAPI:
         """
         if not self.miner_ips:
             return {"error": "No Bitaxe miner IPs configured"}
-        
+
         try:
-            miners = []
-            total_hashrate_ghs = 0
-            miners_online = 0
-            max_best_difficulty = 0.0
-            
-            for ip in self.miner_ips:
-                miner_info = self.get_miner_info(ip)
-                miners.append(miner_info)
-                
-                if miner_info["online"]:
-                    miners_online += 1
-                    total_hashrate_ghs += miner_info["hashrate_ghs"]
-                    current_diff = float(miner_info.get("best_diff", 0))
-                    if current_diff > max_best_difficulty:
-                        max_best_difficulty = current_diff
-            
-            total_hashrate_ths = total_hashrate_ghs / 1000
-            
-            valid_blocks = self._get_valid_blocks_count()
-            
+            miners = [self.get_miner_info(ip) for ip in self.miner_ips]
+            online = [miner for miner in miners if miner["online"]]
+            hashrate_ghs = sum(miner["hashrate_ghs"] for miner in online)
             return {
-                "total_hashrate_ghs": total_hashrate_ghs,
-                "total_hashrate_ths": total_hashrate_ths,
-                "miners_online": miners_online,
-                "miners_total": len(self.miner_ips),
+                "total_hashrate_ghs": hashrate_ghs,
+                "total_hashrate_ths": hashrate_ghs / 1000,
+                "miners_online": len(online),
+                "miners_total": len(miners),
                 "miners": miners,
-                "valid_blocks": valid_blocks,
-                "best_difficulty": max_best_difficulty
+                "valid_blocks": self._get_valid_blocks_count(),
+                "best_difficulty": max((float(miner.get("best_diff", 0)) for miner in online), default=0.0)
             }
-            
+
         except Exception as e:
             return {"error": f"Failed to fetch Bitaxe stats: {e}"}
-    
+
     def _get_valid_blocks_count(self) -> int:
         """
         Get valid blocks count from the block monitor.
-        
+
         Returns:
             Number of valid blocks found, 0 if not available
         """
         try:
             from lib.block_monitor import get_block_monitor
-            monitor = get_block_monitor()
-            if monitor:
+            if monitor := get_block_monitor():
                 return monitor.get_valid_blocks_count()
         except Exception as e:
             print(f"⚠️ Could not get valid blocks count: {e}")

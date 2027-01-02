@@ -106,125 +106,53 @@ class TextMixin:
         return lines
 
     @staticmethod
-    def _squeezed_text_width(text: str, font, dot_fraction: float = 1.0,
-                             squeeze_char: str = '.') -> int:
-        """Measure rendered pixel width of *text* with optional dot-advance compression.
-
-        When dot_fraction < 1.0 each separator is rendered with a symmetric fixed
-        gap on each side scaled from the font's natural side bearing.  This
-        matches the rendering done by draw_vertical_gradient_text exactly.
-
-        squeeze_char is the thousands separator actually in use, which follows
-        the number_format setting - compressing a literal '.' would quietly stop
-        working the moment the setting made it a comma, and the block height
-        would grow wide enough to burst the hash frame it is measured against.
+    def _squeezed_glyphs(text, font, squeeze_char, squeeze):
         """
-        if dot_fraction >= 1.0:
-            bbox = font.getbbox(text)
-            return bbox[2] - bbox[0]
-        cx = 0.0
+        Lay out a number with less space around its thousands separators.
+
+        A separator keeps `squeeze` of its natural side bearing, equally on both
+        sides and at least a pixel.
+
+        Returns:
+            ([(character, x to draw it at)], [(left, right) of each separator], width)
+        """
+        glyphs, separators = [], []
+        x = 0.0
         for ch in text:
-            if ch == squeeze_char:
-                bb = font.getbbox(ch)
-                glyph_w = bb[2] - bb[0]
-                natural_gap = max(0.5, (font.getlength(ch) - glyph_w) / 2)
-                gap = max(1.0, natural_gap * dot_fraction)
-                cx += glyph_w + 2 * gap
-            else:
-                cx += font.getlength(ch)
-        return int(cx)
+            advance = font.getlength(ch)
+            if ch != squeeze_char:
+                glyphs.append((ch, x))
+                x += advance
+                continue
+            left, _, right, _ = font.getbbox(ch)
+            glyph_width = right - left
+            gap = max(1.0, max(0.5, (advance - glyph_width) / 2) * squeeze)
+            glyphs.append((ch, x + gap - left))
+            separators.append((x + gap, x + gap + glyph_width))
+            x += glyph_width + 2 * gap
+        return glyphs, separators, int(x)
 
-    @staticmethod
-    def _squeezed_char_spans(text: str, font, dot_fraction: float = 1.0,
-                             squeeze_char: str = '.'):
-        """Where each separator glyph actually lands, as (left, right) offsets.
-
-        Mirrors the advance arithmetic of _squeezed_text_width, because the
-        squeeze moves every glyph after the first separator - measuring the
-        separator's position with unsqueezed advances would put it several
-        pixels off, which is enough to matter when laying text out around it.
-        """
-        spans = []
-        cx = 0.0
-        for ch in text:
-            adv = font.getlength(ch)
-            if ch == squeeze_char:
-                bb = font.getbbox(ch)
-                glyph_w = bb[2] - bb[0]
-                if dot_fraction < 1.0:
-                    natural_gap = max(0.5, (adv - glyph_w) / 2)
-                    gap = max(1.0, natural_gap * dot_fraction)
-                    spans.append((cx + gap, cx + gap + glyph_w))
-                    cx += glyph_w + 2 * gap
-                    continue
-                side = max(0.0, (adv - glyph_w) / 2)
-                spans.append((cx + side, cx + side + glyph_w))
-            cx += adv
-        return spans
-
-    def draw_vertical_gradient_text(self, img, draw, text, x, y, font, start_color, end_color,
-                                    dot_fraction: float = 1.0,
-                                    squeeze_char: str = '.'):
-        """Draw *text* at (x, y) with a top-to-bottom color gradient.
-
-        dot_fraction — when < 1.0 each separator is rendered with that fraction
-        of its natural advance width, tightening the gap around thousand
-        separators. Pass the same value and squeeze_char to
-        _squeezed_text_width() when calculating the x position so centering
-        stays accurate.
-        """
+    def draw_vertical_gradient_text(self, img, glyphs, width, x, y, font, start_color, end_color):
+        """Draw text laid out by _squeezed_glyphs() with a top-to-bottom gradient."""
         ascent, descent = font.getmetrics()
         text_height = ascent + descent + 8  # extra pixels for safety
+        text_img = Image.new("L", (width, text_height), 0)
+        text_draw = ImageDraw.Draw(text_img)
+        for ch, glyph_x in glyphs:
+            text_draw.text((int(glyph_x), 0), ch, font=font, fill=255)
 
-        if dot_fraction >= 1.0:
-            # Fast path: single draw.text() call, natural spacing
-            text_width = font.getbbox(text)[2] - font.getbbox(text)[0]
-            text_img = Image.new("L", (text_width, text_height), 0)
-            ImageDraw.Draw(text_img).text((0, 0), text, font=font, fill=255)
-        else:
-            # Char-by-char path: centre each dot glyph in its compressed slot so
-            # the gap on both sides of '.' is equal.
-            # gap = natural_side_bearing * dot_fraction  (min 1 px)
-            # advance = glyph_width + 2 * gap
-            # draw_x  = cx + gap - bb[0]  (left pixel of glyph lands at cx+gap)
-            text_width = self._squeezed_text_width(text, font, dot_fraction)
-            text_img = Image.new("L", (text_width, text_height), 0)
-            text_draw = ImageDraw.Draw(text_img)
-            cx = 0.0
-            for ch in text:
-                if ch == '.':
-                    adv = font.getlength(ch)
-                    bb = font.getbbox(ch)
-                    glyph_w = bb[2] - bb[0]
-                    natural_gap = max(0.5, (adv - glyph_w) / 2)
-                    gap = max(1.0, natural_gap * dot_fraction)
-                    text_draw.text((int(cx + gap - bb[0]), 0), ch, font=font, fill=255)
-                    cx += glyph_w + 2 * gap
-                else:
-                    text_draw.text((int(cx), 0), ch, font=font, fill=255)
-                    cx += font.getlength(ch)
-
-        size = (text_width, text_height)
-
-        # Vertical gradient mask, spanning the glyphs rather than the layout box.
-        #
-        # text_height is ascent + descent + 8, but digits ink only from the cap
-        # top down to the baseline - about 58% of it. Interpolating across the
-        # box therefore started the visible text 17% into the ramp and stopped it
-        # at 74%, so neither end color was ever actually drawn: a violet-to-
-        # light-orange gradient arrived as violet over muddy salmon, and the
-        # configured base color was never the color anyone saw. Mapping the
-        # ramp onto the ink box makes both ends exact and puts the 50/50 blend
-        # at the middle of the digits, where it looks like it should be.
+        # The gradient spans the ink, not the layout box. Digits fill only the
+        # part from the cap top to the baseline, and would show neither end color.
         ink = text_img.getbbox()
-        ink_top, ink_bottom = (ink[1], ink[3] - 1) if ink else (0, size[1] - 1)
+        ink_top, ink_bottom = (ink[1], ink[3] - 1) if ink else (0, text_height - 1)
         ink_span = max(ink_bottom - ink_top, 1)
 
-        gradient = Image.new("RGBA", size)
-        for yy in range(size[1]):
-            t = min(1.0, max(0.0, (yy - ink_top) / ink_span))
-            color = tuple(int(start_color[i] + ((end_color[i] - start_color[i]) * t)) for i in range(3)) + (255,)
-            ImageDraw.Draw(gradient).line([(0, yy), (size[0], yy)], fill=color)
+        gradient = Image.new("RGBA", (width, text_height))
+        gradient_draw = ImageDraw.Draw(gradient)
+        for row in range(text_height):
+            t = min(1.0, max(0.0, (row - ink_top) / ink_span))
+            color = tuple(int(start + (end - start) * t) for start, end in zip(start_color[:3], end_color[:3]))
+            gradient_draw.line([(0, row), (width, row)], fill=(*color, 255))
 
         gradient.putalpha(text_img)
         img.paste(gradient, (int(x), int(y)), gradient)

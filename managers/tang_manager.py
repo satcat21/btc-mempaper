@@ -94,8 +94,7 @@ class TangError(Exception):
 
 def _detail(context, text):
     """Log the raw text of a failure and keep it out of the exception."""
-    text = (text or '').strip()
-    if text:
+    if text := (text or '').strip():
         print(f"⚠️ {context}: {text}")
 
 
@@ -119,8 +118,7 @@ class TangManager:
             proc = subprocess.run(
                 cmd,
                 input=stdin_bytes,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 timeout=timeout,
             )
         except FileNotFoundError:
@@ -194,21 +192,20 @@ class TangManager:
             return resp.text
         except requests.exceptions.Timeout as e:
             _detail('Tang advertisement timed out', str(e))
-            raise TangError('adv_timeout')
+            raise TangError('adv_timeout') from e
         except requests.exceptions.HTTPError as e:
             # The status code is the useful half and carries nothing internal.
             _detail('Tang advertisement rejected', str(e))
             status = getattr(e.response, 'status_code', None)
-            if not status:
-                raise TangError('adv_rejected')
-            raise TangError('adv_http_server' if 500 <= status < 600
-                            else 'adv_http_client')
+            raise TangError('adv_rejected' if not status
+                            else 'adv_http_server' if 500 <= status < 600
+                            else 'adv_http_client') from e
         except requests.exceptions.RequestException as e:
             _detail('Tang server unreachable', str(e))
-            raise TangError('adv_unreachable')
+            raise TangError('adv_unreachable') from e
         except Exception as e:
             _detail('Tang advertisement failed', str(e))
-            raise TangError('adv_unreadable')
+            raise TangError('adv_unreadable') from e
 
     def signing_thumbprint(self, advertisement):
         """Thumbprint of the advertisement's signing key.
@@ -339,8 +336,7 @@ class TangManager:
         probe = os.urandom(32)
         jwe = attempt('seal_test', 'Seal test key', lambda: self.seal(probe, url=url, thumbprint=served))
         add('seal_test', 'Seal test key', True, detail=f'{len(jwe)} bytes JWE')
-        recovered = attempt('unseal_test', 'Unseal test key', lambda: self.unseal(jwe))
-        if recovered == probe:
+        if attempt('unseal_test', 'Unseal test key', lambda: self.unseal(jwe)) == probe:
             add('unseal_test', 'Unseal test key', True, detail='byte-identical')
         else:
             add('unseal_test', 'Unseal test key', False, code='unseal_mismatch')

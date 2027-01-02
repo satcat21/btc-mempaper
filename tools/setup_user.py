@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,11 +25,56 @@ from managers.config_manager import ConfigManager
 from managers.secure_password_manager import SecurePasswordManager
 
 
+_PASSWORD_RULES = (
+    (r'(?s).{16}', "at least 16 characters"),
+    (r'[A-Z]', "an uppercase letter"),
+    (r'[a-z]', "a lowercase letter"),
+    (r'[0-9]', "a number"),
+    (r'[^A-Za-z0-9]', "a special character"),
+)
+_PASSWORD_ATTEMPTS = 3
+
+
+def _password_problem(password: str) -> str | None:
+    """What a password is missing, None if it will do."""
+    missing = [what for pattern, what in _PASSWORD_RULES if not re.search(pattern, password)]
+    return f"Password needs: {', '.join(missing)}." if missing else None
+
+
+def _ask(question: str, read=input) -> str:
+    """Read an answer. Ctrl+C or the end of the input ends the program."""
+    try:
+        return read(question)
+    except (EOFError, KeyboardInterrupt):
+        print("\nAborted.")
+        sys.exit(0)
+
+
+def _confirm(question: str) -> None:
+    """End the program unless the answer is yes."""
+    if _ask(f"{question} [y/N]: ").strip().lower() != "y":
+        print("Aborted.")
+        sys.exit(0)
+
+
+def _ask_password() -> str:
+    """Read a password twice, until it meets the rules and both match."""
+    for _ in range(_PASSWORD_ATTEMPTS):
+        password = _ask("Password (min 16 chars, mixed case, number, special char): ", getpass.getpass)
+        problem = _password_problem(password)
+        if not problem and password != _ask("Confirm password: ", getpass.getpass):
+            problem = "Passwords do not match."
+        if not problem:
+            return password
+        print(problem)
+    print("Too many failed attempts.")
+    sys.exit(1)
+
+
 def _get_managers():
     config_manager = ConfigManager()
     # Disable file watching — this is a standalone CLI script, not the running app
-    config_manager._stop_file_watching()
-    config_manager.watching_enabled = False
+    config_manager.stop_file_watching()
     pm = SecurePasswordManager(config_manager)
     pm._migrate_to_multi_user()
     return config_manager, pm
@@ -50,59 +96,13 @@ def cmd_create(pm: SecurePasswordManager) -> None:
         print(f"Existing users: {', '.join(users)}")
     print()
 
-    try:
-        username = input("Username: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nAborted.")
-        sys.exit(0)
-
+    username = _ask("Username: ").strip()
     if not username:
         print("Username cannot be empty.")
         sys.exit(1)
-
     if username in users:
-        try:
-            confirm = input(f"User '{username}' already exists. Update password? [y/N]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nAborted.")
-            sys.exit(0)
-        if confirm.lower() != "y":
-            print("Aborted.")
-            sys.exit(0)
-
-    for attempt in range(3):
-        try:
-            password = getpass.getpass("Password (min 16 chars, mixed case, number, special char): ")
-        except (EOFError, KeyboardInterrupt):
-            print("\nAborted.")
-            sys.exit(0)
-
-        import re as _re
-        issues = []
-        if len(password) < 16:       issues.append("at least 16 characters")
-        if not _re.search(r'[A-Z]', password): issues.append("an uppercase letter")
-        if not _re.search(r'[a-z]', password): issues.append("a lowercase letter")
-        if not _re.search(r'[0-9]', password): issues.append("a number")
-        if not _re.search(r'[^A-Za-z0-9]', password): issues.append("a special character")
-        if issues:
-            print("Password needs: " + ", ".join(issues) + ".")
-
-            continue
-
-        try:
-            confirm_pw = getpass.getpass("Confirm password: ")
-        except (EOFError, KeyboardInterrupt):
-            print("\nAborted.")
-            sys.exit(0)
-
-        if password != confirm_pw:
-            print("Passwords do not match.")
-            continue
-
-        break
-    else:
-        print("Too many failed attempts.")
-        sys.exit(1)
+        _confirm(f"User '{username}' already exists. Update password?")
+    password = _ask_password()
 
     if pm.create_user(username, password):
         print(f"User '{username}' saved successfully.")
@@ -113,19 +113,12 @@ def cmd_create(pm: SecurePasswordManager) -> None:
 
 def cmd_create_noninteractive(pm: SecurePasswordManager, username: str, password: str) -> None:
     """Create a user non-interactively (called by install.sh via --stdin)."""
-    import re as _re
-    users = pm.list_users()
-    if username in users:
+    if username in pm.list_users():
         print(f"User '{username}' already exists — skipping.")
         sys.exit(2)
-    issues = []
-    if len(password) < 16:                      issues.append("at least 16 characters")
-    if not _re.search(r'[A-Z]', password):      issues.append("an uppercase letter")
-    if not _re.search(r'[a-z]', password):      issues.append("a lowercase letter")
-    if not _re.search(r'[0-9]', password):      issues.append("a number")
-    if not _re.search(r'[^A-Za-z0-9]', password): issues.append("a special character")
-    if issues:
-        print("Password needs: " + ", ".join(issues) + ".", file=sys.stderr)
+    problem = _password_problem(password)
+    if problem:
+        print(problem, file=sys.stderr)
         sys.exit(1)
     if pm.create_user(username, password):
         print(f"User '{username}' created successfully.")
@@ -144,15 +137,7 @@ def cmd_delete(pm: SecurePasswordManager, config_manager: ConfigManager, usernam
         print("Cannot delete the last user — the application would be inaccessible.")
         sys.exit(1)
 
-    try:
-        confirm = input(f"Delete user '{username}'? [y/N]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print("\nAborted.")
-        sys.exit(0)
-
-    if confirm.lower() != "y":
-        print("Aborted.")
-        sys.exit(0)
+    _confirm(f"Delete user '{username}'?")
 
     with config_manager.config_lock:
         u = dict(config_manager.config.get('admin_users') or {})

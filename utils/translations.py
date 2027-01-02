@@ -2,7 +2,7 @@ translations = {
     "en": {
         # Dashboard UI
         "block_height": "Block height",
-        
+
         # Web Interface
         "dashboard_title": "mempaper - Bitcoin Dashboard",
         "settings": "Settings",
@@ -17,7 +17,7 @@ translations = {
         "login_failed": "Invalid credentials",
         "login_locked": "Too many failed login attempts. The device stays locked for {hours} h, or unlocks straight away if you power-cycle it.",
         "login_sealed_store": "Configuration is sealed — the Tang server cannot be reached, so credentials cannot be verified. Retrying in the background.",
- 
+
         # Configuration Categories
         "theming_settings": "Theming",
         "general_settings": "General",
@@ -108,7 +108,7 @@ translations = {
         "language_desc": "Interface language for the dashboard",
 
         "width": "Width",
-        "height": "Height", 
+        "height": "Height",
         "hide_holiday_if_large_meme": "Hide Holiday for Large Memes",
         "display_connected": "E-Paper Display Connected",
         "display_connected_desc": "Enable if you have a physical e-paper display connected",
@@ -116,8 +116,8 @@ translations = {
         "font_regular": "Regular Font",
         "font_bold": "Bold Font",
         "date_font_max_size": "Date Maximum Font Size",
-        "date_font_min_size": "Date Minimum Font Size", 
-        
+        "date_font_min_size": "Date Minimum Font Size",
+
         # Bitcoin Settings
         "mempool_host": "Mempool Server Host",
         "mempool_host_desc": "IP address or domain name of your mempool server (e.g., 192.168.0.119 or mempool.mydomain.com)",
@@ -163,8 +163,8 @@ translations = {
 
         # Security Settings
         "admin_username": "Admin Username",
-        "admin_password": "Admin Password", 
-        
+        "admin_password": "Admin Password",
+
         # File Upload & Management
         "upload_new_meme": "Upload New Meme",
         "upload_placeholder": "Click to select image or drag & drop",
@@ -188,8 +188,7 @@ translations = {
         "delete_confirmation_title": "Delete Meme",
         "delete_confirmation_message": "Are you sure you want to permanently delete this meme? This action cannot be undone.",
         "meme_delete_failed": "Failed to delete meme",
-        "download_failed": "Download failed",
-        
+
         # Alert and Notification Messages
         "session_toast_title": "Session",
         "session_logging_out_in": "Logging out in {seconds} seconds.",
@@ -206,17 +205,16 @@ translations = {
         "websocket_connected": "WebSocket: Connected",
         "websocket_disconnected": "WebSocket: Disconnected",
         "updated": "Updated",
-        "background_ready": "Background loading complete",
         "background_error": "Background loading failed",
         "loading_bitcoin_data": "Loading Bitcoin data...",
-        
+
         # Languages
         "english": "English",
-        "german": "German", 
+        "german": "German",
         "spanish": "Spanish",
         "french": "French",
         "italian": "Italian",
-        
+
         # Orientations
         "vertical": "Vertical",
         "horizontal": "Horizontal",
@@ -230,8 +228,8 @@ translations = {
         "disabled": "Disabled",
         "yes": "Yes",
         "no": "No",
-        
-        # Info Blocks - New Features
+
+        # Info Blocks
         "btc_price": "BTC Price",
         "moscow_time": "Moscow Time",
         "total_hashrate": "Bitaxe Hashrate",
@@ -240,7 +238,7 @@ translations = {
         "total_balance": "Total Balance",
         "fiat_value": "Fiat Value",
         "miners_online": "Miners Online",
-        
+
         # Missing configuration translations
         "show_btc_price_block": "Show BTC Price Block",
         "show_btc_price_block_desc": "Show the current Bitcoin price info block if space allows",
@@ -273,7 +271,6 @@ translations = {
         "wallet_balance_unit_desc": "Unit to display wallet balances in",
         "wallet_balance_currency": "Wallet Balance Currency",
         "wallet_balance_currency_desc": "Fiat currency for wallet balance display",
-        "xpub_derivation_count": "XPUB/ZPUB Address Count",
         "prioritize_large_scaled_meme": "Prioritize Large Scaled Memes",
         "prioritize_large_scaled_meme_desc": "When enabled, maximize meme display space by hiding stats if necessary.",
         "fee_parameter": "Fee Used for the Block Height",
@@ -354,7 +351,7 @@ translations = {
         "color_wallets_light_desc": "Color for wallet balances text in light mode",
         "color_wallets_dark": "Wallet Balances",
         "color_wallets_dark_desc": "Color for wallet balances text in dark mode",
-        
+
         # Missing UI translations
         "configure_dashboard": "Configure your mempaper dashboard",
         "color_mode_dark": "Web Theme",
@@ -396,7 +393,6 @@ translations = {
         "passwords_do_not_match": "Passwords do not match",
         "passwords_match": "Passwords match",
         "password_too_short": "Password must be at least 16 characters",
-        "password_too_long": "Password too long (max 128 characters)",
         "password_changed_successfully": "Password changed successfully",
         "password_change_failed": "Failed to change password",
         "failed_to_load_configuration": "Failed to load configuration",
@@ -414,7 +410,6 @@ translations = {
         "rename_conflict_exists": "already exists.",
         "meme_renamed_successfully": "Meme renamed successfully",
         "meme_rename_failed": "Failed to rename meme",
-        "please_enter_valid_name": "Please enter a valid name",
         "upload_checking_duplicates": "Checking for duplicates...",
         "upload_uploading_progress": "Uploading {current}/{total}: {filename}...",
         "upload_count_uploaded": "{count} uploaded",
@@ -828,11 +823,8 @@ translations = {
         "clear_block_reward_data": "Clear Block Reward Data",
         "clear_block_reward_data_confirm": "This will remove all configured block reward monitoring addresses. Continue?",
         "clear_block_reward_data_success": "Block reward data cleared successfully",
-        "system_update": "System Update",
         "system_packages": "System Packages",
-        "update_packages": "Update",
         "system_update_complete": "System update complete!",
-        "system_update_failed": "Update failed",
         "no_display_drivers_installed": "No display drivers installed",
         "display_change_via_install": "To change display type, run sudo -u mempaper .venv/bin/python tools/configure_display.py on the Pi.",
         "display_error_detail": "E-ink display error: {message}",
@@ -936,7 +928,7 @@ translations = {
     "de": {
         # Dashboard UI
         "block_height": "Blockhöhe",
-        
+
         # Web Interface
         "dashboard_title": "mempaper - Bitcoin Dashboard",
         "settings": "Einstellungen",
@@ -1050,7 +1042,7 @@ translations = {
         "font_bold": "Fette Schrift",
         "date_font_max_size": "Datum Maximale Schriftgröße",
         "date_font_min_size": "Datum Minimale Schriftgröße",
-        
+
         # Bitcoin Settings
         "mempool_host": "Mempool-Server Host",
         "mempool_host_desc": "IP-Adresse oder Domain-Name Ihres Mempool-Servers (z.B. 192.168.0.119 oder mempool.meinedomain.com)",
@@ -1097,7 +1089,7 @@ translations = {
         # Security Settings
         "admin_username": "Administrator-Benutzername",
         "admin_password": "Administrator-Passwort",
-        
+
         # File Upload & Management
         "upload_new_meme": "Neues Meme hochladen",
         "upload_placeholder": "Klicken Sie zur Bildauswahl oder ziehen Sie es per Drag & Drop",
@@ -1121,8 +1113,7 @@ translations = {
         "delete_confirmation_title": "Meme löschen",
         "delete_confirmation_message": "Sind Sie sicher, dass Sie dieses Meme dauerhaft löschen möchten? Diese Aktion kann nicht rückgängig gemacht werden.",
         "meme_delete_failed": "Fehler beim Löschen des Memes",
-        "download_failed": "Download fehlgeschlagen",
-        
+
         # Alert and Notification Messages
         "session_toast_title": "Sitzung",
         "session_logging_out_in": "Abmeldung in {seconds} Sekunden.",
@@ -1139,13 +1130,12 @@ translations = {
         "websocket_connected": "WebSocket: Verbunden",
         "websocket_disconnected": "WebSocket: Getrennt",
         "updated": "Aktualisiert",
-        "background_ready": "Hintergrund-Laden abgeschlossen",
         "background_error": "Hintergrund-Laden fehlgeschlagen",
         "loading_bitcoin_data": "Bitcoin-Daten werden geladen...",
-        
+
         # Languages
         "italian": "Italienisch",
-        
+
         # Orientations
         "theme_light": "Hell",
         "theme_dark": "Dunkel",
@@ -1157,8 +1147,8 @@ translations = {
         "disabled": "Deaktiviert",
         "yes": "Ja",
         "no": "Nein",
-        
-        # Info Blocks - New Features
+
+        # Info Blocks
         "btc_price": "BTC-Preis",
         "moscow_time": "Moskauer Zeit",
         "total_hashrate": "Bitaxe-Hashrate",
@@ -1167,7 +1157,7 @@ translations = {
         "total_balance": "Gesamtguthaben",
         "fiat_value": "Fiat-Wert",
         "miners_online": "Miner Online",
-        
+
         # Missing configuration translations
         "show_btc_price_block": "BTC-Preis-Block anzeigen",
         "show_btc_price_block_desc": "Bitcoin-Preis-Informationsblock anzeigen, wenn Platz vorhanden ist",
@@ -1202,7 +1192,6 @@ translations = {
         "wallet_balance_unit_desc": "Einheit zur Anzeige von Wallet-Guthaben",
         "wallet_balance_currency": "Wallet-Guthaben Währung",
         "wallet_balance_currency_desc": "Fiat-Währung für die Anzeige des Wallet-Guthabens",
-        "xpub_derivation_count": "XPUB/ZPUB Adress-Anzahl",
         "prioritize_large_scaled_meme": "Große skalierte Memes priorisieren",
         "prioritize_large_scaled_meme_desc": "Wenn aktiviert, wird der Meme-Anzeigebereich maximiert, indem Statistiken bei Bedarf ausgeblendet werden.",
         "fee_parameter": "Gebühr für die Blockhöhe",
@@ -1260,7 +1249,7 @@ translations = {
         "german": "Deutsch",
         "spanish": "Spanisch",
         "french": "Französisch",
-        
+
         "date_color_group_label": "Datum und Block Hash Verlaufsfarben",
         "holiday_color_group_label": "Feiertag und Block Hash Verlaufsfarben",
         "holiday_color_light_theme": "Helles Design",
@@ -1329,7 +1318,6 @@ translations = {
         "passwords_do_not_match": "Passwörter stimmen nicht überein",
         "passwords_match": "Passwörter stimmen überein",
         "password_too_short": "Passwort muss mindestens 16 Zeichen lang sein",
-        "password_too_long": "Passwort zu lang (max. 128 Zeichen)",
         "password_changed_successfully": "Passwort erfolgreich geändert",
         "password_change_failed": "Passwort ändern fehlgeschlagen",
         "failed_to_load_configuration": "Konfiguration konnte nicht geladen werden",
@@ -1347,7 +1335,6 @@ translations = {
         "rename_conflict_exists": "existiert bereits.",
         "meme_renamed_successfully": "Meme erfolgreich umbenannt",
         "meme_rename_failed": "Umbenennen des Memes fehlgeschlagen",
-        "please_enter_valid_name": "Bitte geben Sie einen gültigen Namen ein",
         "upload_checking_duplicates": "Duplikate werden geprüft...",
         "upload_uploading_progress": "Lade hoch {current}/{total}: {filename}...",
         "upload_count_uploaded": "{count} hochgeladen",
@@ -1761,11 +1748,8 @@ translations = {
         "clear_block_reward_data": "Block-Reward-Daten löschen",
         "clear_block_reward_data_confirm": "Dies entfernt alle konfigurierten Block-Reward-Überwachungsadressen. Fortfahren?",
         "clear_block_reward_data_success": "Block-Reward-Daten erfolgreich gelöscht",
-        "system_update": "Systemaktualisierung",
         "system_packages": "Systempakete",
-        "update_packages": "Aktualisieren",
         "system_update_complete": "Systemaktualisierung abgeschlossen!",
-        "system_update_failed": "Aktualisierung fehlgeschlagen",
         "no_display_drivers_installed": "Keine Display-Treiber installiert",
         "display_change_via_install": "Um den Display-Typ zu ändern, auf dem Pi sudo -u mempaper .venv/bin/python tools/configure_display.py ausführen.",
         "display_error_detail": "Fehler am E-Ink-Display: {message}",
@@ -1867,7 +1851,7 @@ translations = {
     "es": {
         # Dashboard UI
         "block_height": "Altura del bloque",
-        
+
         # Web Interface
         "dashboard_title": "mempaper - Panel de Bitcoin",
         "settings": "Configuración",
@@ -1981,7 +1965,7 @@ translations = {
         "font_bold": "Fuente Negrita",
         "date_font_max_size": "Tamaño Máximo de Fuente de Fecha",
         "date_font_min_size": "Tamaño Mínimo de Fuente de Fecha",
-        
+
         # Bitcoin Settings
         "mempool_host": "Host del Servidor Mempool",
         "mempool_host_desc": "Dirección IP o nombre de dominio de su servidor mempool",
@@ -2052,8 +2036,7 @@ translations = {
         "delete_confirmation_title": "Eliminar Meme",
         "delete_confirmation_message": "¿Está seguro de que desea eliminar permanentemente este meme? Esta acción no se puede deshacer.",
         "meme_delete_failed": "Error al eliminar el meme",
-        "download_failed": "Descarga fallida",
-        
+
         # Alert and Notification Messages
         "session_toast_title": "Sesión",
         "session_logging_out_in": "Cierre de sesión en {seconds} segundos.",
@@ -2070,14 +2053,14 @@ translations = {
         "websocket_connected": "WebSocket: Conectado",
         "websocket_disconnected": "WebSocket: Desconectado",
         "updated": "Actualizado",
-        
+
         # Languages
         "english": "Inglés",
         "german": "Alemán",
         "spanish": "Español",
         "french": "Francés",
         "italian": "Italiano",
-        
+
         # Orientations
         "vertical": "Vertical",
         "horizontal": "Horizontal",
@@ -2091,8 +2074,8 @@ translations = {
         "disabled": "Deshabilitado",
         "yes": "Sí",
         "no": "No",
-        
-        # Info Blocks - New Features
+
+        # Info Blocks
         "btc_price": "Precio BTC",
         "moscow_time": "Hora de Moscú",
         "total_hashrate": "Hashrate Bitaxe",
@@ -2101,7 +2084,7 @@ translations = {
         "total_balance": "Saldo Total",
         "fiat_value": "Valor Fiat",
         "miners_online": "Mineros Online",
-        
+
         # Wallet Monitoring
         "wallet_balance_addresses_table": "Tabla de Monitoreo de Cartera",
         "wallet_balance_addresses_table_desc": "Gestione sus direcciones de cartera, XPUBs y ZPUBs con comentarios y monitoreo de saldos.",
@@ -2111,13 +2094,12 @@ translations = {
         "wallet_table_remove": "Eliminar",
         "wallet_table_placeholder_address": "Ingrese dirección BTC, XPUB o ZPUB",
         "wallet_table_placeholder_comment": "Ingrese descripción o etiqueta",
-        
+
         # Missing translations - Added for completeness
         "wallet_balance_unit": "Unidad de Visualización del Saldo",
         "wallet_balance_unit_desc": "Unidad para mostrar los saldos de las carteras",
         "wallet_balance_currency": "Moneda del Saldo de Cartera",
         "wallet_balance_currency_desc": "Moneda fiat para mostrar los valores de saldo de las carteras",
-        "xpub_derivation_count": "Cantidad de Direcciones XPUB/ZPUB",
         "prioritize_large_scaled_meme": "Priorizar Memes Escalados Grandes",
         "prioritize_large_scaled_meme_desc": "Cuando está habilitado, maximiza el espacio de visualización del meme ocultando estadísticas si es necesario.",
         "fee_parameter": "Comisión Usada para la Altura de Bloque",
@@ -2202,7 +2184,6 @@ translations = {
         "block_reward_table_placeholder_address": "Ingrese dirección BTC (ej. bc1q...)",
         "show_wallet_balances_block": "Mostrar Bloque de Saldos de Cartera",
         "show_wallet_balances_block_desc": "Mostrar bloque de información de saldos de cartera si el espacio lo permite",
-        "background_ready": "Carga de fondo completa",
         "background_error": "Carga de fondo fallida",
         "loading_bitcoin_data": "Cargando datos de Bitcoin...",
 
@@ -2262,7 +2243,6 @@ translations = {
         "passwords_do_not_match": "Las contraseñas no coinciden",
         "passwords_match": "Las contraseñas coinciden",
         "password_too_short": "La contraseña debe tener al menos 16 caracteres",
-        "password_too_long": "Contraseña demasiado larga (máx. 128 caracteres)",
         "password_changed_successfully": "Contraseña cambiada exitosamente",
         "password_change_failed": "Error al cambiar la contraseña",
         "failed_to_load_configuration": "Error al cargar la configuración",
@@ -2280,7 +2260,6 @@ translations = {
         "rename_conflict_exists": ".",
         "meme_renamed_successfully": "Meme renombrado exitosamente",
         "meme_rename_failed": "Error al renombrar el meme",
-        "please_enter_valid_name": "Por favor ingrese un nombre válido",
         "upload_checking_duplicates": "Verificando duplicados...",
         "upload_uploading_progress": "Subiendo {current}/{total}: {filename}...",
         "upload_count_uploaded": "{count} subido(s)",
@@ -2694,11 +2673,8 @@ translations = {
         "clear_block_reward_data": "Borrar datos de recompensa de bloque",
         "clear_block_reward_data_confirm": "Esto eliminará todas las direcciones de monitoreo de recompensa de bloque configuradas. ¿Continuar?",
         "clear_block_reward_data_success": "Datos de recompensa de bloque eliminados correctamente",
-        "system_update": "Actualización del Sistema",
         "system_packages": "Paquetes del Sistema",
-        "update_packages": "Actualizar",
         "system_update_complete": "¡Actualización del sistema completada!",
-        "system_update_failed": "Actualización fallida",
         "no_display_drivers_installed": "No hay controladores de pantalla instalados",
         "display_change_via_install": "Para cambiar el tipo de pantalla, ejecuta sudo -u mempaper .venv/bin/python tools/configure_display.py en el Pi.",
         "display_error_detail": "Error de la pantalla e-ink: {message}",
@@ -2800,7 +2776,7 @@ translations = {
     "fr": {
         # Dashboard UI
         "block_height": "Hauteur du bloc",
-        
+
         # Web Interface
         "dashboard_title": "mempaper - Tableau de Bord Bitcoin",
         "settings": "Paramètres",
@@ -2913,8 +2889,8 @@ translations = {
         "font_regular": "Police Régulière",
         "font_bold": "Police Grasse",
         "date_font_max_size": "Taille Maximum Police Date",
-        "date_font_min_size": "Taille Minimum Police Date", 
-        
+        "date_font_min_size": "Taille Minimum Police Date",
+
         # Bitcoin Settings
         "mempool_host": "Hôte du Serveur Mempool",
         "mempool_host_desc": "Adresse IP ou nom de domaine de votre serveur mempool (ex. 192.168.0.119 ou mempool.mondomaine.com)",
@@ -2985,8 +2961,7 @@ translations = {
         "delete_confirmation_title": "Supprimer le Mème",
         "delete_confirmation_message": "Êtes-vous sûr de vouloir supprimer définitivement ce mème ? Cette action ne peut pas être annulée.",
         "meme_delete_failed": "Échec de la suppression du mème",
-        "download_failed": "Échec du téléchargement",
-        
+
         # Alert and Notification Messages
         "session_toast_title": "Session",
         "session_logging_out_in": "Déconnexion dans {seconds} secondes.",
@@ -3003,14 +2978,14 @@ translations = {
         "websocket_connected": "WebSocket : Connecté",
         "websocket_disconnected": "WebSocket : Déconnecté",
         "updated": "Mis à jour",
-        
+
         # Languages
         "english": "Anglais",
         "german": "Allemand",
         "spanish": "Espagnol",
         "french": "Français",
         "italian": "Italien",
-        
+
         # Orientations
         "vertical": "Vertical",
         "horizontal": "Horizontal",
@@ -3024,8 +2999,8 @@ translations = {
         "disabled": "Désactivé",
         "yes": "Oui",
         "no": "Non",
-        
-        # Info Blocks - New Features
+
+        # Info Blocks
         "btc_price": "Prix BTC",
         "moscow_time": "Heure de Moscou",
         "total_hashrate": "Hashrate Bitaxe",
@@ -3034,7 +3009,7 @@ translations = {
         "total_balance": "Solde Total",
         "fiat_value": "Valeur Fiat",
         "miners_online": "Mineurs en Ligne",
-        
+
         # Wallet Monitoring
         "wallet_balance_addresses_table": "Tableau de Surveillance des Portefeuilles",
         "wallet_balance_addresses_table_desc": "Gérez vos adresses de portefeuille, XPUBs et ZPUBs avec des commentaires et la surveillance des soldes.",
@@ -3043,13 +3018,12 @@ translations = {
         "wallet_table_remove": "Supprimer",
         "wallet_table_placeholder_address": "Entrez une adresse BTC, XPUB ou ZPUB",
         "wallet_table_placeholder_comment": "Entrez une description ou étiquette",
-        
+
         # Missing translations - Added for completeness
         "wallet_balance_unit": "Unité d'Affichage du Solde",
         "wallet_balance_unit_desc": "Unité pour afficher les soldes des portefeuilles",
         "wallet_balance_currency": "Devise du Solde de Portefeuille",
         "wallet_balance_currency_desc": "Devise fiat pour afficher les valeurs de solde des portefeuilles",
-        "xpub_derivation_count": "Nombre d'Adresses XPUB/ZPUB",
         "prioritize_large_scaled_meme": "Prioriser les Mèmes Redimensionnés Grands",
         "prioritize_large_scaled_meme_desc": "Lorsqu'activé, maximise l'espace d'affichage du mème en masquant les statistiques si nécessaire.",
         "fee_parameter": "Frais Utilisés pour la Hauteur de Bloc",
@@ -3134,7 +3108,6 @@ translations = {
         "block_reward_table_placeholder_address": "Entrez une adresse BTC (ex. bc1q...)",
         "show_wallet_balances_block": "Afficher le Bloc Soldes des Portefeuilles",
         "show_wallet_balances_block_desc": "Afficher le bloc d'information des soldes de portefeuilles si l'espace le permet",
-        "background_ready": "Chargement en arrière-plan terminé",
         "background_error": "Chargement en arrière-plan échoué",
         "loading_bitcoin_data": "Chargement des données Bitcoin...",
 
@@ -3195,7 +3168,6 @@ translations = {
         "passwords_do_not_match": "Les mots de passe ne correspondent pas",
         "passwords_match": "Les mots de passe correspondent",
         "password_too_short": "Le mot de passe doit comporter au moins 16 caractères",
-        "password_too_long": "Mot de passe trop long (max. 128 caractères)",
         "password_changed_successfully": "Mot de passe changé avec succès",
         "password_change_failed": "Échec du changement de mot de passe",
         "failed_to_load_configuration": "Échec du chargement de la configuration",
@@ -3213,7 +3185,6 @@ translations = {
         "rename_conflict_exists": "existe déjà.",
         "meme_renamed_successfully": "Mème renommé avec succès",
         "meme_rename_failed": "Échec du renommage du mème",
-        "please_enter_valid_name": "Veuillez entrer un nom valide",
         "upload_checking_duplicates": "Vérification des doublons...",
         "upload_uploading_progress": "Téléversement {current}/{total} : {filename}...",
         "upload_count_uploaded": "{count} téléversé(s)",
@@ -3627,11 +3598,8 @@ translations = {
         "clear_block_reward_data": "Effacer les données de récompense de bloc",
         "clear_block_reward_data_confirm": "Cela supprimera toutes les adresses de surveillance de récompense de bloc configurées. Continuer ?",
         "clear_block_reward_data_success": "Données de récompense de bloc effacées avec succès",
-        "system_update": "Mise à jour système",
         "system_packages": "Paquets système",
-        "update_packages": "Mettre à jour",
         "system_update_complete": "Mise à jour système terminée !",
-        "system_update_failed": "Mise à jour échouée",
         "no_display_drivers_installed": "Aucun pilote d'écran installé",
         "display_change_via_install": "Pour changer le type d'écran, lancez sudo -u mempaper .venv/bin/python tools/configure_display.py sur le Pi.",
         "display_error_detail": "Erreur de l’écran e-ink : {message}",
@@ -3733,7 +3701,7 @@ translations = {
     "it": {
         # Dashboard UI
         "block_height": "Altezza del blocco",
-        
+
         # Web Interface
         "dashboard_title": "mempaper - Dashboard Bitcoin",
         "settings": "Impostazioni",
@@ -3847,7 +3815,7 @@ translations = {
         "font_bold": "Font Grassetto",
         "date_font_max_size": "Dimensione Massima Font Data",
         "date_font_min_size": "Dimensione Minima Font Data",
-        
+
         # Bitcoin Settings
         "mempool_host": "Host Server Mempool",
         "mempool_host_desc": "Indirizzo IP o nome di dominio del tuo server mempool (es. 192.168.0.119 o mempool.miodominio.com)",
@@ -3900,9 +3868,8 @@ translations = {
         "passwords_do_not_match": "Le password non corrispondono",
         "passwords_match": "Le password corrispondono",
         "password_too_short": "La password deve contenere almeno 16 caratteri",
-        "password_too_long": "Password troppo lunga (max 128 caratteri)",
         "password_change_failed": "Impossibile cambiare la password",
-        
+
         # File Upload & Management
         "upload_new_meme": "Carica Nuovo Meme",
         "upload_placeholder": "Clicca per selezionare un'immagine o trascina e rilascia",
@@ -3926,8 +3893,7 @@ translations = {
         "delete_confirmation_title": "Elimina Meme",
         "delete_confirmation_message": "Sei sicuro di voler eliminare definitivamente questo meme? Questa azione non può essere annullata.",
         "meme_delete_failed": "Impossibile eliminare il meme",
-        "download_failed": "Download fallito",
-        
+
         # Alert and Notification Messages
         "failed_to_save_configuration": "Impossibile salvare la configurazione",
         "failed_to_load_configuration": "Impossibile caricare la configurazione",
@@ -3950,17 +3916,16 @@ translations = {
         "websocket_connected": "WebSocket: Connesso",
         "websocket_disconnected": "WebSocket: Disconnesso",
         "updated": "Aggiornato",
-        "background_ready": "Caricamento in background completato",
         "background_error": "Caricamento in background fallito",
         "loading_bitcoin_data": "Caricamento dati Bitcoin...",
-        
+
         # Languages
         "english": "Inglese",
         "german": "Tedesco",
         "spanish": "Spagnolo",
         "french": "Francese",
         "italian": "Italiano",
-        
+
         # Orientations
         "vertical": "Verticale",
         "horizontal": "Orizzontale",
@@ -3974,8 +3939,8 @@ translations = {
         "disabled": "Disabilitato",
         "yes": "Sì",
         "no": "No",
-        
-        # Info Blocks - New Features
+
+        # Info Blocks
         "btc_price": "Prezzo BTC",
         "moscow_time": "Ora di Mosca",
         "total_hashrate": "Hashrate Bitaxe",
@@ -3984,7 +3949,7 @@ translations = {
         "total_balance": "Saldo Totale",
         "fiat_value": "Valore Fiat",
         "miners_online": "Miner Online",
-        
+
         # Missing configuration translations
         "show_btc_price_block": "Mostra Blocco Prezzo BTC",
         "show_btc_price_block_desc": "Mostra il blocco informativo del prezzo corrente di Bitcoin se lo spazio lo consente",
@@ -4031,7 +3996,6 @@ translations = {
         "wallet_balance_unit_desc": "Unità per visualizzare i saldi del wallet",
         "wallet_balance_currency": "Valuta Saldo Wallet",
         "wallet_balance_currency_desc": "Valuta fiat per la visualizzazione del saldo del wallet",
-        "xpub_derivation_count": "Numero Indirizzi XPUB/ZPUB",
         "prioritize_large_scaled_meme": "Prioritizza Meme Ingranditi",
         "prioritize_large_scaled_meme_desc": "Quando abilitato, massimizza lo spazio di visualizzazione del meme nascondendo le statistiche se necessario.",
         "fee_parameter": "Commissione Usata per l'Altezza Blocco",
@@ -4144,7 +4108,6 @@ translations = {
         "rename_conflict_exists": ".",
         "meme_renamed_successfully": "Meme rinominato con successo",
         "meme_rename_failed": "Impossibile rinominare il meme",
-        "please_enter_valid_name": "Inserisci un nome valido",
         "upload_checking_duplicates": "Controllo duplicati...",
         "upload_uploading_progress": "Caricamento {current}/{total}: {filename}...",
         "upload_count_uploaded": "{count} caricato/i",
@@ -4558,11 +4521,8 @@ translations = {
         "clear_block_reward_data": "Cancella dati ricompensa blocco",
         "clear_block_reward_data_confirm": "Questo rimuoverà tutti gli indirizzi di monitoraggio ricompensa blocco configurati. Continuare?",
         "clear_block_reward_data_success": "Dati ricompensa blocco cancellati con successo",
-        "system_update": "Aggiornamento di Sistema",
         "system_packages": "Pacchetti di Sistema",
-        "update_packages": "Aggiorna",
         "system_update_complete": "Aggiornamento di sistema completato!",
-        "system_update_failed": "Aggiornamento fallito",
         "no_display_drivers_installed": "Nessun driver display installato",
         "display_change_via_install": "Per cambiare il tipo di display, esegui sudo -u mempaper .venv/bin/python tools/configure_display.py sul Pi.",
         "display_error_detail": "Errore del display e-ink: {message}",
@@ -4662,3 +4622,8 @@ translations = {
         "menu": "Menu",
     }
 }
+
+
+def translations_for(language):
+    """The texts of a language, in English when there are none for it."""
+    return translations.get(language) or translations["en"]

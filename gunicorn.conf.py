@@ -19,10 +19,10 @@ except ImportError:
 bind = "0.0.0.0:5000"
 backlog = 2048
 
-# Worker processes - optimized for Raspberry Pi Zero WH (single core, 512MB RAM)
-workers = 1  # Single worker for single-core CPU
+# Sized for a Raspberry Pi Zero WH: one core and 512 MB of RAM.
+workers = 1
 worker_class = "geventwebsocket.gunicorn.workers.GeventWebSocketWorker"
-worker_connections = 100  # Reduced for limited RAM
+worker_connections = 100
 # Seconds without a heartbeat before the worker counts as hung and is replaced.
 # This is not a request timeout: the heartbeat runs beside the requests, so a
 # wallet scan may take as long as it likes provided it yields, which the address
@@ -36,28 +36,21 @@ keepalive = 2
 # own limits to the request line and headers, and Flask's MAX_CONTENT_LENGTH
 # covers the body.
 
-# Logging
-loglevel = "error" #"debug"
-errorlog = "-"   # Log to stderr
-
-# Disable access logs to prevent formatting errors
-# The privacy masking happens at the application level
+loglevel = "error"
+errorlog = "-"  # stderr
 accesslog = None
 
-# Process naming
 proc_name = "mempaper"
 
-# Raspberry Pi Zero WH optimizations
-worker_tmp_dir = "/dev/shm"  # Use RAM for temp files (faster than SD card)
-tmp_upload_dir = "/dev/shm"  # Use RAM for uploads to avoid SD card wear
+# In RAM, which spares the SD card.
+worker_tmp_dir = "/dev/shm"
+tmp_upload_dir = "/dev/shm"
 
-# Memory management for Pi Zero (512MB total)
-# Keep worker memory usage low
-preload_app = False  # Disabled to reduce memory usage
+preload_app = False  # the preloaded copy would take memory of its own
 graceful_timeout = 5  # Quick shutdown — WebSocket clients reconnect automatically
 
-# Enable auto-restart on code changes (development only)
-reload = False
+reload = False  # only for development
+
 
 def pre_request(worker, req):
     """Mask Bitcoin addresses in request URLs for logging."""
@@ -66,14 +59,17 @@ def pre_request(worker, req):
     else:
         req.masked_uri = getattr(req, 'uri', 'unknown')
 
+
 # How long a worker may take to start. Nothing sends heartbeats until the app is
 # loaded, and on a Pi Zero that can outlast the timeout above.
 BOOT_SECONDS = 600
+
 
 def post_fork(server, worker):
     """Give the worker BOOT_SECONDS to start by dating its first heartbeat ahead."""
     beat = time.monotonic() + max(0, BOOT_SECONDS - timeout)
     os.utime(worker.tmp.fileno(), (beat, beat))
+
 
 def on_starting(server):
     """Called when the server starts."""

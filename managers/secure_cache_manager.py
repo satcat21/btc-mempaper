@@ -14,28 +14,28 @@ Security Features:
 
 import os
 import threading
-from typing import Dict, Any
+from typing import Any
 from managers.secure_config_manager import SecureConfigManager
 
 
 class SecureCacheManager:
     """Manages encrypted cache files for sensitive address derivation data."""
-    
+
     def __init__(self, cache_file: str):
         """
         Initialize secure cache manager.
-        
+
         Args:
             cache_file: Path to cache file to encrypt
         """
         self.cache_file = cache_file
         self.encrypted_cache_file = cache_file.replace('.json', '.sensitive.json')
         self.cache_lock = threading.RLock()
-        
+
         cache_dir = os.path.dirname(cache_file)
         if cache_dir and not os.path.exists(cache_dir):
             os.makedirs(cache_dir, exist_ok=True)
-        
+
         # Use shared encryption system from secure config
         # Always look for config in the root directory, not in cache subdirectory
         if cache_dir.startswith('cache'):
@@ -43,7 +43,7 @@ class SecureCacheManager:
         else:
             config_dir = os.path.dirname(cache_file) or '.'
             config_path = os.path.join(config_dir, 'config.json')
-        
+
         try:
             self.secure_manager = SecureConfigManager(config_path)
             self.encryption_available = True
@@ -51,11 +51,11 @@ class SecureCacheManager:
             print(f"⚠️ Cache encryption unavailable: {e}")
             self.encryption_available = False
             self.secure_manager = None
-    
-    def load_cache(self) -> Dict[str, Any]:
+
+    def load_cache(self) -> dict[str, Any]:
         """
         Load cache data with automatic decryption.
-        
+
         Returns:
             Cache data dictionary
         """
@@ -73,22 +73,21 @@ class SecureCacheManager:
                         if decrypted_data is not None:
                             self.save_cache(decrypted_data)
                             return decrypted_data
-                        else:
-                            print(f"⚠️ Failed to decrypt cache: {self.encrypted_cache_file}")
+                        print(f"⚠️ Failed to decrypt cache: {self.encrypted_cache_file}")
                     elif isinstance(encrypted_data.get('data'), dict):
                         return encrypted_data['data']
                 except Exception as e:
                     print(f"⚠️ Error loading encrypted cache: {e}")
-            
+
             return {}
-    
-    def save_cache(self, cache_data: Dict[str, Any]) -> bool:
+
+    def save_cache(self, cache_data: dict[str, Any]) -> bool:
         """
         Save cache data with automatic encryption.
-        
+
         Args:
             cache_data: Cache data to save
-            
+
         Returns:
             True if saved successfully
         """
@@ -108,14 +107,13 @@ class SecureCacheManager:
                     self.secure_manager._write_possibly_sealed(
                         self.encrypted_cache_file, encrypted_cache)
                     return True
-                else:
-                    print("❌ Encryption not available - cannot save cache")
-                    return False
-                
+                print("❌ Encryption not available - cannot save cache")
+                return False
+
             except Exception as e:
                 print(f"❌ Error saving cache: {e}")
                 return False
-    
+
     def clear_cache(self) -> bool:
         """Clear encrypted cache file."""
         if os.path.exists(self.encrypted_cache_file):

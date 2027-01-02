@@ -24,7 +24,6 @@ def _requested_addresses(request_data):
             if isinstance(a, str) or (isinstance(a, dict) and 'address' in a)], None
 
 
-
 @routes.route('/api/wallet_balance_cached', methods=['POST'])
 @signed_in
 def get_cached_wallet_balances(self):
@@ -87,8 +86,7 @@ def clear_wallet_cache(self):
     """Clear all cached wallet data (balances, derivation, addresses)."""
     try:
         # What is in memory goes first: it would be written back to the files.
-        api = getattr(self.image_renderer, 'wallet_api', None)
-        removed = api.clear_caches() if api is not None else []
+        removed = self.image_renderer.wallet_api.clear_caches()
         for cache_file in ('cache/wallet_balances.json',
                            'cache/async_wallet_address_cache.sensitive.json'):
             if os.path.exists(cache_file):
@@ -109,7 +107,7 @@ def get_found_blocks_count(self, address):
     try:
         table = self.config_manager.get_current_config().get("block_reward_addresses_table", [])
         monitored = any(isinstance(entry, dict) and entry.get("address") == address for entry in table)
-        monitor = getattr(self, 'block_monitor', None)
+        monitor = self.block_monitor
         return jsonify({
             'success': True,
             'address': address,

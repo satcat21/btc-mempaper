@@ -9,7 +9,7 @@ so a setting that none of the tables below names is dropped by a save.
 """
 
 import re
-from typing import Dict, Any
+from typing import Any
 from utils.technical_config import (is_onion_host, normalize_host,
                                     MEMPOOL_DEFAULT_ONION, MEMPOOL_ONION_PRESETS,
                                     MEMPOOL_ONION_SUPERSEDED, DEVICE_DIMENSIONS)
@@ -82,7 +82,6 @@ STORED_NUMBER_SETTINGS = {
     "mempool_rest_port": (int, 1, 65535),
     "mempool_ws_port": (int, 1, 65535),
     "tor_socks_port": (int, 1, 65535),
-    "network_outage_tolerance_minutes": (int, 5, 10080),  # 5 min to 1 week
     "display_width": (int, 100, 2000),
     "display_height": (int, 100, 2000),
 }
@@ -127,7 +126,7 @@ ADDRESS_TABLES = {
 _WEEKDAYS = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 
 
-def validate_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+def validate_config(self, config: dict[str, Any]) -> dict[str, Any]:
     """
     Validate and sanitize configuration settings.
 
@@ -379,6 +378,21 @@ _SLOT_DEFAULTS = {
 }
 
 
+def _adopt_submitted_transport(config, stored, validated, slot, slot_changed):
+    """Copy the submitted scheme and ports into the slot they belong to.
+
+    Ports without any slots, from a config file written by hand, go to the live
+    one. Otherwise an edit belongs to whichever slot is live, except on the save
+    that moves between them, where the form still carries the other slot's
+    numbers.
+    """
+    adopt_all = not any(setting in config or setting in stored for setting in _SLOT_DEFAULTS)
+    # A hidden service is always http.
+    for name in ("rest_port", "ws_port") if slot == "tor" else ("rest_port", "ws_port", "use_https"):
+        if adopt_all or (not slot_changed and f"mempool_{name}" in config):
+            validated[f"mempool_{name}_{slot}"] = validated[f"mempool_{name}"]
+
+
 def _apply_transport_slots(config, stored, validated):
     """
     Keep scheme and ports per kind of host, and make the live pair current.
@@ -404,17 +418,7 @@ def _apply_transport_slots(config, stored, validated):
     # Internal fields: the form never submits them, so carry them across a save.
     for setting, default in _SLOT_DEFAULTS.items():
         validated[setting] = config.get(setting, stored.get(setting, default))
-
-    # A config that predates the slots hands its ports to the live one. After
-    # that an edit belongs to whichever slot is live, except on the save that
-    # moves between them, where the form still carries the other slot's numbers.
-    adopt = not any(setting in config or setting in stored for setting in _SLOT_DEFAULTS)
-    live = ["rest_port", "ws_port"]
-    if not onion:  # a hidden service is always http
-        live.append("use_https")
-    for name in live:
-        if adopt or (not slot_changed and f"mempool_{name}" in config):
-            validated[f"mempool_{name}_{slot}"] = validated[f"mempool_{name}"]
+    _adopt_submitted_transport(config, stored, validated, slot, slot_changed)
 
     # A known onion service dictates its own port: one carried over from a
     # clearnet instance refuses every connection against a service on 80.

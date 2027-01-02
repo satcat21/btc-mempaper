@@ -110,10 +110,8 @@ def pins_apply(path):
 def parse_apt_requirements(path, apply_pins=None):
     """Read the file into a list of (name, version_or_None), declaration order.
 
-    Comments and blank lines are dropped. A stray '\\r' from a file edited on
-    Windows is stripped too - the bash wrapper has always done this with `tr -d`
-    and the Python readers never did, so a CRLF checkout produced package names
-    with a trailing carriage return that dpkg silently reported as missing.
+    Comments, blank lines and the carriage returns of a file edited on Windows
+    are dropped.
 
     A missing file is an empty declaration rather than an error: install.sh and
     the startup check both treat "nothing declared" as "nothing to do", and a
@@ -132,20 +130,11 @@ def parse_apt_requirements(path, apply_pins=None):
         apply_pins = pins_apply(path)[0]
     out = []
     with open(path, encoding='utf-8') as f:
-        for raw in f:
-            line = raw.strip().strip('\r')
-            if not line or line.startswith('#'):
-                continue
-            # An inline comment after a package is not part of the name.
-            # requirements.txt uses them heavily and this file may grow them.
-            line = line.split('#', 1)[0].strip()
-            if not line:
-                continue
-            name, sep, version = line.partition('=')
+        for line in f:
+            name, _, version = line.split('#', 1)[0].partition('=')
             name = name.strip()
-            version = version.strip() if sep else None
             if name:
-                out.append((name, (version or None) if apply_pins else None))
+                out.append((name, (version.strip() or None) if apply_pins else None))
     return out
 
 

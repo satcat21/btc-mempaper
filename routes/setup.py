@@ -8,13 +8,14 @@ from flask import render_template
 from flask import request
 from flask import url_for
 from lib.image_renderer import ImageRenderer
-from utils.translations import translations
+from utils.translations import translations, translations_for
 from utils.errors import safe_error
 from utils.route_group import RouteGroup
 import json
 import os
 import threading
 import time
+import contextlib
 
 routes = RouteGroup()
 register = routes.register
@@ -46,8 +47,7 @@ def apply_wifi_credentials_background(self, interface, ssid, password, hidden):
         _note_connect_state('connecting', f'Connecting to {ssid}...')
         # Short delay so the HTTP response definitely leaves the socket first.
         time.sleep(1)
-        error = _connect_to_wifi(self, interface, ssid, password, hidden)
-        if error:
+        if error := _connect_to_wifi(self, interface, ssid, password, hidden):
             print(f'❌ Wi-Fi setup failed: {error}')
             _note_connect_state('failed', error)
             # Restore hotspot so user can try again.
@@ -65,8 +65,7 @@ def _connect_to_wifi(self, interface, ssid, password, hidden):
         return 'Device is still starting up — please try again in a minute.'
 
     _leave_hotspot(self, interface, ssid)
-    error = _join_network(self, interface, ssid, password, hidden)
-    if error:
+    if error := _join_network(self, interface, ssid, password, hidden):
         return error
 
     # Give NetworkManager a moment to fully establish the connection
@@ -161,10 +160,8 @@ def _join_network(self, interface, ssid, password, hidden):
 
 def _finish_setup(self, connection):
     """Leave setup mode, now that the device is on a network."""
-    try:
+    with contextlib.suppress(OSError):
         os.remove(self.setup_mode_flag_path)
-    except OSError:
-        pass
     from utils import network_gate
     network_gate.set_offline(False)
     _note_connect_state('connected', f'Connected to {connection}', connection=connection)
@@ -187,10 +184,11 @@ def setup_wifi_page(self):
     # on the panel, so joining the network is the authentication, and it
     # protects the packets as well as the page.
 
-    setup_i18n = {}
-    for lang_code, lang_dict in translations.items():
-        setup_i18n[lang_code] = {k: v for k, v in lang_dict.items()
-                                 if k.startswith('setup_') or k == 'onboarding_select_language'}
+    setup_i18n = {
+        language: {key: text for key, text in texts.items()
+                   if key.startswith('setup_') or key == 'onboarding_select_language'}
+        for language, texts in translations.items()
+    }
     return render_template(
         'setup_wifi.html',
         ssid=setup_data.get('ssid', ''),
@@ -313,11 +311,11 @@ def setup_wifi_connect(self):
         return jsonify({'success': False, 'message': 'Wi-Fi password must be at least 8 characters'}), 400
 
     # Persist selected language to config so the whole app uses it.
-    if language and language in ('en', 'de', 'es', 'fr', 'it'):
+    if language in ('en', 'de', 'es', 'fr', 'it'):
         self.config_manager.set('language', language)
         self.config_manager.save_config()
         self.config['language'] = language
-        self.translations = translations.get(language, translations['en'])
+        self.translations = translations_for(language)
         self.image_renderer = ImageRenderer(self.config, self.translations)
 
     interface = self._detect_wifi_interface()

@@ -51,7 +51,7 @@ def get_available_releases(self):
 @signed_in
 def install_update(self):
     """Install a specific release by checking out its git tag."""
-    if getattr(self, '_update_running', False):
+    if self._update_running:
         return jsonify({'success': False, 'message': 'Update already in progress'}), 409
 
     data = request.json or {}

@@ -10,7 +10,7 @@ from managers.auth_manager import allow_public_or_auth
 from managers.auth_manager import require_web_auth
 from managers.tang_store import TangLocked
 from services.installed_version import known_version
-from utils.translations import translations
+from utils.translations import translations, translations_for
 from utils.route_group import RouteGroup, guarded
 import io
 import os
@@ -109,9 +109,8 @@ def dashboard(self):
     display_icon = {"enabled": "🖥️", "error": "⚠️"}.get(display_status, "🚫")
 
     lang = self.config.get("language", "en")
-    current_translations = translations.get(lang, translations["en"])
 
-    block_height = self.current_block_height if self.current_block_height else 0
+    block_height = self.current_block_height or 0
 
     # Check if user is authenticated (for showing/hiding logout button)
     is_authenticated = self.auth_manager.is_authenticated()
@@ -120,12 +119,12 @@ def dashboard(self):
     # display_width/height are the physical display resolution (e.g. 960×680 for
     # 13.3E, 800×480 for 7.3F); the dashboard is always portrait, so the shorter
     # side is the width.
-    _dw = self.config.get("display_width", 800)
-    _dh = self.config.get("display_height", 480)
-    img_w, img_h = min(_dw, _dh), max(_dw, _dh)
+    panel_width = self.config.get("display_width", 800)
+    panel_height = self.config.get("display_height", 480)
+    img_w, img_h = sorted((panel_width, panel_height))
 
     return render_template('dashboard.html',
-                         translations=current_translations,
+                         translations=translations_for(lang),
                          display_icon=display_icon,
                          e_ink_enabled=self.e_ink_enabled,
                          block_height=block_height,
@@ -147,10 +146,9 @@ def dashboard(self):
 def config_page(self):
     """Serve the configuration page."""
     lang = self.config.get("language", "en")
-    current_translations = translations.get(lang, translations["en"])
 
     return render_template('config.html',
-                         translations=current_translations,
+                         translations=translations_for(lang),
                          all_translations=translations,
                          lang=lang,
                          installed_version=known_version(),
@@ -165,9 +163,8 @@ def login_page(self):
         return redirect(url_for('config_page'))
 
     lang = self.config.get("language", "en")
-    current_translations = translations.get(lang, translations["en"])
 
-    return render_template('login.html', translations=current_translations,
+    return render_template('login.html', translations=translations_for(lang),
                          lang=lang,
                          dark_mode=self.config.get('color_mode_dark', False),
                          public_dashboard=self.config.get('public_dashboard', False))

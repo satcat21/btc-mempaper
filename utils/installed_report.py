@@ -28,6 +28,7 @@ would be the one way to make it lie.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -227,6 +228,25 @@ def render_pip_report(source_path, versions):
 
 # ── the one call sites use ────────────────────────────────────────────────
 
+def _apt_report(project_root):
+    """(text, packages pinned) of the apt report, None if there is nothing to report."""
+    source = os.path.join(project_root, 'apt-requirements.txt')
+    if not os.path.exists(source):
+        return None
+    versions = installed_apt_versions(package_names(parse_apt_requirements(source)))
+    return (render_apt_report(source, versions), len(versions)) if versions else None
+
+
+def _pip_report(project_root):
+    """(text, packages pinned) of the pip report, None if there is nothing to report."""
+    source = os.path.join(project_root, 'requirements.txt')
+    venv_pip = os.path.join(project_root, '.venv', 'bin', 'pip')
+    if not os.path.exists(source) or not os.path.exists(venv_pip):
+        return None
+    versions = installed_pip_versions(venv_pip)
+    return render_pip_report(source, versions) if versions else None
+
+
 def write_installed_reports(project_root, log=None):
     """Write both reports into cache/. Returns the paths actually written.
 
@@ -238,10 +258,8 @@ def write_installed_reports(project_root, log=None):
 
     def _say(msg):
         if log:
-            try:
+            with contextlib.suppress(Exception):
                 log(msg)
-            except Exception:
-                pass
 
     cache_dir = os.path.join(project_root, 'cache')
     try:
@@ -250,35 +268,20 @@ def write_installed_reports(project_root, log=None):
         _say(f'Could not create {cache_dir}: {exc}')
         return written
 
-    apt_src = os.path.join(project_root, 'apt-requirements.txt')
-    if os.path.exists(apt_src):
+    for kind, render, filename in (
+            ('apt', _apt_report, 'currently_installed_apt-requirements.txt'),
+            ('pip', _pip_report, 'currently_installed_requirements.txt')):
         try:
-            entries = parse_apt_requirements(apt_src)
-            versions = installed_apt_versions(package_names(entries))
-            if versions:
-                dest = os.path.join(cache_dir, 'currently_installed_apt-requirements.txt')
-                with open(dest, 'w', encoding='utf-8') as f:
-                    f.write(render_apt_report(apt_src, versions))
-                written.append(dest)
-                _say(f'Wrote {os.path.relpath(dest, project_root)} '
-                     f'({len(versions)} packages pinned)')
+            report = render(project_root)
+            if report is None:
+                continue
+            text, pinned = report
+            dest = os.path.join(cache_dir, filename)
+            with open(dest, 'w', encoding='utf-8') as f:
+                f.write(text)
+            written.append(dest)
+            _say(f'Wrote {os.path.relpath(dest, project_root)} ({pinned} packages pinned)')
         except Exception as exc:
-            _say(f'Could not write apt version report: {exc}')
-
-    pip_src = os.path.join(project_root, 'requirements.txt')
-    venv_pip = os.path.join(project_root, '.venv', 'bin', 'pip')
-    if os.path.exists(pip_src) and os.path.exists(venv_pip):
-        try:
-            versions = installed_pip_versions(venv_pip)
-            if versions:
-                dest = os.path.join(cache_dir, 'currently_installed_requirements.txt')
-                text, pinned = render_pip_report(pip_src, versions)
-                with open(dest, 'w', encoding='utf-8') as f:
-                    f.write(text)
-                written.append(dest)
-                _say(f'Wrote {os.path.relpath(dest, project_root)} '
-                     f'({pinned} packages pinned)')
-        except Exception as exc:
-            _say(f'Could not write pip version report: {exc}')
+            _say(f'Could not write {kind} version report: {exc}')
 
     return written

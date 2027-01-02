@@ -84,6 +84,27 @@ def wheels_for(index, version, platform, python):
     return out
 
 
+def _elf_arm_level(data):
+    """The ARM generation a compiled module requires, None if it is not ARM code."""
+    if data[:4] != b'\x7fELF' or data[4] == 2:  # 2: 64-bit
+        return None
+    endian = '<' if data[5] == 1 else '>'
+    machine, = struct.unpack_from(f'{endian}H', data, 18)
+    if machine != EM_ARM:
+        return None
+    sh_off, = struct.unpack_from(f'{endian}I', data, 32)
+    sh_entsize, sh_num = struct.unpack_from(f'{endian}HH', data, 46)
+    for header in range(sh_off, sh_off + sh_num * sh_entsize, sh_entsize or 1):
+        if header + 24 > len(data):
+            break
+        sh_type, = struct.unpack_from(f'{endian}I', data, header + 4)
+        if sh_type == SHT_ARM_ATTRIBUTES:
+            offset, length = struct.unpack_from(f'{endian}II', data, header + 16)
+            attrs = _arm_attributes(data[offset:offset + length], endian)
+            return _CPU_ARCH_LEVEL.get(attrs.get(6))
+    return None
+
+
 def arm_level(blob):
     """Highest ARM generation any compiled module in the wheel requires.
 
@@ -91,35 +112,11 @@ def arm_level(blob):
     one built for another architecture entirely, which the caller reports
     separately.
     """
-    worst = None
-    archive = zipfile.ZipFile(io.BytesIO(blob))
-    for entry in archive.namelist():
-        base = entry.rsplit('/', 1)[-1]
-        if not (base.endswith('.so') or '.so.' in base):
-            continue
-        data = archive.read(entry)
-        if data[:4] != b'\x7fELF' or data[4] == 2:
-            continue
-        endian = '<' if data[5] == 1 else '>'
-        machine, = struct.unpack_from(endian + 'H', data, 18)
-        if machine != EM_ARM:
-            continue
-        sh_off, = struct.unpack_from(endian + 'I', data, 32)
-        sh_entsize, sh_num = struct.unpack_from(endian + 'HH', data, 46)
-        for index in range(sh_num):
-            header = sh_off + index * sh_entsize
-            if header + 24 > len(data):
-                break
-            sh_type, = struct.unpack_from(endian + 'I', data, header + 4)
-            if sh_type != SHT_ARM_ATTRIBUTES:
-                continue
-            offset, length = struct.unpack_from(endian + 'II', data, header + 16)
-            attrs = _arm_attributes(data[offset:offset + length], endian)
-            level = _CPU_ARCH_LEVEL.get(attrs.get(6))
-            if level is not None and (worst is None or level > worst):
-                worst = level
-            break
-    return worst
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        modules = [entry for entry in archive.namelist()
+                   if re.search(r'\.so(\.[^/]*)?$', entry)]
+        levels = [_elf_arm_level(archive.read(entry)) for entry in modules]
+    return max((level for level in levels if level is not None), default=None)
 
 
 def fetch(url, timeout=180):
@@ -165,7 +162,7 @@ def newest_safe(index, below, platform, python, want_level):
     return None
 
 
-def main():
+def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--requirements', default='requirements.txt')
     parser.add_argument('--platform', default=None,
@@ -175,39 +172,53 @@ def main():
                         help='ARM generation the device implements, e.g. 6')
     parser.add_argument('--suggest', action='store_true',
                         help='name the newest safe version for anything that builds')
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def _target_level(platform):
+    """The ARM generation of this device, or else of the platform tag."""
+    _, level = cpu_profile()
+    if level is None:
+        match = re.match(r'linux_armv\D*(\d+)', platform)
+        level = int(match.group(1)) if match else None
+    return level
+
+
+def _pins(path):
+    """(name, version) of every package pinned with == in a requirements file."""
+    with open(path) as fh:
+        for line in fh:
+            name, pinned, version = line.split('#', 1)[0].strip().partition('==')
+            if pinned:
+                yield name, version
+
+
+def _report(name, version, platform, python, want_level, suggest):
+    """Print the line of one pinned package and return its status."""
+    index = read_index(name)
+    if index:
+        status, detail = verdict(index, version, platform, python, want_level)
+    else:
+        status, detail = 'UNKNOWN', 'not on either index'
+    if status == 'BUILDS' and suggest:
+        safe = newest_safe(index, version, platform, python, want_level)
+        detail += f'; newest safe: {safe}' if safe else '; none found'
+    print(f'{name:22} {version:12} {status:8} {detail}')
+    return status
+
+
+def main():
+    args = _parse_args()
 
     platform = args.platform or platform_tag()
-    want_level = args.arm_level
-    if want_level is None:
-        _, want_level = cpu_profile()
-    if want_level is None and platform.startswith('linux_armv'):
-        digits = ''.join(c for c in platform[len('linux_armv'):] if c.isdigit())
-        want_level = int(digits) if digits else None
+    want_level = args.arm_level if args.arm_level is not None else _target_level(platform)
 
     print(f'target: {platform}, {args.python}'
           + (f', ARMv{want_level}' if want_level else ''))
     print('-' * 72)
 
-    builds = []
-    with open(args.requirements) as fh:
-        for line in fh:
-            line = line.split('#', 1)[0].strip()
-            if not line or '==' not in line:
-                continue
-            name, _, version = line.partition('==')
-            index = read_index(name)
-            if not index:
-                print(f'{name:22} {version:12} UNKNOWN  not on either index')
-                continue
-            status, detail = verdict(index, version, platform, args.python, want_level)
-            note = ''
-            if status == 'BUILDS':
-                builds.append(name)
-                if args.suggest:
-                    safe = newest_safe(index, version, platform, args.python, want_level)
-                    note = f'; newest safe: {safe}' if safe else '; none found'
-            print(f'{name:22} {version:12} {status:8} {detail}{note}')
+    builds = [name for name, version in _pins(args.requirements)
+              if _report(name, version, platform, args.python, want_level, args.suggest) == 'BUILDS']
 
     print('-' * 72)
     if builds:

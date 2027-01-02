@@ -25,50 +25,46 @@ class NostrMixin:
     """Fetches while Nostr is switched on - every FETCH_INTERVAL_SECONDS, or
     every CATCHUP_INTERVAL_SECONDS while live subscriptions are connected."""
 
+    _nostr_wake = None  # set to fetch now; None until the fetcher is started
+    _nostr_rerender_at = 0
+
     def _start_nostr_fetcher(self):
-        if getattr(self, '_nostr_wake', None) is not None:
+        if self._nostr_wake is not None:
             return
         self._nostr_wake = threading.Event()
         self._nostr_restart_live = True
         from lib.nostr_live import get_live
         live = get_live(on_new_post=self._on_new_nostr_post)
+        threading.Thread(target=self._nostr_fetch_loop, args=(live,), name='nostr-fetch', daemon=True).start()
 
-        def loop():
-            # Same reason as the precache updater: requests fired before the
-            # network question is settled only fail and cost the Pi Zero CPU.
-            self._startup_wifi_check_done.wait(timeout=90)
-            while True:
-                config = self.config
-                if config.get('nostr_enabled', False):
-                    store = get_store()
-                    if configured_accounts(config):
-                        store.fetch(config)
-                    else:
-                        # Still run, to clear out the posts of accounts that
-                        # were removed from the list.
-                        store.fetch(config, log=lambda *_: None)
-                    # After the fetch: the profiles it loaded say which relays
-                    # the accounts write to, and the live plan uses them.
-                    if self._nostr_restart_live:
-                        self._nostr_restart_live = False
-                        live.restart(config)
-                else:
-                    live.stop()
-                    self._nostr_restart_live = True
-                interval = (CATCHUP_INTERVAL_SECONDS if live.any_connected()
-                            else FETCH_INTERVAL_SECONDS)
-                self._nostr_wake.wait(interval)
-                self._nostr_wake.clear()
-
-        threading.Thread(target=loop, name='nostr-fetch', daemon=True).start()
+    def _nostr_fetch_loop(self, live):
+        # Requests sent before the network question is settled only fail, and
+        # cost the Pi Zero CPU.
+        self._startup_wifi_check_done.wait(timeout=90)
+        while True:
+            config = self.config
+            if config.get('nostr_enabled', False):
+                # Also without accounts, to clear out the posts of removed ones.
+                log = {} if configured_accounts(config) else {'log': lambda *_: None}
+                get_store().fetch(config, **log)
+                # After the fetch: the profiles it loaded say which relays the
+                # accounts write to, and the live plan uses them.
+                if self._nostr_restart_live:
+                    self._nostr_restart_live = False
+                    live.restart(config)
+            else:
+                live.stop()
+                self._nostr_restart_live = True
+            self._nostr_wake.wait(CATCHUP_INTERVAL_SECONDS if live.any_connected()
+                                  else FETCH_INTERVAL_SECONDS)
+            self._nostr_wake.clear()
 
     def trigger_nostr_fetch(self):
         """Run a fetch now instead of at the next interval, and renew the live
         subscriptions - called when the Nostr settings change."""
-        wake = getattr(self, '_nostr_wake', None)
-        if wake is not None:
+        if self._nostr_wake is not None:
             self._nostr_restart_live = True
-            wake.set()
+            self._nostr_wake.set()
 
     def _on_new_nostr_post(self, post):
         """A post just arrived live. If the image prepared for the next block
@@ -76,10 +72,10 @@ class NostrMixin:
         if not self.config.get('nostr_enabled', False):
             return
         now = time.time()
-        if now - getattr(self, '_nostr_rerender_at', 0) < _RERENDER_MIN_SECONDS:
+        if now - self._nostr_rerender_at < _RERENDER_MIN_SECONDS:
             return
         store = get_store()
-        choice = getattr(self, '_prerender_choice', None)
+        choice = self._prerender_choice
         chosen = choice.get('meme_path') if choice else None
         if chosen and store.is_unseen_choice(chosen):
             return      # the next block already shows a post nobody has seen yet
@@ -89,15 +85,12 @@ class NostrMixin:
         if chosen:
             store.revert_pick(chosen)
         self._prerender_choice = None
-        precache = getattr(self, '_precache', None)
-        if precache is not None:
-            with precache['lock']:
-                pending = precache.get('next_meme_path')
-                if pending:
-                    store.revert_pick(pending)
-                precache['next_meme_path'] = None
-                precache['selected_block_types'] = None
-        if hasattr(self, '_invalidate_prerender'):
-            self._invalidate_prerender()
+        with self._precache['lock']:
+            pending = self._precache['next_meme_path']
+            if pending:
+                store.revert_pick(pending)
+            self._precache['next_meme_path'] = None
+            self._precache['selected_block_types'] = None
+        self._invalidate_prerender()
         print(f'🟣 Nostr live: new post {post["key"][:12]} - preparing the next block again')
         threading.Thread(target=self._prerender_next_block, daemon=True).start()

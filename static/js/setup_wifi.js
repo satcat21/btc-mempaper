@@ -1,12 +1,12 @@
 /* ── i18n helpers ──────────────────────────────────────────────────────────── */
 
 // SETUP_I18N is injected by the Jinja template as a global var.
-var _currentLang = 'en';
-var _adminVisible = false;  // track whether admin section is shown
+let _currentLang = 'en';
+let _adminVisible = false;
 
 function t(key) {
-    var dict = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N[_currentLang]) || {};
-    var fallback = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N['en']) || {};
+    const dict = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N[_currentLang]) || {};
+    const fallback = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N['en']) || {};
     return dict[key] || fallback[key] || key;
 }
 
@@ -14,7 +14,7 @@ function applyLanguage(lang) {
     _currentLang = lang || 'en';
 
     document.querySelectorAll('[data-i18n]').forEach(function(el) {
-        var key = el.getAttribute('data-i18n');
+        const key = el.getAttribute('data-i18n');
         el.textContent = t(key);
     });
 
@@ -23,26 +23,26 @@ function applyLanguage(lang) {
     // Only these keys may be rendered as markup. The attribute decides what gets
     // written into innerHTML, so restricting it to a fixed set keeps that
     // decision in this file rather than in whatever produced the DOM.
-    var I18N_HTML_KEYS = ['setup_success_title', 'setup_success_hostname',
+    const I18N_HTML_KEYS = ['setup_success_title', 'setup_success_hostname',
                           'setup_success_step1', 'setup_success_step2',
                           'setup_success_step3'];
     document.querySelectorAll('[data-i18n-html]').forEach(function(el) {
-        var key = el.getAttribute('data-i18n-html');
+        const key = el.getAttribute('data-i18n-html');
         if (I18N_HTML_KEYS.indexOf(key) === -1) {
             el.textContent = t(key);
             return;
         }
-        var val = t(key);
+        let val = t(key);
         if (key === 'setup_success_title') val = '<span style="display:inline-block;width:1.1em;height:1.1em;background-color:#22c55e;-webkit-mask-image:url(\'/static/icons/check.svg\');mask-image:url(\'/static/icons/check.svg\');-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;vertical-align:-0.15em;margin-right:4px"></span>' + val;
         el.innerHTML = val;
     });
 
     document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
-        var key = el.getAttribute('data-i18n-placeholder');
+        const key = el.getAttribute('data-i18n-placeholder');
         el.placeholder = t(key);
     });
 
-    var connectBtn = document.getElementById('connect-button');
+    const connectBtn = document.getElementById('connect-button');
     if (connectBtn && connectBtn.style.display !== 'none') {
         connectBtn.textContent = _adminVisible ? t('setup_connect_admin_button') : t('setup_connect_button');
     }
@@ -55,7 +55,7 @@ function _pwRules(pw) {
         { ok: pw.length >= 16,          label: t('pw_rule_min_length') || 'At least 16 characters' },
         { ok: /[A-Z]/.test(pw),         label: t('pw_rule_uppercase')  || 'Uppercase letter (A–Z)' },
         { ok: /[a-z]/.test(pw),         label: t('pw_rule_lowercase')  || 'Lowercase letter (a–z)' },
-        { ok: /[0-9]/.test(pw),         label: t('pw_rule_number')     || 'Number (0–9)' },
+        { ok: /\d/.test(pw),         label: t('pw_rule_number')     || 'Number (0–9)' },
         { ok: /[^A-Za-z0-9]/.test(pw),  label: t('pw_rule_special')    || 'Special character (!@#…)' },
     ];
 }
@@ -63,10 +63,10 @@ function _pwRules(pw) {
 function _renderPwStrength(container, pw) {
     if (!container) return;
     if (!pw) { container.style.display = 'none'; return; }
-    var rules = _pwRules(pw);
+    const rules = _pwRules(pw);
     container.innerHTML = '';
     rules.forEach(function(r) {
-        var el = document.createElement('div');
+        const el = document.createElement('div');
         el.className = 'pw-rule' + (r.ok ? ' ok' : '');
         el.textContent = r.label;
         container.appendChild(el);
@@ -83,7 +83,7 @@ function _initPwStrength(input, container) {
 /* ── Live form validation ─────────────────────────────────────────────────── */
 
 function validateForm() {
-    var connectBtn = document.getElementById('connect-button');
+    const connectBtn = document.getElementById('connect-button');
     if (!connectBtn || connectBtn.style.display === 'none') return;
 
     // If admin section is not visible, no extra validation needed
@@ -92,18 +92,18 @@ function validateForm() {
         return;
     }
 
-    var username      = (document.getElementById('admin-username').value  || '').trim();
-    var adminPassword =  document.getElementById('admin-password').value  || '';
-    var adminConfirm  =  document.getElementById('admin-confirm').value   || '';
-    var confirmHint   =  document.getElementById('admin-confirm-hint');
+    const username      = (document.getElementById('admin-username').value  || '').trim();
+    const adminPassword =  document.getElementById('admin-password').value  || '';
+    const adminConfirm  =  document.getElementById('admin-confirm').value   || '';
+    const confirmHint   =  document.getElementById('admin-confirm-hint');
 
     // An empty confirmation is not valid yet, but no mismatch either
-    var mismatch = adminConfirm.length > 0 && adminPassword !== adminConfirm;
+    const mismatch = adminConfirm.length > 0 && adminPassword !== adminConfirm;
     if (confirmHint) {
         confirmHint.textContent = mismatch ? t('setup_admin_passwords_no_match') || 'Passwords do not match' : '';
         confirmHint.style.display = mismatch ? 'block' : 'none';
     }
-    var valid = username.length >= 3 && adminConfirm === adminPassword
+    const valid = username.length >= 3 && adminConfirm === adminPassword
         && _pwRules(adminPassword).every(function(r) { return r.ok; });
 
     connectBtn.disabled = !valid;
@@ -276,7 +276,7 @@ function pollConnectStatus(progress) {
                 } else {
                     progress.unreachable();
                 }
-            } catch (e) {
+            } catch {
                 clearTimeout(abort);
                 progress.unreachable();
             }
@@ -474,7 +474,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     connectBtn.disabled = true;  // disabled until validation passes
 
                     ['admin-username', 'admin-password', 'admin-confirm'].forEach(function(id) {
-                        var el = document.getElementById(id);
+                        const el = document.getElementById(id);
                         if (el) el.addEventListener('input', validateForm);
                     });
                     // Wire password strength checklist (debounced)
@@ -484,7 +484,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     );
                 }
             }
-        } catch (_) {
+        } catch {
             // Non-fatal: if the check fails just skip the admin section
         }
 

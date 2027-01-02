@@ -14,7 +14,7 @@ def get_display_status(self):
     err = self._last_display_error
     if not err and state == 'error':
         # After a restart only the persisted error state knows what failed.
-        fault = getattr(self, '_display_fault', None) or {}
+        fault = self._display_fault or {}
         err = {'message': fault.get('message', ''), 'timestamp': fault.get('since')}
     if err:
         return jsonify({

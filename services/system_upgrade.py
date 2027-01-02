@@ -1,4 +1,4 @@
-"""The apt runs offered on the settings page: system update and full upgrade."""
+"""The full system upgrade offered on the settings page, and its preview."""
 from utils.apt_requirements import package_names, parse_apt_requirements, pinned_versions
 from utils.apt_run import (APT_WRITABLE_MOUNTS, PILLOW_NATIVE_DEPS, flag_pillow_rebuild,
                            installed_versions, line_emitter, mount_is_readonly,
@@ -9,6 +9,7 @@ from utils.paths import PROJECT_ROOT
 from utils.session_emit import emit_to_sessions
 import os
 import subprocess
+import contextlib
 
 APT_REQUIREMENTS = os.path.join(PROJECT_ROOT, 'apt-requirements.txt')
 APT_INSTALL_WRAPPER = '/usr/local/bin/mempaper-apt-install'
@@ -19,12 +20,15 @@ class _RunFailed(Exception):
     """The run cannot go on; the message is for the user."""
 
 
-class _AptRun:
-    """What every apt run needs around its own steps.
+class FullUpgrade:
+    """apt update → upgrade → full-upgrade → autoremove, then reconcile.
 
-    Makes the filesystems apt writes to writable and restores them, schedules a
-    Pillow rebuild when a library it links against has moved, and reports the
-    end of the run. Subclasses implement _packages().
+    The sequence the maintainer would run by hand, with what a hand run does not
+    get: the filesystems apt writes to made writable and restored, a refusal if
+    the resolver wants to remove something mempaper depends on, a re-pin pass so
+    declared versions survive the upgrade, a Pillow rebuild scheduled when a
+    library it links against has moved, and a check at the end that nothing is
+    left to upgrade.
     """
 
     def __init__(self, app):
@@ -49,9 +53,6 @@ class _AptRun:
         self._say(phase, label)
         return run_apt_step(step, self._emitter(phase))
 
-    def _packages(self):
-        raise NotImplementedError
-
     def run(self):
         self.app._apt_running = True
         try:
@@ -70,10 +71,8 @@ class _AptRun:
             # A run that stopped early has still changed packages. Its log line
             # is lost, as the page stops listening on apt_done, but the flag
             # file is what schedules the rebuild.
-            try:
+            with contextlib.suppress(Exception):
                 self._check_pillow()
-            except Exception:
-                pass
             if self._opened:
                 self._say('cleanup', self._text('restoring_readonly', 'Restoring read-only filesystem...'))
                 restore_mounts(self._opened)
@@ -104,31 +103,6 @@ class _AptRun:
                                                       'Installing mempaper dependencies...')) != 0:
             self._say('deps', self._text('mempaper_deps_warning',
                                          'Warning: some mempaper dependencies failed to install'))
-
-
-class SystemUpdate(_AptRun):
-    """apt update and apt upgrade, which never removes a package."""
-
-    def _packages(self):
-        for step, label in (
-                ('update', self._text('fetching_package_list', 'Fetching package list (apt update)...')),
-                ('upgrade', self._text('installing_upgrades', 'Installing upgrades (apt upgrade)...'))):
-            code = self._step(step, step, label)
-            if code != 0:
-                raise _RunFailed(f'apt {step} failed (exit code {code})')
-        if package_names(parse_apt_requirements(APT_REQUIREMENTS)):
-            self._reconcile()
-        self._check_pillow()
-
-
-class FullUpgrade(_AptRun):
-    """apt update → upgrade → full-upgrade → autoremove, then reconcile.
-
-    The sequence the maintainer would run by hand, with three things a hand run
-    does not get: a refusal if the resolver wants to remove something mempaper
-    depends on, a re-pin pass so declared versions survive the upgrade, and a
-    check at the end that nothing is left to upgrade.
-    """
 
     def _packages(self):
         if self._step('update', 'update', self._text('fetching_package_list',

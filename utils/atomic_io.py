@@ -11,6 +11,7 @@ durable until the directory entry is flushed).
 import json
 import os
 import tempfile
+import contextlib
 
 
 def atomic_write_json(path, data, *, mode=0o644, **json_kwargs):
@@ -30,10 +31,8 @@ def atomic_write_json(path, data, *, mode=0o644, **json_kwargs):
         os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp_path)
-        except OSError:
-            pass
         raise
     _fsync_dir(directory)
 

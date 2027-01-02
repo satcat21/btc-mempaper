@@ -1,7 +1,7 @@
 // Settings sections that manage device state: credentials, software
 // update, Wi-Fi, display drivers, Tor, SSH access and device control.
-// Part 3 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Part 3 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 // ─── Current-user credential fields (injected into General section) ──────────
 
@@ -67,210 +67,27 @@ function createCurrentUserPasswordField() {
 }
 
 function createCurrentUserPasswordInterface() {
-    const container = document.createElement('div');
-    container.className = 'password-change-container';
-
-    const buttonWrapper = document.createElement('div');
-    buttonWrapper.className = 'password-button-wrapper';
-    buttonWrapper.style.cssText = 'padding:15px;border:1px solid #ddd;border-radius:4px;background:var(--bg-color);text-align:center;';
-
-    const changeButton = document.createElement('button');
-    changeButton.type = 'button';
-    changeButton.className = 'form-button';
-    changeButton.style.cssText = 'background:#F7931A;color:white;border:none;padding:8px 16px;border-radius:4px;cursor:pointer;';
-    changeButton.textContent = window.translations?.change_password || 'Change Password';
-
-    const passwordForm = document.createElement('form');
-    passwordForm.className = 'password-change-form';
-    passwordForm.style.cssText = 'display:none;margin-top:10px;padding:15px;border:1px solid #ddd;border-radius:4px;background:var(--bg-color);';
-    passwordForm.onsubmit = e => e.preventDefault();
-    // Hidden username field required by password managers / browser accessibility
-    const _hiddenUser2 = document.createElement('input');
-    _hiddenUser2.type = 'text'; _hiddenUser2.autocomplete = 'username';
-    _hiddenUser2.setAttribute('aria-hidden', 'true'); _hiddenUser2.style.display = 'none';
-    passwordForm.appendChild(_hiddenUser2);
-
-    const newPasswordInput = document.createElement('input');
-    newPasswordInput.type = 'password';
-    newPasswordInput.className = 'form-input';
-    newPasswordInput.placeholder = window.translations?.new_password || 'New Password';
-    newPasswordInput.maxLength = 128;
-    newPasswordInput.autocomplete = 'new-password';
-    newPasswordInput.style.marginBottom = '6px';
-
-    // Password strength checklist
-    const pwFeedback2 = document.createElement('div');
-    pwFeedback2.className = 'pw-strength';
-    pwFeedback2.style.marginBottom = '10px';
-    const tr2 = window.translations || {};
-    const pwRules2 = [
-        { re: null,            min: 16, label: tr2.pw_rule_min_length || 'At least 16 characters' },
-        { re: /[A-Z]/,         min: 0,  label: tr2.pw_rule_uppercase  || 'Uppercase letter (A–Z)' },
-        { re: /[a-z]/,         min: 0,  label: tr2.pw_rule_lowercase  || 'Lowercase letter (a–z)' },
-        { re: /[0-9]/,         min: 0,  label: tr2.pw_rule_number     || 'Number (0–9)' },
-        { re: /[^A-Za-z0-9]/, min: 0,  label: tr2.pw_rule_special    || 'Special character (!@#…)' },
-    ];
-    function renderPwStrength2(pw) {
-        pwFeedback2.innerHTML = '';
-        if (!pw) { pwFeedback2.style.display = 'none'; return; }
-        pwRules2.forEach(r => {
-            const ok = r.re ? r.re.test(pw) : pw.length >= r.min;
-            const el = document.createElement('div');
-            el.className = 'pw-rule' + (ok ? ' ok' : '');
-            el.textContent = r.label;
-            pwFeedback2.appendChild(el);
-        });
-        pwFeedback2.style.display = 'flex';
-    }
-    function updateSaveState2() {
-        const pw = newPasswordInput.value;
-        const conf = confirmPasswordInput.value;
-        const allPass = pwRules2.every(r => r.re ? r.re.test(pw) : pw.length >= r.min);
-        saveButton.disabled = !(allPass && conf.length > 0 && pw === conf);
-    }
-
-    const confirmPasswordInput = document.createElement('input');
-    confirmPasswordInput.type = 'password';
-    confirmPasswordInput.className = 'form-input';
-    confirmPasswordInput.placeholder = window.translations?.confirm_password || 'Confirm Password';
-    confirmPasswordInput.maxLength = 128;
-    confirmPasswordInput.autocomplete = 'new-password';
-    confirmPasswordInput.style.marginBottom = '6px';
-
-    const matchHint2 = document.createElement('div');
-    matchHint2.style.cssText = 'font-size:0.82rem;margin-bottom:10px;display:none;';
-    function updateMatchHint2() {
-        const a = newPasswordInput.value, b = confirmPasswordInput.value;
-        if (!b) { matchHint2.style.display = 'none'; return; }
-        const match = a === b;
-        matchHint2.style.display = 'block';
-        matchHint2.style.color = match ? 'var(--success)' : 'var(--danger)';
-        matchHint2.textContent = match
-            ? (window.translations?.passwords_match || 'Passwords match')
-            : (window.translations?.passwords_do_not_match || 'Passwords do not match');
-    }
-
-    newPasswordInput.addEventListener('input', () => {
-        renderPwStrength2(newPasswordInput.value);
-        errorMessage.style.display = 'none';
-        updateMatchHint2();
-        updateSaveState2();
-    });
-    newPasswordInput.addEventListener('blur', () => {
-        if (newPasswordInput.value) renderPwStrength2(newPasswordInput.value);
-    });
-    confirmPasswordInput.addEventListener('input', () => { updateMatchHint2(); updateSaveState2(); });
-
-    const errorMessage = document.createElement('div');
-    errorMessage.className = 'password-error';
-    errorMessage.style.cssText = 'color:red;margin-bottom:10px;display:none;';
-
-    const buttonContainer = document.createElement('div');
-    buttonContainer.style.cssText = 'display:flex;gap:10px;';
-
-    const saveButton = document.createElement('button');
-    saveButton.type = 'button';
-    saveButton.className = 'form-button pw-save-btn';
-    saveButton.textContent = window.translations?.save || 'Save';
-    saveButton.disabled = true;
-
-    const cancelButton = document.createElement('button');
-    cancelButton.type = 'button';
-    cancelButton.className = 'form-button';
-    cancelButton.style.cssText = 'background:#666;color:white;border:none;padding:8px 16px;border-radius:4px;cursor:pointer;';
-    cancelButton.textContent = window.translations?.cancel || 'Cancel';
-
-    changeButton.addEventListener('click', () => {
-        passwordForm.style.display = 'block';
-        buttonWrapper.style.display = 'none';
-        saveButton.disabled = true;
-        newPasswordInput.focus();
-        if (!saveButton._widthSet) {
-            requestAnimationFrame(() => {
-                const label = saveButton.textContent;
-                saveButton.style.visibility = 'hidden';
-                saveButton.innerHTML = (window.translations?.saving || 'Saving')
-                    + '<span style="display:inline-block;width:1.4em"></span>';
-                saveButton.style.minWidth = saveButton.getBoundingClientRect().width + 'px';
-                saveButton.textContent = label;
-                saveButton.style.visibility = '';
-                saveButton._widthSet = true;
-            });
-        }
-    });
-    cancelButton.addEventListener('click', () => {
-        passwordForm.style.display = 'none';
-        buttonWrapper.style.display = '';
-        newPasswordInput.value = '';
-        confirmPasswordInput.value = '';
-        errorMessage.style.display = 'none';
-        pwFeedback2.innerHTML = ''; pwFeedback2.style.display = 'none';
-        matchHint2.style.display = 'none';
-        saveButton.disabled = true;
-    });
-    saveButton.addEventListener('click', async () => {
-        const newPassword = newPasswordInput.value;
-        const confirmPassword = confirmPasswordInput.value;
-        if (!newPassword || !confirmPassword) {
-            errorMessage.textContent = 'Please fill in both password fields';
-            errorMessage.style.display = '';
-            return;
-        }
-        if (newPassword !== confirmPassword) {
-            errorMessage.textContent = window.translations?.passwords_do_not_match || 'Passwords do not match';
-            errorMessage.style.display = '';
-            return;
-        }
-        const failedRules2 = pwRules2.filter(r => !(r.re ? r.re.test(newPassword) : newPassword.length >= r.min));
-        if (failedRules2.length > 0) {
-            renderPwStrength2(newPassword);
-            errorMessage.textContent = window.translations?.password_too_short || 'Password does not meet requirements';
-            errorMessage.style.display = '';
-            return;
-        }
-        if (newPassword.length > 128) {
-            errorMessage.textContent = window.translations?.password_too_long || 'Password too long (max 128 characters)';
-            errorMessage.style.display = '';
-            return;
-        }
-        errorMessage.style.display = 'none';
-        saveButton.disabled = true;
-        saveButton.innerHTML = `${window.translations?.saving || 'Saving'}<span class="mpa-dots"></span>`;
+    const t = window.translations || {};
+    return createPasswordForm(async (password) => {
         try {
             const resp = await fetch(`/api/users/${encodeURIComponent(configCurrentUser)}/password`, {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({password: newPassword})
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password })
             });
             const result = await resp.json();
-            if (result.success) {
-                cancelButton.click();
-                showNotification(window.translations?.password_changed_successfully || 'Password changed successfully', 'success');
-            } else {
-                errorMessage.textContent = result.message || 'Failed to change password';
-                errorMessage.style.display = '';
-            }
-        } catch (e) {
-            errorMessage.textContent = 'Request failed';
-            errorMessage.style.display = '';
-        } finally {
-            saveButton.textContent = window.translations?.save || 'Save';
-            updateSaveState2();
+            return result.success ? null : result.message || 'Failed to change password';
+        } catch (error) {
+            console.error('Error changing password:', error);
+            return 'Request failed';
         }
-    });
-
-    buttonContainer.appendChild(saveButton);
-    buttonContainer.appendChild(cancelButton);
-    passwordForm.appendChild(newPasswordInput);
-    passwordForm.appendChild(pwFeedback2);
-    passwordForm.appendChild(confirmPasswordInput);
-    passwordForm.appendChild(matchHint2);
-    passwordForm.appendChild(errorMessage);
-    passwordForm.appendChild(buttonContainer);
-    buttonWrapper.appendChild(changeButton);
-    container.appendChild(buttonWrapper);
-    container.appendChild(passwordForm);
-    return container;
+    }, [
+        { test: pw => pw.length >= 16, label: t.pw_rule_min_length || 'At least 16 characters' },
+        { test: pw => /[A-Z]/.test(pw), label: t.pw_rule_uppercase || 'Uppercase letter (A–Z)' },
+        { test: pw => /[a-z]/.test(pw), label: t.pw_rule_lowercase || 'Lowercase letter (a–z)' },
+        { test: pw => /\d/.test(pw), label: t.pw_rule_number || 'Number (0–9)' },
+        { test: pw => /[^A-Za-z0-9]/.test(pw), label: t.pw_rule_special || 'Special character (!@#…)' },
+    ]);
 }
 
 // ── Software Update Section ──────────────────────────────────────────────
@@ -299,7 +116,7 @@ function _inlineMd(s) {
         .replace(/`([^`]+)`/g, '<code>$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
         .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+        .replace(/\[([^[\]]+)\]\(([^()]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
 }
 
 // ── WiFi Management Section ──────────────────────────────────────────
@@ -430,7 +247,7 @@ function _loadSavedWifi() {
                 row.innerHTML = `
                     <div class="wifi-row-info">
                         <button type="button" class="wifi-btn-icon wifi-btn-prefer${isPending ? ' wifi-prefer-active' : ''}" title="${t.wifi_set_preferred || 'Set as preferred'}">★</button>
-                        <span class="wifi-ssid">${savedSecurityIcon}${_escHtml(conn.ssid)}</span>
+                        <span class="wifi-ssid">${savedSecurityIcon}${escapeHtml(conn.ssid)}</span>
                         ${conn.active ? `<span class="wifi-badge wifi-badge-connected">${t.wifi_connected || 'Connected'}</span>` : ''}
                         ${isPending ? `<span class="wifi-badge wifi-badge-preferred">${t.wifi_preferred || 'Preferred'}</span>` : ''}
                     </div>
@@ -664,15 +481,15 @@ function _scanWifi() {
 
             let html = `<div class="wifi-scan-header">${t.wifi_nearby_networks || 'Nearby Networks'}</div>`;
             data.networks.forEach(net => {
-                const signalBars = net.signal >= 70 ? '▂▄▆█' : net.signal >= 50 ? '▂▄▆' : net.signal >= 30 ? '▂▄' : '▂';
+                const signalBars = '▂▄▆█'.slice(0, 1 + [30, 50, 70].filter(limit => net.signal >= limit).length);
                 const savedLabel = net.saved ? ` <span class="wifi-badge wifi-badge-saved">${t.wifi_saved || 'Saved'}</span>` : '';
                 const connectedLabel = net.in_use ? ` <span class="wifi-badge wifi-badge-connected">${t.wifi_connected || 'Connected'}</span>` : '';
                 const securityIcon = `<span class="wifi-security-icon ${net.open ? 'wifi-security-icon--open' : 'wifi-security-icon--secured'}" title="${net.open ? (t.wifi_open || 'Open') : (t.wifi_secured || 'Secured')}"></span>`;
 
                 html += `
-                    <div class="wifi-scan-row${net.saved ? ' wifi-scan-saved' : ''}" data-ssid="${_escHtml(net.ssid)}" data-open="${net.open}">
+                    <div class="wifi-scan-row${net.saved ? ' wifi-scan-saved' : ''}" data-ssid="${escapeHtml(net.ssid)}" data-open="${net.open}">
                         <div class="wifi-row-info">
-                            <span class="wifi-ssid">${securityIcon}${_escHtml(net.ssid)}</span>
+                            <span class="wifi-ssid">${securityIcon}${escapeHtml(net.ssid)}</span>
                             ${connectedLabel}${savedLabel}
                         </div>
                         <div class="wifi-row-actions">
@@ -708,12 +525,6 @@ function _scanWifi() {
         .catch(() => {
             container.innerHTML = `<div class="wifi-empty">${t.wifi_scan_failed || 'Scan failed'}</div>`;
         });
-}
-
-function _escHtml(s) {
-    const d = document.createElement('div');
-    d.textContent = s;
-    return d.innerHTML;
 }
 
 function createSoftwareUpdateSection() {
@@ -986,7 +797,7 @@ async function _fetchUpdateJson(url) {
     const resp = await fetch(url, { cache: 'no-store' });
     try {
         return await resp.json();
-    } catch (_) {
+    } catch {
         throw new Error(`HTTP ${resp.status}`);
     }
 }
@@ -1219,7 +1030,7 @@ function _syncUpdateLockFromServer() {
                 _updateLockFromServer = false;
                 _unlockAfterUpdate();
             }
-        } catch (_) {
+        } catch {
             setTimeout(check, 5000);
         }
     };
@@ -1317,220 +1128,233 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
     };
 }
 
-async function _performUpdate(tag, updateBtn) {
-    updateBtn.disabled = true;
-    updateBtn.textContent = window.translations?.updating || 'Updating...';
+const _updateLineI18n = {
+    'Re-minifying JavaScript and CSS...':          () => window.translations?.reminifying_js_css,
+    'JavaScript and CSS minified successfully':    () => window.translations?.js_css_minified_success,
+    'Minification failed — app will use source files': () => window.translations?.minification_failed,
+    // Emitted by the updater around the post-install step…
+    'Applying post-install system configuration...': () => window.translations?.applying_postinstall,
+    // …and by tools/postinstall.sh itself, whose output is streamed through
+    // verbatim. Keyed without the ▶ / ✅ / ⚠️ marker, which _translateUpdateLine
+    // splits off and puts back, so the marker keeps carrying the severity.
+    'Periodic TRIM':                               () => window.translations?.postinstall_trim_step,
+    'TRIM supported — fstrim.timer already enabled (weekly)': () => window.translations?.postinstall_trim_already_on,
+    'TRIM supported — fstrim.timer enabled (weekly)':         () => window.translations?.postinstall_trim_enabled,
+    "TRIM works but fstrim.timer could not be enabled — run 'sudo fstrim /' periodically":
+        () => window.translations?.postinstall_trim_timer_failed,
+    'This card does not support TRIM — freed blocks keep their old contents':
+        () => window.translations?.postinstall_trim_unsupported,
+    'If it ever held wallet data in clear text, only re-flashing erases it':
+        () => window.translations?.postinstall_trim_unsupported_note,
+    'Post-install system configuration complete':  () => window.translations?.postinstall_complete,
+};
 
-    const socket = window.configSocket;
-    if (!socket) {
-        showNotification('Error: no socket connection', 'error', 8000);
-        updateBtn.disabled = false;
-        updateBtn.textContent = window.translations?.update_now || 'Update';
-        _unlockAfterUpdate();
-        return;
-    }
-    _lockForUpdate(updateBtn);
+// Leading status marker, kept as-is while the text after it is translated.
+const _UPDATE_LINE_MARKER = /^((?:▶|✅|⚠️?)\s*)(\S.*)$/u;
 
-    // Capture current process startup timestamp before triggering update
-    let oldStarted = 0;
-    try {
-        const hResp = await fetch('/api/health', { cache: 'no-store' });
-        if (hResp.ok) {
-            const hData = await hResp.json();
-            oldStarted = hData.started || 0;
-        }
-    } catch (_) {}
+function _translateUpdateLine(line) {
+    const [, marker, text] = _UPDATE_LINE_MARKER.exec(line) || [null, '', line];
+    const translated = _updateLineI18n[text]?.();
+    return translated ? marker + translated : line;
+}
 
-    // Show update progress modal
-    const overlay = document.createElement('div');
-    overlay.className = 'confirm-modal-overlay';
-    lockPageScroll();
+/** The modal that follows an update on the device: phase, progress and log. */
+class UpdateDialog {
+    constructor(title, phase) {
+        const t = window.translations || {};
+        this.overlay = document.createElement('div');
+        this.overlay.className = 'confirm-modal-overlay';
+        this.overlay.innerHTML = `
+            <div class="confirm-modal-dialog system-update-dialog">
+                <h3 class="confirm-modal-title"><img src="/static/icons/update.svg" alt="" class="modal-title-icon"> ${escapeHtml(title)}</h3>
+                <div class="system-update-phase"></div>
+                <div class="update-progress-bar-container"><div class="update-progress-bar update-progress-bar-indeterminate"></div></div>
+                <div class="system-update-status">${t.running || 'Running...'}</div>
+                <button class="update-details-toggle"></button>
+                <pre class="system-update-log"></pre>
+            </div>`;
+        const find = selector => this.overlay.querySelector(selector);
+        this.dialog = find('.confirm-modal-dialog');
+        this.phase = find('.system-update-phase');
+        this.progress = find('.update-progress-bar-container');
+        this.status = find('.system-update-status');
+        this.detailsToggle = find('.update-details-toggle');
+        this.log = find('.system-update-log');
+        this.showLog(false);
+        this.detailsToggle.addEventListener('click', () => this.showLog(!this.logShown));
 
-    const dialog = document.createElement('div');
-    dialog.className = 'confirm-modal-dialog system-update-dialog';
-
-    const heading = document.createElement('h3');
-    heading.className = 'confirm-modal-title';
-    // `tag` is a release tag from the update API — escape before it becomes markup.
-    const titleText = (window.translations?.updating_to || 'Updating to') + ' ' + tag;
-    heading.innerHTML = `<img src="/static/icons/update.svg" alt="" class="modal-title-icon"> ${escapeHtml(titleText)}`;
-
-    const phaseBar = document.createElement('div');
-    phaseBar.className = 'system-update-phase';
-    phaseBar.textContent = window.translations?.starting_update || 'Starting update...';
-
-    const progressBar = document.createElement('div');
-    progressBar.className = 'update-progress-bar-container';
-    progressBar.innerHTML = '<div class="update-progress-bar update-progress-bar-indeterminate"></div>';
-
-    const statusBar = document.createElement('div');
-    statusBar.className = 'system-update-status';
-    statusBar.textContent = window.translations?.running || 'Running...';
-
-    const detailsToggle = document.createElement('button');
-    detailsToggle.className = 'update-details-toggle';
-    detailsToggle.textContent = window.translations?.show_details || 'Show details';
-    detailsToggle.addEventListener('click', () => {
-        logArea.classList.toggle('update-log-visible');
-        detailsToggle.textContent = logArea.classList.contains('update-log-visible')
-            ? (window.translations?.hide_details || 'Hide details')
-            : (window.translations?.show_details || 'Show details');
-    });
-
-    const logArea = document.createElement('pre');
-    logArea.className = 'system-update-log update-log-hidden';
-    logArea.textContent = '';
-
-    dialog.appendChild(heading);
-    dialog.appendChild(phaseBar);
-    dialog.appendChild(progressBar);
-    dialog.appendChild(statusBar);
-    dialog.appendChild(detailsToggle);
-    dialog.appendChild(logArea);
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-    requestAnimationFrame(() => overlay.classList.add('visible'));
-    const mini = _createMinimizable(overlay, dialog, 'update', titleText);
-    mini.report(phaseBar.textContent);
-
-    const phaseLabels = {
-        git: (window.translations?.checking_out_code || 'Checking out {tag}...').replace('{tag}', tag),
-        apt: window.translations?.installing_system_deps || 'Installing system dependencies...',
-        pip: window.translations?.installing_python_deps || 'Installing Python dependencies...',
-    };
-
-    const _updateLineI18n = {
-        'Re-minifying JavaScript and CSS...':          () => window.translations?.reminifying_js_css,
-        'JavaScript and CSS minified successfully':    () => window.translations?.js_css_minified_success,
-        'Minification failed — app will use source files': () => window.translations?.minification_failed,
-        // Emitted by the updater around the post-install step…
-        'Applying post-install system configuration...': () => window.translations?.applying_postinstall,
-        // …and by tools/postinstall.sh itself, whose output is streamed through
-        // verbatim. Keyed without the ▶ / ✅ / ⚠️ marker, which _translateUpdateLine
-        // splits off and puts back, so the marker keeps carrying the severity.
-        'Periodic TRIM':                               () => window.translations?.postinstall_trim_step,
-        'TRIM supported — fstrim.timer already enabled (weekly)': () => window.translations?.postinstall_trim_already_on,
-        'TRIM supported — fstrim.timer enabled (weekly)':         () => window.translations?.postinstall_trim_enabled,
-        "TRIM works but fstrim.timer could not be enabled — run 'sudo fstrim /' periodically":
-            () => window.translations?.postinstall_trim_timer_failed,
-        'This card does not support TRIM — freed blocks keep their old contents':
-            () => window.translations?.postinstall_trim_unsupported,
-        'If it ever held wallet data in clear text, only re-flashing erases it':
-            () => window.translations?.postinstall_trim_unsupported_note,
-        'Post-install system configuration complete':  () => window.translations?.postinstall_complete,
-    };
-
-    // Leading status marker, kept as-is while the text after it is translated.
-    const _UPDATE_LINE_MARKER = /^([▶✅⚠️⚠️]+\s*)(.+)$/;
-
-    function _translateUpdateLine(line) {
-        const direct = _updateLineI18n[line];
-        if (direct) return direct() || line;
-        const m = _UPDATE_LINE_MARKER.exec(line);
-        if (m) {
-            const inner = _updateLineI18n[m[2]];
-            if (inner) {
-                const translated = inner();
-                if (translated) return m[1] + translated;
-            }
-        }
-        return line;
+        lockPageScroll();
+        document.body.append(this.overlay);
+        requestAnimationFrame(() => this.overlay.classList.add('visible'));
+        this.mini = _createMinimizable(this.overlay, this.dialog, 'update', title);
+        this.setPhase(phase);
     }
 
-    function onUpdateOutput(data) {
-        const displayLine = _translateUpdateLine(data.line);
-        if (data.header) {
-            const b = document.createElement('strong');
-            b.textContent = displayLine;
-            logArea.appendChild(b);
-            logArea.appendChild(document.createTextNode('\n'));
+    setPhase(text) {
+        if (!text) return;
+        this.phase.textContent = text;
+        this.mini.report(text);
+    }
+
+    showLog(shown) {
+        const t = window.translations || {};
+        this.logShown = shown;
+        this.log.classList.toggle('update-log-visible', shown);
+        this.log.classList.toggle('update-log-hidden', !shown);
+        this.detailsToggle.textContent = shown
+            ? (t.hide_details || 'Hide details') : (t.show_details || 'Show details');
+    }
+
+    append(line, isHeader) {
+        // Follow the end only while the reader has not scrolled away from it.
+        const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40;
+        const text = document.createElement(isHeader ? 'strong' : 'span');
+        text.textContent = line;
+        this.log.append(text, '\n');
+        if (atEnd) this.log.scrollTop = this.log.scrollHeight;
+    }
+
+    stopProgress() {
+        this.progress.querySelector('.update-progress-bar')
+            ?.classList.replace('update-progress-bar-indeterminate', 'update-progress-bar-done');
+    }
+
+    /** Show the outcome and a button to close the dialog. A failure opens the log. */
+    finish(succeeded, text, logText) {
+        this.stopProgress();
+        this.phase.textContent = '';
+        this.status.textContent = text;
+        this.status.classList.add(succeeded ? 'system-update-success' : 'system-update-error');
+        if (logText) this.log.textContent = logText;
+        if (succeeded) {
+            this.mini.succeed(text);
         } else {
-            logArea.appendChild(document.createTextNode(displayLine + '\n'));
+            this.mini.fail(text);
+            this.showLog(true);
         }
-        var atBottom = logArea.scrollHeight - logArea.scrollTop - logArea.clientHeight < 40;
-        if (atBottom) logArea.scrollTop = logArea.scrollHeight;
-        if (data.phase && phaseLabels[data.phase]) {
-            phaseBar.textContent = phaseLabels[data.phase];
-            mini.report(phaseBar.textContent);
-        }
-    }
-
-    function _stopProgressBar() {
-        const bar = progressBar.querySelector('.update-progress-bar');
-        if (bar) {
-            bar.classList.remove('update-progress-bar-indeterminate');
-            bar.classList.add('update-progress-bar-done');
-        }
-    }
-
-    function onUpdateDone(data) {
-        socket.off('update_output', onUpdateOutput);
-        socket.off('update_done', onUpdateDone);
-        _stopProgressBar();
-
-        if (data.success) {
-            // Integrate countdown into existing modal (keep log visible)
-            const t = window.translations || {};
-            phaseBar.textContent = '';
-            statusBar.textContent = '';
-
-            const countdown = _createCountdown(25, t.waiting_for_service || 'Waiting for service...');
-            progressBar.replaceChildren(...countdown.elements);
-            progressBar.classList.remove('update-progress-bar-container');
-            _watchRestart(countdown, {
-                overlay, mini, oldStarted, updateBtn, updateTag: tag,
-                rollbackTag: data.rollback_tag, rollbackCommit: data.rollback_commit,
-            }, 15);
-        } else {
-            showFailure((window.translations?.update_failed || 'Update failed') + ': ' + (data.error || ''));
-        }
-    }
-
-    function showFailure(status, logText) {
-        socket.off('update_output', onUpdateOutput);
-        socket.off('update_done', onUpdateDone);
-        _stopProgressBar();
-        phaseBar.textContent = '';
-        statusBar.textContent = status;
-        statusBar.classList.add('system-update-error');
-        mini.fail(status);
-        if (logText) logArea.textContent = logText;
-        logArea.classList.remove('update-log-hidden');
-        logArea.classList.add('update-log-visible');
-        detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-
         const closeBtn = document.createElement('button');
         closeBtn.className = 'confirm-modal-btn confirm';
         closeBtn.textContent = window.translations?.close || 'Close';
-        closeBtn.addEventListener('click', mini.close);
+        closeBtn.addEventListener('click', this.mini.close);
         const buttons = document.createElement('div');
         buttons.className = 'confirm-modal-buttons';
-        buttons.appendChild(closeBtn);
-        dialog.appendChild(buttons);
-        updateBtn.disabled = false;
-        updateBtn.textContent = window.translations?.update_now || 'Update';
-        _unlockAfterUpdate();
+        buttons.append(closeBtn);
+        this.dialog.append(buttons);
     }
+}
 
-    socket.on('update_output', onUpdateOutput);
-    socket.on('update_done', onUpdateDone);
+/**
+ * Start an update on the device and follow it in a dialog.
+ *
+ * `events` names the socket events, as in <events>_output and <events>_done.
+ * onSuccess(dialog, data) handles the end of a run that worked.
+ */
+async function _followUpdate({ button, title, phase, phases, events, url, body, translate = line => line, onSuccess }) {
+    const t = window.translations || {};
+    const buttonText = button.textContent;
+    button.disabled = true;
+    button.textContent = t.updating || 'Updating...';
+    _lockForUpdate(button);
+    const dialog = new UpdateDialog(title, phase);
+
+    const onOutput = (data) => {
+        dialog.append(translate(data.line), data.header);
+        dialog.setPhase(phases[data.phase]);
+    };
+    const end = () => {
+        configSocket.off(`${events}_output`, onOutput);
+        configSocket.off(`${events}_done`, onDone);
+    };
+    const release = () => {
+        button.disabled = false;
+        button.textContent = buttonText;
+        _unlockAfterUpdate();
+    };
+    const fail = (status, logText) => {
+        end();
+        dialog.finish(false, status, logText);
+        release();
+    };
+    function onDone(data) {
+        if (!data.success) {
+            fail(`${t.update_failed || 'Update failed'}: ${data.error || ''}`);
+            return;
+        }
+        end();
+        onSuccess(dialog, data, release);
+    }
+    configSocket.on(`${events}_output`, onOutput);
+    configSocket.on(`${events}_done`, onDone);
 
     try {
-        const resp = await fetch('/api/update/install', {
+        const resp = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tag })
+            ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
         });
-
         const data = await resp.json();
-
-        if (!data.success) {
-            showFailure(data.message || 'Failed', data.message || 'Failed to start update');
-        }
+        if (!data.success) fail(data.message || 'Failed', data.message || 'Failed to start update');
     } catch (err) {
         console.error('Update request failed:', err);
-        showFailure('Request failed', 'Request failed: ' + err);
+        fail('Request failed', `Request failed: ${err}`);
     }
+}
+
+async function _performUpdate(tag, updateBtn) {
+    const t = window.translations || {};
+    // Tells the process that is running now from the one the update starts.
+    const oldStarted = (await fetchHealth())?.started || 0;
+    await _followUpdate({
+        button: updateBtn,
+        title: `${t.updating_to || 'Updating to'} ${tag}`,
+        phase: t.starting_update || 'Starting update...',
+        phases: {
+            git: (t.checking_out_code || 'Checking out {tag}...').replace('{tag}', tag),
+            apt: t.installing_system_deps || 'Installing system dependencies...',
+            pip: t.installing_python_deps || 'Installing Python dependencies...',
+        },
+        events: 'update',
+        url: '/api/update/install',
+        body: { tag },
+        translate: _translateUpdateLine,
+        onSuccess(dialog, data) {
+            // The log stays visible above the countdown to the restart.
+            dialog.phase.textContent = '';
+            dialog.status.textContent = '';
+            const countdown = _createCountdown(25, t.waiting_for_service || 'Waiting for service...');
+            dialog.progress.replaceChildren(...countdown.elements);
+            dialog.progress.classList.remove('update-progress-bar-container');
+            _watchRestart(countdown, {
+                overlay: dialog.overlay, mini: dialog.mini, oldStarted, updateBtn, updateTag: tag,
+                rollbackTag: data.rollback_tag, rollbackCommit: data.rollback_commit,
+            }, 15);
+        },
+    });
+}
+
+/** Upgrade the Debian packages on the device. */
+function _upgradeSystem(button) {
+    const t = window.translations || {};
+    return _followUpdate({
+        button,
+        title: t.full_upgrade || 'Update',
+        phase: t.fetching_package_list || 'Fetching package list...',
+        phases: {
+            prepare: t.remounting_filesystem || 'Remounting filesystem…',
+            update: t.fetching_package_list || 'Fetching package list (apt update)…',
+            upgrade: t.installing_upgrades || 'Installing upgrades (apt upgrade)…',
+            deps: t.installing_mempaper_deps || 'Installing mempaper dependencies…',
+            cleanup: t.restoring_readonly || 'Restoring read-only filesystem…',
+            fullupgrade: t.running_full_upgrade || 'Running full upgrade (apt full-upgrade)…',
+            autoremove: t.removing_orphans || 'Removing packages nothing needs any more…',
+            verify: t.verifying_system || 'Verifying nothing is left to upgrade…',
+        },
+        events: 'apt',
+        url: '/api/system/full-upgrade',
+        onSuccess(dialog, _data, release) {
+            dialog.finish(true, t.system_update_complete || 'System update complete!');
+            release();
+        },
+    });
 }
 
 function _appendUpdateFailureInfo(dialogEl, rollbackTag, rollbackCommit) {
@@ -1545,7 +1369,7 @@ function _appendUpdateFailureInfo(dialogEl, rollbackTag, rollbackCommit) {
         <code>sudo journalctl -u mempaper -n 50</code>
         <p style="margin-top:8px">${t.to_rollback || 'To rollback'}:</p>
         <code>cd ~/btc-mempaper</code><br>
-        <code>git checkout ${_escHtml(rollbackRef)}</code><br>
+        <code>git checkout ${escapeHtml(rollbackRef)}</code><br>
         <code>sudo systemctl restart mempaper</code>
     `;
     dialogEl.appendChild(sshInfo);
@@ -1718,7 +1542,7 @@ async function _confirmTangDisable() {
         const resp = await fetch('/api/tang/disable-preview');
         if (!resp.ok) throw new Error('preview failed');
         preview = await resp.json();
-    } catch (e) {
+    } catch {
         // Cannot tell how bad this is, so assume the worst rather than
         // letting a silent failure delete anything.
         preview = { recoverable: false, items: [], reason: 'Could not reach mempaper.' };
@@ -1875,8 +1699,9 @@ async function _enhanceDisplaySelect() {
     }
 
     const statusData = await fetch('/api/display/status').then(r => r.ok ? r.json() : null).catch(() => null);
-    const hintState = statusData?.display_state === 'error' ? 'error_state'
-        : (statusData?.error && statusData?.display_state !== 'disabled') ? 'error' : 'ok';
+    let hintState = 'ok';
+    if (statusData?.display_state === 'error') hintState = 'error_state';
+    else if (statusData?.error && statusData.display_state !== 'disabled') hintState = 'error';
     _setDisplayHint(hint, hintState, statusData?.error);
 }
 
@@ -2114,7 +1939,7 @@ function createSystemUpdateSection() {
         });
         if (!go) return;
 
-        _startSystemUpdate(fullBtn, '/api/system/full-upgrade', t.full_upgrade || 'Update');
+        _upgradeSystem(fullBtn);
     });
 
     return formGroup;
@@ -2134,7 +1959,7 @@ let _clientOs = null;
 function getClientOs() {
     if (_clientOs) return _clientOs;
     let saved = null;
-    try { saved = localStorage.getItem(CLIENT_OS_STORAGE_KEY); } catch (_) {}
+    try { saved = localStorage.getItem(CLIENT_OS_STORAGE_KEY); } catch { /* storage is blocked: guess below */ }
     if (CLIENT_OS_LIST.some(([id]) => id === saved)) {
         _clientOs = saved;
     } else {
@@ -2148,7 +1973,7 @@ function getClientOs() {
 
 function setClientOs(id) {
     _clientOs = id;
-    try { localStorage.setItem(CLIENT_OS_STORAGE_KEY, id); } catch (_) {}
+    try { localStorage.setItem(CLIENT_OS_STORAGE_KEY, id); } catch { /* storage is blocked: kept for this page only */ }
     document.dispatchEvent(new CustomEvent(CLIENT_OS_EVENT, { detail: id }));
 }
 
@@ -2224,27 +2049,10 @@ function createCopyableCode(text) {
     code.className = 'info-copyable';
     code.title = t.click_to_copy || 'Click to copy';
     code.textContent = text;
-    const markCopied = () => {
+    code.addEventListener('click', async () => {
+        if (!await copyText(code.textContent)) return;
         code.classList.add('copied');
         setTimeout(() => code.classList.remove('copied'), 2000);
-    };
-    // navigator.clipboard only exists in secure contexts, and the device is
-    // usually reached over plain HTTP on the LAN.
-    const fallbackCopy = () => {
-        const ta = document.createElement('textarea');
-        ta.value = code.textContent;
-        ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;pointer-events:none';
-        document.body.appendChild(ta);
-        ta.select();
-        try { document.execCommand('copy'); markCopied(); } catch (_) {}
-        ta.remove();
-    };
-    code.addEventListener('click', () => {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(code.textContent).then(markCopied).catch(fallbackCopy);
-        } else {
-            fallbackCopy();
-        }
     });
     return code;
 }
@@ -2281,7 +2089,7 @@ function jumpToSshAccess() {
     const top = target.getBoundingClientRect().top + window.pageYOffset - (bar ? bar.offsetHeight : 0) - 8;
     window.scrollTo({ top, behavior: 'smooth' });
     target.classList.remove('ssh-access-highlight');
-    void target.offsetWidth;
+    target.getBoundingClientRect();   // restarts the animation
     target.classList.add('ssh-access-highlight');
     setTimeout(() => target.classList.remove('ssh-access-highlight'), 2000);
 }
@@ -2504,30 +2312,8 @@ function createSshAccessSection() {
             return;
         }
         const cmd = buildSshCmd(keyText);
-        const code = document.createElement('code');
-        code.className = 'ssh-connect-cmd';
-        code.textContent = cmd;
-        code.title = t.click_to_copy || 'Click to copy';
-        code.addEventListener('click', () => {
-            const copy = () => {
-                const ta = document.createElement('textarea');
-                ta.value = cmd;
-                ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;pointer-events:none';
-                document.body.appendChild(ta);
-                ta.focus(); ta.select();
-                try { document.execCommand('copy'); } catch (_) {}
-                document.body.removeChild(ta);
-                code.classList.add('copied');
-                setTimeout(() => code.classList.remove('copied'), 2000);
-            };
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(cmd)
-                    .then(() => { code.classList.add('copied'); setTimeout(() => code.classList.remove('copied'), 2000); })
-                    .catch(copy);
-            } else {
-                copy();
-            }
-        });
+        const code = createCopyableCode(cmd);
+        code.classList.add('ssh-connect-cmd');
         cmdCell.appendChild(code);
     }
 
@@ -3067,7 +2853,7 @@ async function _restartedHealth({ oldStarted, updateTag }, checkVersion) {
         if (oldStarted && health.started && health.started <= oldStarted) return 'old';
         if (updateTag && checkVersion && await _runsOtherVersion(updateTag)) return 'old';
         return health;
-    } catch (_) {
+    } catch {
         return null;
     }
 }
@@ -3076,7 +2862,7 @@ async function _runsOtherVersion(tag) {
     try {
         const resp = await fetch('/api/update/current', { cache: 'no-store' });
         return resp.ok && (await resp.json()).current_tag !== tag;
-    } catch (_) {
+    } catch {
         return false; // not ready yet: the health answer is enough
     }
 }
@@ -3134,193 +2920,6 @@ function _restartFailed(countdown, { overlay, updateTag, rollbackTag, rollbackCo
         setTimeout(() => overlay.remove(), 200);
     });
     dialog.appendChild(dismissBtn);
-}
-
-// `endpoint` selects which apt run this drives. Both stream the same
-// apt_output/apt_done events and share this whole modal, because from the log's
-// point of view they are the same operation with a different command list —
-// only the route and the heading differ.
-function _startSystemUpdate(btn, endpoint, heading_) {
-    const url = endpoint || '/api/system/update-packages';
-    btn.disabled = true;
-    btn.textContent = window.translations?.updating || 'Updating...';
-
-    const overlay = document.createElement('div');
-    overlay.className = 'confirm-modal-overlay';
-    overlay.id = 'system-update-overlay';
-    lockPageScroll();
-
-    const dialog = document.createElement('div');
-    dialog.className = 'confirm-modal-dialog system-update-dialog';
-
-    const heading = document.createElement('h3');
-    heading.className = 'confirm-modal-title';
-    const titleText = heading_ || window.translations?.system_update || 'System Update';
-    heading.innerHTML = `<img src="/static/icons/update.svg" alt="" class="modal-title-icon"> ${titleText}`;
-
-    const phaseBar = document.createElement('div');
-    phaseBar.className = 'system-update-phase';
-    phaseBar.textContent = window.translations?.fetching_package_list || 'Fetching package list...';
-
-    const progressBar = document.createElement('div');
-    progressBar.className = 'update-progress-bar-container';
-    progressBar.innerHTML = '<div class="update-progress-bar update-progress-bar-indeterminate"></div>';
-
-    const statusBar = document.createElement('div');
-    statusBar.className = 'system-update-status';
-    statusBar.textContent = window.translations?.running || 'Running...';
-
-    const detailsToggle = document.createElement('button');
-    detailsToggle.className = 'update-details-toggle';
-    detailsToggle.textContent = window.translations?.show_details || 'Show details';
-    detailsToggle.addEventListener('click', () => {
-        logArea.classList.toggle('update-log-visible');
-        logArea.classList.toggle('update-log-hidden');
-        detailsToggle.textContent = logArea.classList.contains('update-log-visible')
-            ? (window.translations?.hide_details || 'Hide details')
-            : (window.translations?.show_details || 'Show details');
-    });
-
-    const logArea = document.createElement('pre');
-    logArea.className = 'system-update-log update-log-hidden';
-    logArea.textContent = '';
-
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'confirm-modal-btn confirm';
-    closeBtn.textContent = window.translations?.close || 'Close';
-    closeBtn.style.display = 'none';
-
-    const buttons = document.createElement('div');
-    buttons.className = 'confirm-modal-buttons';
-    buttons.appendChild(closeBtn);
-
-    dialog.appendChild(heading);
-    dialog.appendChild(phaseBar);
-    dialog.appendChild(progressBar);
-    dialog.appendChild(statusBar);
-    dialog.appendChild(detailsToggle);
-    dialog.appendChild(logArea);
-    dialog.appendChild(buttons);
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-    requestAnimationFrame(() => overlay.classList.add('visible'));
-
-    const mini = _createMinimizable(overlay, dialog, 'update', titleText);
-    mini.report(phaseBar.textContent);
-    closeBtn.addEventListener('click', mini.close);
-
-    // Listen for SocketIO events
-    const socket = window.configSocket;
-    if (!socket) {
-        logArea.textContent = 'Error: no socket connection';
-        statusBar.textContent = 'Failed';
-        closeBtn.style.display = '';
-        btn.disabled = false;
-        btn.textContent = window.translations?.update_packages || 'Update';
-        _unlockAfterUpdate();
-        mini.fail(statusBar.textContent);
-        return;
-    }
-    _lockForUpdate(btn);
-
-    function _stopAptProgressBar() {
-        const bar = progressBar.querySelector('.update-progress-bar');
-        if (bar) {
-            bar.classList.remove('update-progress-bar-indeterminate');
-            bar.classList.add('update-progress-bar-done');
-        }
-    }
-
-    function onAptOutput(data) {
-        if (data.header) {
-            const b = document.createElement('strong');
-            b.textContent = data.line;
-            logArea.appendChild(b);
-            logArea.appendChild(document.createTextNode('\n'));
-        } else {
-            logArea.appendChild(document.createTextNode(data.line + '\n'));
-        }
-        var atBottom = logArea.scrollHeight - logArea.scrollTop - logArea.clientHeight < 40;
-        if (atBottom) logArea.scrollTop = logArea.scrollHeight;
-        const phaseLabels = {
-            prepare:  window.translations?.remounting_filesystem || 'Remounting filesystem\u2026',
-            update:   window.translations?.fetching_package_list || 'Fetching package list (apt update)\u2026',
-            upgrade:  window.translations?.installing_upgrades || 'Installing upgrades (apt upgrade)\u2026',
-            deps:     window.translations?.installing_mempaper_deps || 'Installing mempaper dependencies\u2026',
-            cleanup:  window.translations?.restoring_readonly || 'Restoring read-only filesystem\u2026',
-            fullupgrade: window.translations?.running_full_upgrade || 'Running full upgrade (apt full-upgrade)\u2026',
-            autoremove:  window.translations?.removing_orphans || 'Removing packages nothing needs any more\u2026',
-            verify:      window.translations?.verifying_system || 'Verifying nothing is left to upgrade\u2026',
-        };
-        if (data.phase && phaseLabels[data.phase]) {
-            phaseBar.textContent = phaseLabels[data.phase];
-            mini.report(phaseBar.textContent);
-        }
-    }
-
-    function onAptDone(data) {
-        socket.off('apt_output', onAptOutput);
-        socket.off('apt_done', onAptDone);
-        _stopAptProgressBar();
-        phaseBar.textContent = '';
-        if (data.success) {
-            statusBar.textContent = window.translations?.system_update_complete || 'System update complete!';
-            statusBar.classList.add('system-update-success');
-            mini.succeed(statusBar.textContent);
-        } else {
-            statusBar.textContent = (window.translations?.system_update_failed || 'Update failed') + ': ' + (data.error || '');
-            statusBar.classList.add('system-update-error');
-            mini.fail(statusBar.textContent);
-            logArea.classList.remove('update-log-hidden');
-            logArea.classList.add('update-log-visible');
-            detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-        }
-        closeBtn.style.display = '';
-        btn.disabled = false;
-        btn.textContent = window.translations?.update_packages || 'Update';
-        _unlockAfterUpdate();
-    }
-
-    socket.on('apt_output', onAptOutput);
-    socket.on('apt_done', onAptDone);
-
-    // Trigger the update
-    fetch(url, { method: 'POST' })
-        .then(r => r.json())
-        .then(data => {
-            if (!data.success) {
-                _stopAptProgressBar();
-                logArea.textContent = data.message || 'Failed to start update';
-                logArea.classList.remove('update-log-hidden');
-                logArea.classList.add('update-log-visible');
-                detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-                statusBar.textContent = data.message || 'Failed';
-                statusBar.classList.add('system-update-error');
-                mini.fail(statusBar.textContent);
-                closeBtn.style.display = '';
-                btn.disabled = false;
-                btn.textContent = window.translations?.update_packages || 'Update';
-                _unlockAfterUpdate();
-                socket.off('apt_output', onAptOutput);
-                socket.off('apt_done', onAptDone);
-            }
-        })
-        .catch(err => {
-            _stopAptProgressBar();
-            logArea.textContent = 'Request failed: ' + err;
-            logArea.classList.remove('update-log-hidden');
-            logArea.classList.add('update-log-visible');
-            detailsToggle.textContent = window.translations?.hide_details || 'Hide details';
-            statusBar.textContent = 'Request failed';
-            statusBar.classList.add('system-update-error');
-            mini.fail(statusBar.textContent);
-            closeBtn.style.display = '';
-            btn.disabled = false;
-            btn.textContent = window.translations?.update_packages || 'Update';
-            _unlockAfterUpdate();
-            socket.off('apt_output', onAptOutput);
-            socket.off('apt_done', onAptDone);
-        });
 }
 
 // ── Update Available Indicator ───────────────────────────────────────

@@ -15,7 +15,7 @@ register = routes.register
 
 def _rebuild_progress(self):
     """Where the current or last rebuild has got to."""
-    state = getattr(self, '_wheel_rebuild_state', None) or {}
+    state = self._wheel_rebuild_state or {}
     if state.get('running'):
         return {'source': 'app', **state}
 
@@ -64,7 +64,7 @@ def wheel_rebuild_now(self):
     choice, taken deliberately.
     """
     # Two pip runs at once would corrupt the virtualenv they share.
-    if getattr(self, '_update_running', False) or _rebuild_progress(self).get('running'):
+    if self._update_running or _rebuild_progress(self).get('running'):
         return jsonify({'success': False, 'message': 'An update is already in progress'}), 409
     if not pending_rebuilds():
         return jsonify({'success': False, 'message': 'No package is waiting for a rebuild'}), 409
@@ -84,7 +84,7 @@ def wheel_rebuild_stop(self):
     the unit's name and have an SSH session, which is not a state to leave
     anyone in.
     """
-    rebuild = getattr(self, '_wheel_rebuild', None)
+    rebuild = self._wheel_rebuild
     if rebuild is not None:
         rebuild.stop()
     # Longer than the unit's own TimeoutStopSec, after which systemd kills it.

@@ -20,6 +20,7 @@ rather than spending another hour on the one that just failed; past MAX_ATTEMPTS
 it is dropped rather than retried for ever.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -72,23 +73,25 @@ def _read_json(path, default):
 
 def _write_json(path, data):
     """Write via a temporary file, so a reader never sees half a document."""
-    tmp = path + '.tmp'
+    tmp = f'{path}.tmp'
     try:
         with open(tmp, 'w') as fh:
             json.dump(data, fh)
         os.replace(tmp, path)
     except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        _remove(tmp)
+
+
+def _remove(path):
+    with contextlib.suppress(OSError):
+        os.remove(path)
 
 
 class Run:
     """The state of one pass through the queue, mirrored to disk as it changes."""
 
     def __init__(self, jobs, restart_when_done):
-        self.jobs = jobs
+        self.jobs = list(jobs)
         self.restart_when_done = restart_when_done
         self.total = len(jobs)
         self.index = 0
@@ -144,10 +147,10 @@ class Run:
             _write_json(QUEUE_FILE, {'jobs': self.jobs,
                                      'restart_when_done': self.restart_when_done})
         else:
-            try:
-                os.remove(QUEUE_FILE)
-            except OSError:
-                pass
+            _remove(QUEUE_FILE)
+
+    def remove_job(self, job):
+        self.jobs = [j for j in self.jobs if j is not job]
 
 
 def _clear_scratch():
@@ -168,13 +171,10 @@ def _clear_scratch():
         return
     for entry in entries:
         path = os.path.join(scratch, entry)
-        try:
-            if os.path.isdir(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
-        except OSError:
-            pass
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            _remove(path)
 
 
 def _tail_lines(output, count=3):
@@ -189,17 +189,13 @@ def _tail_lines(output, count=3):
 
 
 def _job_label(job):
-    kind = job.get('kind')
+    kind = job.get('kind') or 'unknown'
     if kind == 'rebuild':
         return job.get('spec', 'unknown')
-    if kind == 'pip-requirements':
-        return 'requirements.txt'
-    if kind == 'pillow':
-        return 'Pillow'
-    return kind or 'unknown'
+    return {'pip-requirements': 'requirements.txt', 'pillow': 'Pillow'}.get(kind, kind)
 
 
-def _stream(run, label):
+def _stream(run):
     """A throttled sink for a build's output, shared by every job kind."""
     last = [0.0]
 
@@ -211,6 +207,11 @@ def _stream(run, label):
         run.log_line(line)
 
     return emit
+
+
+def _is_incompatible(name):
+    """Whether an installed package holds code this CPU cannot run."""
+    return any(found == name for found, _, _ in incompatible_dists())
 
 
 def _do_rebuild(run, job):
@@ -227,13 +228,13 @@ def _do_rebuild(run, job):
         run.log_line(f'skipping malformed job: {spec}')
         return True
 
-    if not any(n == name for n, _, _ in incompatible_dists()):
+    if not _is_incompatible(name):
         run.event('skip', f'{spec}: already runs on this CPU, skipping', spec=spec)
         return 'skipped'
 
     ok, output = rebuild(VENV_PIP, name, version, source=False,
-                         timeout=WHEEL_FETCH_TIMEOUT, on_line=_stream(run, spec))
-    if ok and any(n == name for n, _, _ in incompatible_dists()):
+                         timeout=WHEEL_FETCH_TIMEOUT, on_line=_stream(run))
+    if ok and _is_incompatible(name):
         ok = False
         run.event('wheel_rejected',
                   f'{spec}: the published wheel is built for another CPU too',
@@ -247,12 +248,12 @@ def _do_rebuild(run, job):
     run.event('source', f'{spec}: building from source, this can take hours',
               spec=spec)
     ok, output = rebuild(VENV_PIP, name, version, source=True,
-                         timeout=SOURCE_BUILD_TIMEOUT, on_line=_stream(run, spec))
+                         timeout=SOURCE_BUILD_TIMEOUT, on_line=_stream(run))
     # pip exiting zero says it installed something, not that what it installed
     # suits this CPU. Checked the same way the wheel attempt is: a build that
     # leaves the module still unrunnable is a failure, not a success that gets
     # re-queued by the next update as though nothing had happened.
-    if ok and any(n == name for n, _, _ in incompatible_dists()):
+    if ok and _is_incompatible(name):
         ok = False
         output = ((output or '') + chr(10)
                   + 'the build produced code this CPU still cannot run')
@@ -267,7 +268,7 @@ def _do_rebuild(run, job):
 
 def _run_pip(run, label, argv, timeout):
     """Run a pip command, streaming its output into the log."""
-    emit = _stream(run, label)
+    emit = _stream(run)
     env = build_env()
     try:
         proc = subprocess.Popen(argv, cwd=PROJECT_DIR, env=env,
@@ -296,10 +297,8 @@ def _run_pip(run, label, argv, timeout):
         run.log_line(f'{label}: {exc}')
         return False
     finally:
-        try:
+        with contextlib.suppress(Exception):
             proc.stdout.close()
-        except Exception:
-            pass
 
     if proc.returncode == 0:
         return True
@@ -337,18 +336,69 @@ HANDLERS = {
 }
 
 
-def _report_stop(run):
-    run.event('stopped', 'stopped on request; the queue is kept for next time')
+def _run_job(run, job, label):
+    """Carry out one job and take it off the queue if it is done.
+
+    Returns 'built', 'skipped', 'failed', or 'stopped' if the unit was asked to
+    stop before the job was through.
+    """
+    handler = HANDLERS.get(job.get('kind'))
+    if handler is None:
+        run.log_line(f'unknown job kind: {job.get("kind")}')
+        run.remove_job(job)
+        run.save_queue()
+        return 'skipped'
+
+    # The attempt is recorded before it is made. A build heavy enough to
+    # take this process down never reaches the line that records a failure,
+    # and an attempt counted afterwards would leave the job first in the
+    # queue and retried from the top for ever.
+    job['attempts'] = job.get('attempts', 0) + 1
+    run.remove_job(job)
+    run.jobs.append(job)
+    run.save_queue()
+
+    try:
+        ok = handler(run, job)
+    except Exception as exc:
+        run.log_line(f'{label}: {exc}')
+        ok = False
+
+    if _stopping and not ok:
+        # Stopping it says nothing about whether it can be built.
+        job['attempts'] -= 1
+        run.save_queue()
+        return 'stopped'
+
+    if ok:
+        run.done.append(label)
+        run.remove_job(job)
+    else:
+        run.failed.append(label)
+    run.current = None
+    run.save_queue()
+    run.publish()
+    if not ok:
+        return 'failed'
+    return 'skipped' if ok == 'skipped' else 'built'
+
+
+def _restart_service(run):
+    """Restart the app, which still runs the packages that were replaced."""
+    run.log_line('restarting mempaper to load the new packages')
+    try:
+        subprocess.run(['sudo', 'systemctl', 'restart', 'mempaper.service'],
+                       timeout=60)
+    except Exception as exc:
+        run.log_line(f'could not restart mempaper: {exc}')
 
 
 def main():
     queue = _read_json(QUEUE_FILE, {})
     jobs = [j for j in queue.get('jobs', []) if j.get('attempts', 0) < MAX_ATTEMPTS]
     if not jobs:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(QUEUE_FILE)
-        except OSError:
-            pass
         return 0
 
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -360,63 +410,18 @@ def main():
               f'device powered on. The dashboard stays available throughout.',
               total=run.total, target=platform_tag())
 
-    remaining = list(jobs)
-    changed = False
-
+    outcomes = []
     for position, job in enumerate(jobs, start=1):
-        if _stopping:
-            _report_stop(run)
+        outcome = 'stopped'
+        if not _stopping:
+            run.index = position
+            run.current = label = _job_label(job)
+            run.publish()
+            outcome = _run_job(run, job, label)
+        if outcome == 'stopped':
+            run.event('stopped', 'stopped on request; the queue is kept for next time')
             break
-
-        label = _job_label(job)
-        run.index = position
-        run.current = label
-        run.publish()
-
-        handler = HANDLERS.get(job.get('kind'))
-        if handler is None:
-            run.log_line(f'unknown job kind: {job.get("kind")}')
-            remaining = [j for j in remaining if j is not job]
-            run.save_queue()
-            continue
-
-        # The attempt is recorded before it is made. A build heavy enough to
-        # take this process down never reaches the line that records a failure,
-        # and an attempt counted afterwards would leave the job first in the
-        # queue and retried from the top for ever.
-        job['attempts'] = job.get('attempts', 0) + 1
-        remaining = [j for j in remaining if j is not job] + [job]
-        run.jobs = remaining
-        run.save_queue()
-
-        try:
-            ok = handler(run, job)
-        except Exception as exc:
-            run.log_line(f'{label}: {exc}')
-            ok = False
-
-        if _stopping and not ok:
-            # Stopping it says nothing about whether it can be built.
-            job['attempts'] -= 1
-            run.save_queue()
-            _report_stop(run)
-            break
-
-        if ok:
-            # A skip leaves the virtualenv exactly as it was, so it clears the
-            # job without earning the restart at the end. A queue that turned
-            # out to be entirely stale would otherwise bounce the service for
-            # nothing.
-            changed = changed or ok != 'skipped'
-            run.done.append(label)
-            remaining = [j for j in remaining if j is not job]
-        else:
-            run.failed.append(label)
-
-        run.jobs = remaining
-        run.current = None
-        run.save_queue()
-        run.publish()
+        outcomes.append(outcome)
 
     run.current = None
     run.publish(running=False, finished=time.time())
@@ -424,16 +429,10 @@ def main():
               f'{len(run.failed)} failed',
               done=len(run.done), failed=len(run.failed))
 
-    # The app is running the packages this replaced, so it only picks them up
-    # after a restart. Nothing else reaches this point - the update that queued
-    # the work finished hours ago.
-    if changed and run.restart_when_done and not _stopping:
-        run.log_line('restarting mempaper to load the new packages')
-        try:
-            subprocess.run(['sudo', 'systemctl', 'restart', 'mempaper.service'],
-                           timeout=60)
-        except Exception as exc:
-            run.log_line(f'could not restart mempaper: {exc}')
+    # A skipped job left the virtualenv as it was, so a queue that turned out to
+    # be entirely stale does not restart the service for nothing.
+    if 'built' in outcomes and run.restart_when_done and not _stopping:
+        _restart_service(run)
     return 0
 
 

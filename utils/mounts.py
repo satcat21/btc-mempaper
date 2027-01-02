@@ -2,9 +2,8 @@
 
 'mount -o remount,ro' changes the filesystem itself, not only the view of it
 inside mempaper.service's sandbox, so it reaches every process on the device -
-including an apt step running in mempaper-apt@<step>.service. When the update
-route stopped following an upgrade early and restored its mounts, /boot/firmware
-went read-only under initramfs-tools, and dpkg left it half-configured.
+including an apt step running in mempaper-apt@<step>.service. A /boot/firmware
+that goes read-only under initramfs-tools leaves dpkg half-configured.
 
 Every remount back to read-only goes through remount_readonly(), which leaves
 the filesystem writable while a step runs. The runner restores the host's own
@@ -82,3 +81,29 @@ def remount_readonly(target):
                               capture_output=True, timeout=10).returncode == 0
     except (subprocess.SubprocessError, OSError):
         return False
+
+
+def root_is_readonly():
+    """Whether / is mounted read-only, as with the overlay filesystem of raspi-config."""
+    try:
+        with open('/proc/mounts') as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 4 and parts[1] == '/':
+                    return 'ro' in parts[3].split(',')
+    except OSError:
+        pass
+    return False
+
+
+@contextlib.contextmanager
+def writable_root():
+    """Make / writable for the duration, if it is mounted read-only."""
+    was_readonly = root_is_readonly()
+    if was_readonly:
+        subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
+    try:
+        yield
+    finally:
+        if was_readonly:
+            remount_readonly('/')

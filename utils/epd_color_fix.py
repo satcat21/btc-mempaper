@@ -12,7 +12,7 @@ Based on official Waveshare epd7in3f.py driver color definitions.
 # These are the ONLY RGB values the display recognizes properly
 WAVESHARE_EPD_COLORS = {
     'BLACK':  (0x00, 0x00, 0x00),  # Pure black
-    'WHITE':  (0xFF, 0xFF, 0xFF),  # Pure white  
+    'WHITE':  (0xFF, 0xFF, 0xFF),  # Pure white
     'RED':    (0xFF, 0x00, 0x00),  # Pure red
     'GREEN':  (0x00, 0xFF, 0x00),  # Pure green
     'BLUE':   (0x00, 0x00, 0xFF),  # Pure blue
@@ -31,29 +31,28 @@ WAVESHARE_RGB_VALUES = [
     (255, 128, 0),  # ORANGE
 ]
 
+
 def get_closest_epd_color(rgb_color):
     """
     Map any RGB color to the closest Waveshare EPD color.
-    
+
     Args:
         rgb_color: Tuple of (R, G, B) values (0-255)
-        
+
     Returns:
         Tuple of (R, G, B) values for closest EPD color
     """
     r, g, b = rgb_color
-    
+
     min_distance = float('inf')
     closest_color = WAVESHARE_RGB_VALUES[0]  # Default to black
-    
+
     for epd_color in WAVESHARE_RGB_VALUES:
         er, eg, eb = epd_color
         distance = ((r - er) ** 2 + (g - eg) ** 2 + (b - eb) ** 2) ** 0.5
-        
+
         if distance < min_distance:
             min_distance = distance
             closest_color = epd_color
-    
+
     return closest_color
-
-

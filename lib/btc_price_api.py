@@ -9,17 +9,16 @@ Based on the reference implementation from image_renderer.py.
 import requests
 from utils.http_session import http_session
 import time
-from typing import Dict, Optional, Union
 from utils.technical_config import build_mempool_api_url, build_mempool_proxies
 
 
 class BitcoinPriceAPI:
     """API client for Bitcoin price data and Moscow time calculations."""
-    
-    def __init__(self, config: Dict = None):
+
+    def __init__(self, config: dict | None = None):
         """
         Initialize Bitcoin Price API client.
-        
+
         Args:
             config: Application configuration dictionary
         """
@@ -28,13 +27,13 @@ class BitcoinPriceAPI:
         self.mempool_verify_ssl = self.config.get("mempool_verify_ssl", True)
         # Price comes from the same mempool host, so it follows the same route.
         self.mempool_proxies = build_mempool_proxies(self.config)
-        
+
         # Price caching to prevent duplicate API calls
         self._price_cache_ttl = 300  # 5-minute cache TTL
         # Raw multi-currency cache — stores the full /v1/prices response
         self._raw_prices: dict = {}
         self._raw_prices_timestamp: float = 0
-    
+
     def _build_base_url(self) -> str:
         """Build the base URL for price API from configuration."""
         return build_mempool_api_url(
@@ -42,8 +41,8 @@ class BitcoinPriceAPI:
             self.config.get("mempool_rest_port", "8080"),
             self.config.get("mempool_use_https", False)
         )
-    
-    def _build_result(self, raw_prices: dict, currency: str) -> Dict:
+
+    def _build_result(self, raw_prices: dict, currency: str) -> dict:
         """Build a price result dict from the raw /v1/prices response for a given currency."""
         price = raw_prices.get(currency, 0)
         if not price:
@@ -58,7 +57,7 @@ class BitcoinPriceAPI:
             "all_prices": raw_prices,
         }
 
-    def fetch_btc_price(self, override_currency: str = None) -> Optional[Dict[str, Union[str, float, int]]]:
+    def fetch_btc_price(self, override_currency: str | None = None) -> dict[str, str | float | int] | None:
         """
         Fetch Bitcoin price data with Moscow time calculation.
         Uses 5-minute cache. The /v1/prices endpoint returns all currencies at

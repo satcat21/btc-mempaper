@@ -3,15 +3,19 @@ display, and the webhook-relay listener that receives new events.
 """
 
 from utils.atomic_io import atomic_write_json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import json
 import os
 import threading
 from urllib.parse import urlsplit
+import contextlib
 
 
 class DonationsMixin:
     """Lightning donation state, mixed into the application."""
+
+    _webhook_site_ws = None    # the open connection, to close it on restart
+    _webhook_site_wake = None  # event that interrupts a wait
 
     def _load_donations(self):
         """Load persisted donation history from disk on startup."""
@@ -32,11 +36,11 @@ class DonationsMixin:
     def _read_donations_file(self):
         # read_file passes a clear-text file straight through, so a history
         # written before Tang was enabled still loads.
-        store = getattr(self, 'tang_store', None)
+        store = self.tang_store
         if store is not None and store.is_enabled():
             raw = store.read_file(self._donations_file)
             return json.loads(raw.decode('utf-8')) if raw else {}
-        with open(self._donations_file, "r", encoding="utf-8") as f:
+        with open(self._donations_file, encoding="utf-8") as f:
             return json.load(f)
 
     def _blocks_since_donation(self):
@@ -89,7 +93,7 @@ class DonationsMixin:
             "history": self._donation_history,
             "latest_donation_block_height": self._latest_donation_block_height,
         }
-        store = getattr(self, 'tang_store', None)
+        store = self.tang_store
         try:
             if store is not None and store.is_enabled():
                 # Sealed writes go through the store, which refuses while the
@@ -125,7 +129,7 @@ class DonationsMixin:
         donation = {
             "amount_sats": amount_sats,
             "message": message,
-            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            "timestamp": datetime.now(UTC).replace(tzinfo=None).isoformat(),
             "block_height": self.current_block_height,
         }
         self._latest_donation = donation
@@ -138,8 +142,7 @@ class DonationsMixin:
 
         print(f"⚡ Donation received: {amount_sats} sats — \"{message}\" (block height: {self._latest_donation_block_height})")
 
-        if self.socketio:
-            self.socketio.emit('donation_received', donation, room='authenticated')
+        self._tell_signed_in('donation_received', donation)
 
         # Refresh the display if the donation block is enabled
         if self.config.get("show_donation_block", False):
@@ -160,8 +163,7 @@ class DonationsMixin:
         the connection drops.  Call _restart_webhook_site_listener() to force an
         immediate reconnect with a new URL (e.g. after config change).
         """
-        self._webhook_site_wake = threading.Event()  # set to interrupt a wait
-        self._webhook_site_ws = None                 # the open connection, to close it on restart
+        self._webhook_site_wake = threading.Event()
         threading.Thread(target=self._webhook_listener_loop, name="webhook-relay-listener",
                          daemon=True).start()
         print("⚡ webhook relay listener thread started")
@@ -224,12 +226,10 @@ class DonationsMixin:
 
     def _restart_webhook_site_listener(self):
         """Force an immediate reconnect (e.g. after the WebSocket URL changes in config)."""
-        ws = getattr(self, '_webhook_site_ws', None)
+        ws = self._webhook_site_ws
         if ws:
-            try:
+            with contextlib.suppress(Exception):
                 ws.close()
-            except Exception:
-                pass
-        wake = getattr(self, '_webhook_site_wake', None)
+        wake = self._webhook_site_wake
         if wake:
             wake.set()  # interrupt any sleep

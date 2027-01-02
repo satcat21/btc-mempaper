@@ -1,81 +1,62 @@
-"""
-Main Application Module - mempaper Bitcoin Dashboard
-
-This is the main Flask application that coordinates all components:
-- Web server and SocketIO for real-time updates
-- Integration with Bitcoin mempool for block data
-- Image rendering and e-Paper display
-- WebSocket management for live updates
-
-Version: 2.0 (Refactored)
+"""The mempaper application: it owns the web server, the renderer and the block
+monitor, and decides what happens when a block arrives. The behaviour of each
+other area is in the mixins of the services package.
 """
 
-import time
-import io
-import base64
-import contextlib
-import queue
-import threading
-import traceback
-import urllib3
-import os
-import signal
 import logging
-import subprocess
+import os
+import queue
+import secrets
+import signal
+import threading
+import time
+import traceback
 import requests
-# Strip identifying User-Agent header from all outgoing requests (privacy)
-requests.utils.default_user_agent = lambda *_args, **_kw: "python-requests"
-from datetime import datetime
+import urllib3
 from flask import Flask
-from flask_socketio import SocketIO
 from flask_compress import Compress
+from flask_socketio import SocketIO
 
 from utils import network_gate
+# Before anything that opens connections is imported.
 network_gate.install()
-from lib.mempool_api import MempoolAPI
+# No version in the User-Agent of outgoing requests, for privacy.
+requests.utils.default_user_agent = lambda *_args, **_kw: "python-requests"
+
+from lib.block_monitor import initialize_block_monitor
 from lib.image_renderer import ImageRenderer
-from utils.translations import translations
+from lib.mempool_api import MempoolAPI
+from lib.wallet_balance_api import add_scan_progress_listener
+from managers.auth_manager import AuthManager, SchemeAwareSessionInterface, _is_local_hop
 from managers.config_manager import ConfigManager
-from utils.privacy_utils import BitcoinPrivacyMasker
-from utils.technical_config import TechnicalConfig
-from utils.tor_recovery import tor_recovery
-from utils.retired_cron import remove_retired_entries
-from utils.security_config import SecurityConfig
-from managers.auth_manager import AuthManager
-from managers.auth_manager import SchemeAwareSessionInterface
-from managers.auth_manager import _is_local_hop
-from managers.tang_store import TangLocked
-from utils.webp_probe_cache import cached_probe
-from services.wifi import WifiHotspotMixin
-from services.donations import DonationsMixin
-from services.recovery import RecoveryMixin
+from managers.unified_secure_cache import get_unified_cache
+from services.caching import CachingMixin, empty_precache
+from services.config_changes import ConfigChangeMixin
+from services.dependency_health import DependencyHealthMixin
 from services.display_worker import DisplayWorkerMixin
-from services.caching import CachingMixin
-from services.installed_version import installed_version
+from services.donations import DonationsMixin
+from services.image_store import ImageStoreMixin
+from services.live_events import LiveEventsMixin
+from services.nostr import NostrMixin
+from services.prerender import PrerenderMixin, empty_prerender
+from services.recovery import RecoveryMixin
+from services.sealing import SealingMixin
+from services.startup import StartupMixin
 from services.updates import UpdateSchedulerMixin
-from services.nostr import NostrMixin, NOSTR_FETCH_KEYS
+from services.wifi import WifiHotspotMixin
+from utils.security_config import SecurityConfig
+from utils.tor_recovery import tor_recovery
+from utils.translations import translations_for
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# Probe WebP encoding once at startup in a subprocess.
-# On ARMv6 (Pi Zero 1WH) the WebP C encoder can use NEON SIMD instructions
-# that cause SIGILL. SIGILL is a signal, not a Python exception, so it kills
-# the whole process even inside try/except — the subprocess isolates the crash.
-def _probe_webp_encoding():
-    import sys
-    try:
-        r = subprocess.run(
-            [sys.executable, '-c',
-             'from PIL import Image; import io; '
-             'img=Image.new("RGB",(1,1)); buf=io.BytesIO(); img.save(buf,"WEBP")'],
-            capture_output=True, timeout=5)
-        return r.returncode == 0
-    except Exception:
-        return False
+_MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+_RENDER_ATTEMPTS = 3
 
-_WEBP_ENCODING_OK = cached_probe('encode_ok', _probe_webp_encoding)
-if not _WEBP_ENCODING_OK:
-    print("⚠️  WebP encoding disabled (SIGILL on ARMv6 + NEON-compiled libwebp). Falling back to PNG.")
+
+def _first_forwarded(value, fallback):
+    """The first entry of a forwarded header, which is the one the client used."""
+    return (value or '').split(',')[0].strip() or fallback
 
 
 def _socket_origin_allowed(origin, environ=None):
@@ -85,52 +66,35 @@ def _socket_origin_allowed(origin, environ=None):
     your own network is serving on its behalf. The forwarded headers are
     believed only from a local peer and only ever to allow, which is the same
     bargain request_is_https() makes for the session cookie: anyone on the
-    internet can put whatever they like in X-Forwarded-Proto, so a value that
-    arrived from the internet decides nothing.
+    internet can put whatever they like in X-Forwarded-Proto.
     """
     if not origin:
         return True
     env = environ or {}
-    host = env.get('HTTP_HOST')
+    host = env.get('HTTP_HOST', '')
     scheme = env.get('wsgi.url_scheme', 'http')
     if host and origin == f"{scheme}://{host}":
         return True
     if not _is_local_hop(env.get('REMOTE_ADDR', '')):
         return False
-
-    def _first(value, fallback):
-        value = (value or '').split(',')[0].strip()
-        return value or fallback
-
-    fwd_proto = _first(env.get('HTTP_X_FORWARDED_PROTO'), scheme)
-    fwd_host = _first(env.get('HTTP_X_FORWARDED_HOST'), host or '')
-    return bool(fwd_host) and origin == f"{fwd_proto}://{fwd_host}"
+    proto = _first_forwarded(env.get('HTTP_X_FORWARDED_PROTO'), scheme)
+    host = _first_forwarded(env.get('HTTP_X_FORWARDED_HOST'), host)
+    return bool(host) and origin == f"{proto}://{host}"
 
 
-def _labelled_addresses(table):
-    """{address: comment} of a settings table."""
-    return {entry['address'].strip(): entry.get('comment', '').strip()
-            for entry in table or []
-            if isinstance(entry, dict) and entry.get('address', '').strip()}
-
-
-class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
-                  DisplayWorkerMixin, CachingMixin, UpdateSchedulerMixin, NostrMixin):
+class MempaperApp(StartupMixin, WifiHotspotMixin, DonationsMixin, RecoveryMixin,
+                  DisplayWorkerMixin, CachingMixin, PrerenderMixin, ImageStoreMixin,
+                  SealingMixin, ConfigChangeMixin, LiveEventsMixin, NostrMixin,
+                  UpdateSchedulerMixin, DependencyHealthMixin):
     """Main application class that coordinates all components."""
-    
+
     def __init__(self, config_path="config/config.json"):
-        """
-        Initialize the mempaper application.
-        
-        Args:
-            config_path (str): Path to configuration file
-        """
-        
         os.makedirs("config", exist_ok=True)
         os.makedirs("cache", exist_ok=True)
 
+        # Present while the setup hotspot is up. Also written by
+        # delivery_state.py before shipping.
         self.setup_mode_flag_path = os.path.join("cache", "setup_mode.json")
-        # Delivery mode flag: written by delivery_state.py before shipping.
         self._startup_timestamp = time.time()
 
         # Wi-Fi recovery state (runtime fallback into setup mode after sustained outage)
@@ -169,45 +133,29 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         # dies but the NM hotspot connection itself is still up.
         self._last_captive_reinit_try = 0.0
         self._captive_reinit_failures = 0
-        
+
         self.config_manager = ConfigManager(config_path)
         self.config = self.config_manager.get_current_config()
-        
-        technical_settings = TechnicalConfig.get_all_technical_settings()
-        self.config.update(technical_settings)
-        
-        TechnicalConfig.log_technical_settings()
-        
+
         self._init_app_components()
-    
+
     def _init_flask_app(self):
         """Initialize Flask application and configure it."""
         self.app = Flask(__name__, static_folder="static")
         Compress(self.app)
-        self.app.secret_key = SecurityConfig.get_secret_key_from_env_or_generate()  # For session management
-        
-        self.app.config['PERMANENT_SESSION_LIFETIME'] = SecurityConfig.SESSION_TIMEOUT
-        # Secure is decided per request instead of here - see
-        # SchemeAwareSessionInterface below. The same device is reached both
-        # ways: http://<ip> on the LAN, and https://<domain> through a reverse
-        # proxy. One fixed answer is wrong for one of them, and wrong in a way
-        # nobody would notice - either the session cookie never arrives, or it
-        # travels in the clear.
-        self.app.config['SESSION_COOKIE_HTTPONLY'] = True
-        self.app.config['SESSION_COOKIE_SAMESITE'] = 'Strict'
-        # Enforce upload size limit — rejects oversized requests before they hit the handler
-        self.app.config['MAX_CONTENT_LENGTH'] = 15 * 1024 * 1024  # 15 MB
-        
-        self.app.config['SESSION_COOKIE_DOMAIN'] = None
-        self.app.config['SESSION_COOKIE_PATH'] = '/'
-        
-        # Mark the session cookie Secure exactly on the requests that arrived
-        # over TLS, so the same install can serve plain http on the LAN and
-        # https through a proxy without a setting to say which it is today.
+        self.app.secret_key = SecurityConfig.get_secret_key_from_env_or_generate()
+        self.app.config.update(
+            PERMANENT_SESSION_LIFETIME=SecurityConfig.SESSION_TIMEOUT,
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE='Strict',
+            SESSION_COOKIE_PATH='/',
+            MAX_CONTENT_LENGTH=_MAX_UPLOAD_BYTES,
+        )
+        # Marks the session cookie Secure on exactly the requests that arrived
+        # over TLS. The same device is reached as http://<ip> on the LAN and as
+        # https://<domain> through a proxy, and one fixed answer is wrong for
+        # one of them.
         self.app.session_interface = SchemeAwareSessionInterface()
-
-        self.app.config['JSONIFY_PRETTYPRINT_REGULAR'] = False
-        self.app.config['JSON_SORT_KEYS'] = False
 
         @self.app.template_filter('inline_css')
         def inline_css_filter(filename):
@@ -217,129 +165,92 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             src  = os.path.join('static', 'css', filename)
             path = dist if os.path.exists(dist) else src
             try:
-                with open(path, 'r', encoding='utf-8') as f:
+                with open(path, encoding='utf-8') as f:
                     return f.read().replace("url('../fonts/", "url('static/fonts/")
             except OSError:
                 return ''
 
     def _init_socketio(self):
-        """Initialize SocketIO with proper configuration."""
+        """Create the Socket.IO server, unless the config leaves it out."""
         if self.config.get("skip_socketio_on_startup", False):
             print("⚙️ Skipping SocketIO initialization for faster startup")
             self.socketio = None
-        else:
-            is_production = os.getenv('FLASK_ENV') == 'production' or os.getenv('GUNICORN_CMD_ARGS') is not None
-            async_mode = "gevent" if is_production else "threading"
+            return
+        is_production = os.getenv('FLASK_ENV') == 'production' or os.getenv('GUNICORN_CMD_ARGS') is not None
+        async_mode = "gevent" if is_production else "threading"
+        print(f"🚀 SocketIO async mode: {async_mode} ({'production' if is_production else 'development'})")
 
-            socketio_config = {
-                # Same origin only, worked out the way the rest of the app
-                # works out whether the browser is on TLS. Engine.IO on its
-                # own compares Origin against the scheme and host this process
-                # sees, which behind a proxy that terminates TLS is http while
-                # the browser says https; and it checks only when an Origin
-                # header is present, which browsers send on POST but not on a
-                # same-origin GET, so the handshake passes and every POST is
-                # refused with a 400. '*' would let any site on the internet
-                # open a socket to the device, so it is not that either.
-                'cors_allowed_origins': _socket_origin_allowed,
-                'async_mode': async_mode,
-                'ping_timeout': 120,       # Increase timeout to 2 minutes
-                'ping_interval': 45,       # Increase ping interval  
-                'max_http_buffer_size': 10000000,  # 10MB buffer
-                'engineio_logger': False,  # Disable engineio logger to suppress transport warnings
-                'logger': False,           # Disable SocketIO logger to reduce noise
-                # False is the library default and is what lets the connect
-                # handler refuse a socket outright. With True the connection is
-                # accepted before the handler runs, so a rejected client is
-                # briefly connected and can still send events.
-                'always_connect': False,
-                'manage_session': False,   # Don't manage Flask sessions for SocketIO
-                'cors_credentials': False, # Disable credentials for CORS to simplify
-                'transports': ['websocket', 'polling']  # Explicitly allow websocket and polling
-            }
-            print(f"🚀 SocketIO async mode: {async_mode} ({'production' if is_production else 'development'})")
+        # Errors only: the routine chatter is noise on a device that reconnects
+        # whenever a browser tab sleeps, but a refused connection is reported as
+        # an error and nowhere else.
+        for name in ('engineio', 'engineio.server', 'socketio', 'socketio.server'):
+            logging.getLogger(name).setLevel(logging.ERROR)
 
-            # Quiet the routine transport chatter, which is noise on a
-            # device that reconnects whenever a browser tab sleeps - but keep
-            # the errors. A refused connection is reported at error level and
-            # names its cause, a rejected origin among them, and that line is
-            # the only notice the server gives that a socket was turned away.
-            logging.getLogger('engineio').setLevel(logging.ERROR)
-            logging.getLogger('engineio.server').setLevel(logging.ERROR)
-            logging.getLogger('socketio').setLevel(logging.ERROR)
-            logging.getLogger('socketio.server').setLevel(logging.ERROR)
+        self.socketio = SocketIO(
+            self.app,
+            # Same origin only, but worked out by the app: Engine.IO compares
+            # with the scheme this process sees, which is http behind a proxy
+            # that terminates TLS. '*' would let any site open a socket.
+            cors_allowed_origins=_socket_origin_allowed,
+            cors_credentials=False,
+            async_mode=async_mode,
+            ping_timeout=120,
+            ping_interval=45,
+            max_http_buffer_size=10_000_000,
+            engineio_logger=False,
+            logger=False,
+            # With True a client is connected before the connect handler can
+            # refuse it, and could send events in between.
+            always_connect=False,
+            manage_session=False,
+            transports=['websocket', 'polling'],
+        )
 
-            self.socketio = SocketIO(self.app, **socketio_config)
-    
     def _refresh_tracked_wallet_addresses(self):
         """Tell the block monitor which wallet addresses to follow."""
-        monitor = getattr(self, 'block_monitor', None)
-        renderer = getattr(self, 'image_renderer', None)
-        wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
-        if not monitor or not wallet_api:
-            return
         try:
-            monitor.set_tracked_wallet_addresses(wallet_api.get_watched_addresses())
+            self.block_monitor.set_tracked_wallet_addresses(
+                self.image_renderer.wallet_api.get_watched_addresses())
         except Exception as e:
             print(f"⚠️ Could not refresh tracked wallet addresses: {e}")
 
-    def _on_wallet_activity(self, confirmed):
+    def _on_wallet_activity(self, _confirmed):
         """A tracked address was paid or spent from - refresh and redraw.
 
-        Arrives the moment the transaction reaches the server, so the figure
-        updates without waiting for the next block. An unconfirmed payment
-        counts: the balance includes the mempool, which is what a wallet app
-        shows for the same key.
+        Arrives the moment the transaction reaches the server. An unconfirmed
+        payment counts as well, since the balance includes the mempool.
         """
         self._refresh_wallet_balances_and_redraw("Wallet activity")
 
     def _refresh_wallet_balances_and_redraw(self, what):
         """Re-read the watched balances, publish them, and redraw the panel."""
         try:
-            renderer = getattr(self, 'image_renderer', None)
-            wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
-            if not wallet_api:
-                return
+            wallet_api = self.image_renderer.wallet_api
             wallet_api.fetch_wallet_balances(current_block=self.current_block_height, force=True)
             cached = wallet_api.get_cached_wallet_balances()
-            if cached and getattr(self, 'socketio', None):
-                self.socketio.emit('wallet_balance_updated', cached, room='authenticated')
-            # The panel carries the figure too, so it is redrawn with it - with
-            # the meme it already has, since the block has not changed.
+            if cached:
+                self._tell_signed_in('wallet_balance_updated', cached)
+            # With the meme it already has, since the block has not changed.
             if self.image_is_current and self.current_block_height and self.current_block_hash:
                 self._regenerate_image_with_cached_meme()
         except Exception as e:
             print(f"⚠️ {what} refresh failed: {e}")
         finally:
-            # A definite end, whatever happened. Rows are marked as scanning
-            # when a re-scan starts and unmarked by the per-key progress events,
-            # so a scan that raises part way through - or one that finds nothing
-            # to report - would otherwise leave the page spinning for good.
-            if getattr(self, 'socketio', None):
-                try:
-                    self.socketio.emit('wallet_scan_finished', {}, room='authenticated')
-                except Exception as e:
-                    print(f"⚠️ Could not announce end of wallet scan: {e}")
+            # The page marks rows as scanning until progress events unmark them,
+            # which a scan that raises or finds nothing never sends.
+            self._tell_signed_in('wallet_scan_finished', {})
 
     def start_wallet_rescan(self):
         """
         Re-scan every watched balance from scratch, off the request thread.
 
         Answers whether a scan was started, not what it found: against an
-        instance that is not the user's own a full scan is paced over minutes,
-        far longer than a request can wait. The figure travels to the settings
-        page over the progress events a scan already publishes, so the caller
-        only has to know that one is now running.
+        instance that is not the user's own a full scan is paced over minutes.
+        The figures reach the settings page over the progress events.
         """
-        renderer = getattr(self, 'image_renderer', None)
-        wallet_api = getattr(renderer, 'wallet_api', None) if renderer else None
-        if not wallet_api:
-            return False
+        wallet_api = self.image_renderer.wallet_api
         if wallet_api.scan_in_progress():
-            # Saying no is the honest answer: a second scan would be refused by
-            # the fetch lock anyway, and reporting success would promise the
-            # caller a fresh figure that nothing is going to produce.
-            return False
+            return False  # the fetch lock would refuse a second one
         wallet_api.force_rescan()
         threading.Thread(
             target=self._refresh_wallet_balances_and_redraw,
@@ -352,604 +263,142 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
     def _init_wallet_scan_progress(self):
         """Forward wallet scan progress to the settings page over SocketIO.
 
-        A first scan of a new key can run for minutes - longest against an
-        instance that is not the user's own, where every lookup is paced - and
-        until it ends the figure in the table is not the wallet's balance but
-        whatever has been counted so far. These events let the page say so, and
-        let the number climb as funded addresses are found.
+        A first scan of a new key can run for minutes, and until it ends the
+        figure in the table is only what has been counted so far.
 
-        Registered on the module rather than on a WalletBalanceAPI instance
-        because ImageRenderer, which owns that instance, is rebuilt whenever
-        the configuration changes.
+        Registered on the module rather than on a WalletBalanceAPI, because the
+        ImageRenderer that owns it is rebuilt on configuration changes.
         """
-        from lib.wallet_balance_api import add_scan_progress_listener
-
         def relay(event):
             if event.get('done'):
-                # A finished scan settles a new monitoring set, which is what a
-                # tracked-address subscription should be following.
+                # A finished scan settles which addresses are worth following.
                 self._refresh_tracked_wallet_addresses()
-            if not getattr(self, 'socketio', None):
-                return
-            try:
-                self.socketio.emit('wallet_scan_progress', event, room='authenticated')
-            except Exception as e:
-                print(f"⚠️ Could not emit wallet scan progress: {e}")
+            self._tell_signed_in('wallet_scan_progress', event)
 
         add_scan_progress_listener(relay)
 
     def _init_app_components(self):
         """Initialize the main application components."""
         self._init_flask_app()
-
         self._init_socketio()
+        self._init_state()
 
-        self._init_wallet_scan_progress()
-        
         self.auth_manager = AuthManager(self.config_manager)
-
-        self.block_notification_subscribers = set()  # Track clients subscribed to block notifications
-        
-        lang = self.config.get("language", "en")
-        self.translations = translations.get(lang, translations["en"])
-        
+        self.translations = translations_for(self.config.get("language", "en"))
         self._init_api_clients()
-        
         self.image_renderer = ImageRenderer(self.config, self.translations)
-        
-        from lib.block_monitor import initialize_block_monitor
-        self.block_monitor = initialize_block_monitor(
-            self.config_manager, 
-            self.on_new_block_received,
-            self.on_new_block_notification
-        )
-        # Asked on every reconnect: the monitor knows the socket is back,
-        # and this side knows what height was last rendered. Without it a
-        # block found during the gap waits for the pre-cache loop to notice,
-        # which is up to precache_update_interval_seconds later.
-        self.block_monitor.on_reconnect = self._catch_up_after_reconnect
-        self.block_monitor.on_reward_found = lambda: self._emit_found_blocks(self.config)
+        self._init_block_monitor()
+        self._init_wallet_scan_progress()
 
-        # Have the server push wallet activity instead of waiting for the next
-        # block to poll for it. Only takes effect on an instance the user has
-        # confirmed is their own; the monitor decides, and sends nothing
-        # otherwise.
-        self.block_monitor.on_wallet_activity = self._on_wallet_activity
-        self._refresh_tracked_wallet_addresses()
-        
-        print("💾 Secure caches loaded")
-
-        # Ensure a per-installation donation webhook secret exists; generate once and persist.
+        # One per installation, generated on the first start.
         if not self.config_manager.get('donation_webhook_token'):
-            import secrets as _secrets
-            self.config_manager.set('donation_webhook_token', _secrets.token_hex(32))
+            self.config_manager.set('donation_webhook_token', secrets.token_hex(32))
             self.config_manager.save_config()
             print("✅ Generated donation webhook token")
 
-        print("⚙️ Block monitor initialized (sync and monitoring will start in background)")
-        
-        # Check e-Paper display configuration
-        # Sets self.e_ink_enabled from the operator's switch and any error
-        # state the previous run left behind.
+        # Sets self.e_ink_enabled from the operator's switch and any error state
+        # the previous run left behind.
         self._display_switch = self.config.get("e-ink-display-connected", True)
         self._load_display_state()
-        if self._display_state() == 'disabled':
-            print("⚙️ e-Paper display disabled - running in display-less mode")
-        elif self._display_state() == 'enabled':
-            print("⚙️ e-Paper display enabled")
-        
-        # Image caching variables
-        self.current_image_path = "cache/current.png"  # High-quality web image
-        self.current_webp_image_path = "cache/current.webp"  # WebP version for efficient browser serving
-        self.current_eink_image_path = "cache/current_eink.png"  # E-ink optimized image
-        self.cache_metadata_path = "cache/cache.json"  # Persistent cache state
-        
-        # In-memory image cache for instant web serving (avoids disk I/O)
-        self._cached_web_image_base64 = None  # Ready-to-emit data URI string
+        print(f"⚙️ e-Paper display: {self._display_state()}")
 
-        # Data-at-rest sealing against a Tang server on the LAN.
-        #
-        # Unlocked once, here, rather than per read: clevis is a shell script
-        # and costs a process spawn of 100-300 ms, which would be felt on a Pi
-        # Zero. Afterwards the key stays in memory and sealing is Fernet.
-        #
-        # With Tang disabled every call is a pass-through, so this costs
-        # nothing and changes nothing on disk. When Tang is enabled but the
-        # server cannot be reached the store stays locked and refuses to write,
-        # which is what keeps a temporary outage from quietly producing clear
-        # text; callers degrade instead.
-        # Where the display subprocess reads the e-ink PNG from when it is
-        # sealed on disk. tmpfs is RAM-backed, so the decrypted copy never
-        # reaches the SD card and disappears on reboot. /run/shm is the same
-        # mount under a different name on some images; a cache path is the last
-        # resort and only ever used when sealing is off anyway.
-        self._eink_ram_path = None
-        for _ram_dir in ('/dev/shm', '/run/shm'):
-            if os.path.isdir(_ram_dir):
-                self._eink_ram_path = os.path.join(_ram_dir, 'mempaper-eink.png')
-                break
-
-        # The shared instance, not a private one. The config and cache managers
-        # reach the store through get_shared_store during their own startup, so
-        # constructing a second here would leave two objects disagreeing about
-        # whether sealing is active - one sealing writes while the other passed
-        # the same bytes through untouched.
-        from managers.tang_store import get_shared_store
-        self.tang_store = get_shared_store(self.config_manager)
-        if self.tang_store.unlock():
-            if self.tang_store.is_ready():
-                print("🔓 Tang: sealed store unlocked")
-                # A later outage should report again rather than stay quiet
-                # because an earlier one already logged.
-                self._tang_locked_logged.clear()
-                # ConfigManager ran load_config() back at construction, before
-                # anything had opened the store, so every sealed field came back
-                # empty - admin_users among them. Unlocking here does not undo
-                # that on its own: without this re-read there are no configured
-                # users, and every login is answered "Invalid credentials".
-                self.config_manager._reload_config_from_file()
-                self.config = self.config_manager.get_current_config()
-                self.config.update(TechnicalConfig.get_all_technical_settings())
-                # Seal anything still in the clear. Normally a no-op, but a
-                # file can end up unsealed after a fault during a write, and
-                # without this the device would keep running as though it were
-                # protected. enable() is idempotent and reuses the existing key.
-                try:
-                    outcome = self.tang_store.enable()
-                    if outcome['sealed']:
-                        print(f"🔐 Tang: sealed {len(outcome['sealed'])} file(s) "
-                              f"found in clear text: {outcome['sealed']}")
-                    for failure in outcome['failed']:
-                        print(f"⚠️ Tang: could not seal {failure['label']}: {failure['error']}")
-                except Exception as e:
-                    print(f"⚠️ Tang: re-seal check failed: {e}")
-        else:
-            print(f"🔒 Tang: {self.tang_store.reason}")
-            print("🔒 Sealed data stays unavailable until the Tang server returns")
-            # Almost always a startup race rather than a missing server: on a
-            # cold boot this runs before wlan0 has associated, so the LAN is
-            # simply not there yet. Retrying in the background turns that into
-            # a few seconds of degraded operation instead of staying sealed
-            # until somebody restarts the service.
-            self._start_tang_unlock_retry()
-        
-        # Pre-rendered next-block images (ready before block arrives)
-        self._prerendered = {
-            'block_height': None,        # Expected next block height
-            'eink_img': None,            # Pre-rendered e-ink PIL Image
-            'web_img': None,             # Pre-rendered web PIL Image
-            'meme_path': None,           # Meme used in pre-render
-            'displayed_blocks': None,    # Info blocks shown
-            'readings': None,            # What it prints, see _shown_readings()
-            'mode_signature': None,      # Layout mode signature at pre-render time
-            'timestamp': 0,              # When pre-rendered
-            'lock': threading.Lock(),    # Prevent concurrent pre-renders
-        }
-        # Deferred disk persistence (batch writes instead of per-event)
-        self._disk_save_pending = False
-        self._last_disk_save_time = 0
-        
-        self.current_block_height = None
-        self.current_block_hash = None
-        self.current_meme_path = None  # Cache current meme for config-triggered regeneration
-        self.image_is_current = False
-
-        # Pushes a (fast, no-clear) e-ink refresh once startup finishes, even
-        # if the cached image is already current for the block — so a reboot
-        # or install.sh run visibly confirms the device came back up. Set on
-        # a real new boot, or when install.sh drops its marker file; a plain
-        # service restart on the same boot leaves this False.
-        self._pending_boot_refresh = False
-
-        # E-ink display tracking to prevent unnecessary updates
-        self.last_eink_block_height = None
-        self.last_eink_block_hash = None
-        
-        self.displayed_info_blocks = []  # List of block types shown: ['wallet', 'bitaxe', 'price']
-        self.displayed_bitaxe_data = None  # Cache Bitaxe data shown in current image
-        
-        # Lightning donation state: latest + history (most recent first)
-        self._donations_file = os.path.join("cache", "donations.json")
-        self._latest_donation = None   # {amount_sats, message, timestamp}
-        self._highest_donation = None  # donation with the highest amount_sats ever received
-        self._donation_history = []    # list of {amount_sats, message, timestamp}, newest first
-        # Block height at which the most-recent donation was received (used by "auto" display mode).
-        self._latest_donation_block_height = None
+        self._open_tang_store()
         self._load_donations()
-
-        # Persistent e-ink display worker (avoids ~10s Python startup per block)
-        self._display_worker = None           # subprocess.Popen, kept alive
-        self._display_worker_lock = threading.Lock()   # one display at a time; acquired non-blocking (see _display_on_epaper_async)
-        self._display_worker_results = queue.Queue()   # stdout reader → caller
-        self._last_display_error = None       # set on failure, cleared on success
-        self._consecutive_display_failures = 0  # reset on success; auto-disable only after DISPLAY_FAILURE_DISABLE_THRESHOLD in a row
-
-        self._dependency_health_issues = None  # list of {name, detail} or None
-
-        # Flag: an e-ink refresh was requested while the display was busy (e.g. donation during block update)
-        self._pending_eink_refresh = False
-
-        self.generation_lock = threading.Lock()
-        
-        self._block_processing_lock = threading.Lock()
-        
-        # Pre-cached data for fast image generation (refreshed in background)
-        self._precache = {
-            'price_data': None,
-            'bitaxe_data': None,
-            'fee_data': None,  # Fee recommendations cache
-            'block_height': None,  # Current block height cache
-            'network_data': None,  # Network hashrate, difficulty, timeAvg
-            'price_last_update': 0,
-            'bitaxe_last_update': 0,
-            'fee_last_update': 0,
-            'network_last_update': 0,
-            'last_price_value': None,  # Track last price to detect changes
-            'last_bitaxe_blocks': None,  # Track last Bitaxe blocks to detect changes
-            'last_fee_value': None,  # Track last fee to detect changes
-            'last_hashrate': None,  # Track last hashrate to detect changes
-            # Pre-selection for the next render (only used in prioritize_large_scaled_meme mode)
-            'next_meme_path': None,       # Pre-selected meme for the upcoming render
-            'selected_block_types': None, # Pre-selected info block types for that meme
-            'lock': threading.Lock()
-        }
-        
         self._load_cache_metadata()
-        
         self._setup_routes()
-
         self._setup_instant_startup()
 
-        # Register callbacks for configuration changes (done after all components are initialized)
+        # Last, when everything a callback uses exists.
         self.config_manager.add_change_callback(self._on_config_file_changed)
-        # On Windows, force config reload and callback notification after registering callbacks
         if os.name == 'nt':
             self.config_manager._reload_config_from_file()
             self.config_manager._notify_change_callbacks(self.config_manager.config)
         print("✅ mempaper application initialized successfully")
 
+    def _init_state(self):
+        """The state the mixins share, as it is before anything has been loaded."""
+        self.block_notification_subscribers = set()  # socket ids
+        self.mempool_api = None
+        self.block_monitor = None
 
-    @staticmethod
-    def _missing_apt_packages(pkgs):
-        """Which of `pkgs` dpkg does not currently have installed.
+        # The images on disk, for a restart and for the display worker.
+        self.current_image_path = "cache/current.png"
+        self.current_webp_image_path = "cache/current.webp"
+        self.current_eink_image_path = "cache/current_eink.png"
+        self.cache_metadata_path = "cache/cache.json"
+        self._disk_save_pending = False
+        self._last_disk_save_time = 0
 
-        Matching on '${Package}' alone was not enough: dpkg-query prints a name
-        for anything it knows about, including packages removed but not purged
-        ('deinstall ok config-files'), so a removed package read as present.
+        # What the current image shows.
+        self._cached_web_image_base64 = None  # data URI, ready to send
+        self.current_block_height = None
+        self.current_block_hash = None
+        self.current_meme_path = None
+        self.image_is_current = False
+        self.displayed_info_blocks = []
+        self.displayed_bitaxe_data = None
 
-        '${Status}' is three fields - want, error flag, state - and only the
-        third says whether the files are on disk. Matching the whole of
-        'install ok installed' therefore keyed on the want flag too, and
-        'apt-mark hold' sets that flag to 'hold': every held package read as
-        missing, which sent the installer after packages that were already
-        installed and could not be 'reinstalled' because they were held.
-        Match the state alone, and require 'ok' so a package needing repair
-        ('install reinstreq installed') is still reported.
+        # What the next one will show.
+        self._precache = empty_precache()
+        self._prerendered = empty_prerender()
+        self._prerender_choice = None
+        self.generation_lock = threading.Lock()
+        self._block_processing_lock = threading.Lock()
 
-        Returns [] when the query itself fails, so an unreadable dpkg database
-        does not trigger an install run on a guess.
-        """
-        pkgs = list(pkgs)
-        try:
-            result = subprocess.run(
-                ['dpkg-query', '-W', '-f=${Package} ${Status}\\n'] + pkgs,
-                capture_output=True, text=True, timeout=15
-            )
-        except (subprocess.SubprocessError, OSError):
-            return []
-        # Non-zero exit just means some name was unknown; the known ones are
-        # still on stdout, so the return code is deliberately not checked here.
-        installed = {
-            line.split(' ', 1)[0]
-            for line in (result.stdout or '').splitlines()
-            if line.endswith(' ok installed')
-        }
-        return [p for p in pkgs if p not in installed]
+        # The panel. The worker process is kept alive, as starting Python and
+        # the driver takes about 10 s on a Pi Zero.
+        self._display_worker = None
+        self._display_worker_lock = threading.Lock()  # one refresh at a time
+        self._display_worker_results = queue.Queue()
+        self._last_display_error = None
+        self._consecutive_display_failures = 0
+        self._pending_eink_refresh = False  # one was asked for while the panel was busy
+        self.last_eink_block_height = None
+        self.last_eink_block_hash = None
+        # Set on a new boot or after install.sh: the panel is then refreshed
+        # once even with a current image, to confirm that the device is up.
+        self._pending_boot_refresh = False
 
-    @staticmethod
-    def _drifted_pins(wanted):
-        """Which pinned packages are installed at a version other than the pin.
+        self._donations_file = os.path.join("cache", "donations.json")
+        self._latest_donation = None   # {amount_sats, message, timestamp}
+        self._highest_donation = None
+        self._donation_history = []    # newest first
+        self._latest_donation_block_height = None  # for the "auto" display mode
 
-        `wanted` is {name: version}. A package that is not installed at all is
-        not drift — the missing-package check owns that case, and reporting it
-        twice would print the same package on two lines.
+        self._last_emitted_bitaxe = {}  # {ip: {'best_diff': ..., 'online': ...}}
+        self._last_emitted_blocks = {}  # {address: count}
+        self._dependency_health_issues = None  # list of {name, detail}
 
-        Drift is not a rare state. It is what a device is in the moment a
-        release adds a pin to a package it already had, and what a full upgrade
-        would produce if a hold were ever lost. Nothing else notices it: a
-        pinned package at the wrong version is present, so every presence check
-        reports the device converged while the declaration says otherwise.
-        """
-        if not wanted:
-            return []
-        try:
-            result = subprocess.run(
-                ['dpkg-query', '-W', '-f=${Package} ${Status} ${Version}\\n'] + list(wanted),
-                capture_output=True, text=True, timeout=15
-            )
-        except (subprocess.SubprocessError, OSError):
-            return []
-        drifted = []
-        for line in (result.stdout or '').splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and parts[3] == 'installed':
-                name, version = parts[0], parts[4]
-                if name in wanted and version != wanted[name]:
-                    drifted.append(name)
-        # A pin the archive no longer offers cannot be reached, so calling it
-        # drift would send the startup check to the apt wrapper on every boot,
-        # for an install that fails the same way each time. The wrapper
-        # reports such pins itself whenever an update does run it. Judged
-        # against the local index: a pin newer than that index is skipped here
-        # too, and the updater - which refreshes the index - applies it.
-        return [n for n in drifted if MempaperApp._apt_offers(n, wanted[n])]
-
-    @staticmethod
-    def _apt_offers(name, version):
-        """Whether the local apt index has `version` of `name`. True when unsure."""
-        try:
-            result = subprocess.run(['apt-cache', 'madison', name],
-                                    capture_output=True, text=True, timeout=15)
-        except (subprocess.SubprocessError, OSError):
-            return True
-        offered = {cols[1].strip() for cols in
-                   (line.split('|') for line in (result.stdout or '').splitlines())
-                   if len(cols) >= 2}
-        return version in offered
-
-    def _run_dependency_health_check(self):
-        """Verify that all required apt and pip packages are installed.
-
-        Runs at startup in a background thread.  The check itself is fast
-        (dpkg-query for apt, pip list for pip); only triggers an install
-        when something is actually missing.
-        """
-        if os.name == 'nt':
-            return
-
-        project_dir = os.path.dirname(os.path.abspath(__file__))
-        self._check_apt_packages(project_dir)
-        self._check_pip_packages(project_dir)
-
-        # ── Compatibility checks ──
-        # An apt package can silently lose compatibility with a security update.
-        # These validate syntax only (nft --check, dnsmasq --test) — neither
-        # touches the live firewall ruleset or binds a socket, so they're safe
-        # to run on every boot regardless of hotspot/network state. Pillow/image
-        # encoding needs none: a fault there shows on the first render.
-        issues = [issue for issue in (self._check_nftables_syntax(),
-                                      self._check_dnsmasq_syntax()) if issue]
-        self._dependency_health_issues = issues or None
-
-    def _check_apt_packages(self, project_dir):
-        """Install any apt packages listed in apt-requirements.txt but missing."""
-        apt_req_file = os.path.join(project_dir, 'apt-requirements.txt')
-        if not os.path.exists(apt_req_file):
-            return
-        try:
-            # Names only. A declaration may carry a version pin
-            # ('tor=0.4.8.12-1'), and handing that whole string to
-            # dpkg-query asks about a package that does not exist — the
-            # pinned package would read as missing on every boot and send
-            # the installer after it forever.
-            from utils.apt_requirements import (package_names,
-                                                parse_apt_requirements,
-                                                pinned_versions)
-            _apt_entries = parse_apt_requirements(apt_req_file)
-            if not (apt_pkgs := package_names(_apt_entries)):
-                return
-
-            missing_apt = self._missing_apt_packages(apt_pkgs)
-            # A pinned package sitting at the wrong version is present,
-            # so the check above reports the device converged while a
-            # declaration is unsatisfied. The wrapper knows how to fix
-            # it; this only has to notice and call it.
-            drifted = self._drifted_pins(pinned_versions(_apt_entries))
-            if not missing_apt and not drifted:
-                print('✅ Dependency check: all apt packages present at declared versions')
-                return
-
-            if missing_apt:
-                print(f'📦 Dependency check: missing apt packages: {", ".join(missing_apt)}')
-            if drifted:
-                print(f'📌 Dependency check: pinned to another version: {", ".join(drifted)}')
-            self._reconcile_apt_packages(missing_apt, drifted, _apt_entries, project_dir)
-        except Exception as e:
-            print(f'⚠️ Dependency check (apt): {e}')
-
-    def _reconcile_apt_packages(self, missing_apt, drifted, apt_entries, project_dir):
-        """Run the scoped apt wrapper, then re-query to confirm it actually converged."""
-        from utils.apt_requirements import pinned_versions
-
-        subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], timeout=10, capture_output=True)
-        # Scoped wrapper (installs from apt-requirements.txt, no args accepted) —
-        # a raw 'apt-get install <pkgs>' isn't in sudoers and would hang on a
-        # password prompt, silently failing under capture_output.
-        wrapper = '/usr/local/bin/mempaper-apt-install'
-        if not os.path.exists(wrapper):
-            # Predates the wrapper, or the sudoers/wrapper set was never
-            # refreshed after an update. Nothing here can install without it.
-            # Absolute path, and a cd. Whoever reads this has to be logged in
-            # as an account that can sudo — the service user cannot, it is a
-            # system account with no password and no sudo-group membership —
-            # and install.sh *moves* the repo to the service user's home, so a
-            # relative path resolves nowhere from an admin's shell.
-            _user = os.environ.get('USER', 'mempaper')
-            print(f'⚠️ Dependency check: {wrapper} is missing — over SSH, run: '
-                  f'cd {project_dir} && sudo bash tools/install_permissions.sh {_user}')
-            return
-
-        # Through the mempaper-apt unit, and without a timeout: killing a slow
-        # reconcile would leave dpkg mid-transaction.
-        from utils.apt_run import run_apt_step
-        output = []
-        run_apt_step('reconcile', lambda line, header=False: output.append(line))
-        # Re-query rather than trusting the exit code, which does not tell a
-        # failed install (stale package index, one unavailable package aborting
-        # the whole batch, no sudoers entry) from a good one.
-        still_missing = self._missing_apt_packages(missing_apt)
-        still_drifted = self._drifted_pins(
-            {k: v for k, v in pinned_versions(apt_entries).items()
-             if k in drifted})
-        if not still_missing and not still_drifted:
-            _fixed = missing_apt + drifted
-            print(f'📦 Dependency check: reconciled {", ".join(_fixed)}')
-            return
-
-        if still_missing:
-            print('❌ Dependency check: still missing after install: '
-                  f'{", ".join(still_missing)}')
-        if still_drifted:
-            print('❌ Dependency check: could not pin: '
-                  f'{", ".join(still_drifted)} '
-                  '(is that version still in the archive?)')
-        for line in [l for l in output if l.strip()][-5:]:
-            print(f'   apt: {line}')
-
-    def _check_pip_packages(self, project_dir):
-        """Install any requirements.txt packages missing from the venv."""
-        requirements_file = os.path.join(project_dir, 'requirements.txt')
-        venv_pip = os.path.join(project_dir, '.venv', 'bin', 'pip')
-        if not os.path.exists(venv_pip) or not os.path.exists(requirements_file):
-            return
-        try:
-            installed_pip = self._installed_pip_versions(venv_pip)
-            missing_pip = self._missing_pip_packages(requirements_file, installed_pip)
-            if not missing_pip:
-                print('✅ Dependency check: all pip packages present')
-                return
-
-            print(f'📦 Dependency check: missing pip packages: {", ".join(missing_pip)}')
-            # A missing package with no wheel for this platform is a source
-            # build, which is what the swap file is kept for.
-            from utils.mounts import swap_for_build
-            with swap_for_build():
-                result = subprocess.run(
-                    [venv_pip, 'install', '--disable-pip-version-check'] + missing_pip,
-                    capture_output=True, timeout=600
-                )
-            if result.returncode == 0:
-                print('📦 Dependency check: pip packages installed — restart recommended')
-            else:
-                print('⚠️ Dependency check: pip install failed')
-        except Exception as e:
-            print(f'⚠️ Dependency check (pip): {e}')
-
-    def _installed_pip_versions(self, venv_pip):
-        """{normalised package name: version} for everything installed in the venv."""
-        # --disable-pip-version-check: without it, pip makes an HTTP call to
-        # PyPI to check for a newer pip release on nearly every invocation,
-        # even for this purely local package listing. Right after boot, while
-        # NetworkManager is still finishing DHCP/DNS, that call can't resolve
-        # and burns the full 30s timeout below for no reason — this is a
-        # local-only check and never needs the network at all.
-        result = subprocess.run(
-            [venv_pip, 'list', '--format=freeze', '--disable-pip-version-check'],
-            capture_output=True, text=True, timeout=30
+    def _init_block_monitor(self):
+        """Create the block monitor. It starts with the background startup."""
+        monitor = self.block_monitor = initialize_block_monitor(
+            self.config_manager,
+            self.on_new_block_received,
+            self.on_new_block_notification
         )
-        installed_pip = {}
-        if result.returncode == 0:
-            for line in result.stdout.strip().splitlines():
-                if '==' in line:
-                    name, ver = line.split('==', 1)
-                    installed_pip[name.lower().replace('-', '_')] = ver
-        return installed_pip
+        # A block found while the socket was down would otherwise wait for the
+        # pre-cache loop to notice.
+        monitor.on_reconnect = self._catch_up_after_reconnect
+        monitor.on_reward_found = lambda: self._emit_found_blocks(self.config)
+        # Only takes effect on an instance the user has confirmed is their own.
+        monitor.on_wallet_activity = self._on_wallet_activity
+        self._refresh_tracked_wallet_addresses()
 
-    def _missing_pip_packages(self, requirements_file, installed_pip):
-        """The requirement lines whose package is not installed in the venv."""
-        missing_pip = []
-        with open(requirements_file) as f:
-            for line in f:
-                line = line.split('#')[0].strip()
-                if not line:
-                    continue
-                pkg_name = line.split('==')[0].split('>=')[0].split('[')[0].strip().lower().replace('-', '_')
-                if pkg_name and pkg_name not in installed_pip:
-                    missing_pip.append(line)
-        return missing_pip
-
-    def _check_nftables_syntax(self):
-        """Syntax-check a throwaway nftables ruleset. Returns an issue dict, or None if OK."""
-        try:
-            ruleset = (
-                'table inet mempaper_healthcheck {\n'
-                '    chain input {\n'
-                '        type filter hook input priority 0;\n'
-                '        iifname "lo" accept\n'
-                '    }\n'
-                '}\n'
-            )
-            r = subprocess.run(
-                ['sudo', 'nft', '-c', '-f', '-'],
-                input=ruleset, capture_output=True, text=True, timeout=5
-            )
-            if r.returncode != 0:
-                detail = r.stderr.strip()[:200]
-                print(f'⚠️ Dependency check: nftables rule syntax check failed: {detail}')
-                return {'name': 'nftables rule syntax', 'detail': detail}
-            print('✅ Dependency check: nftables rule syntax OK')
-            return None
-        except Exception as e:
-            print(f'⚠️ Dependency check (nft): {e}')
-            return {'name': 'nftables rule syntax', 'detail': str(e)}
-
-    def _check_dnsmasq_syntax(self):
-        """Syntax-check a throwaway dnsmasq config. Returns an issue dict, or None if OK."""
-        try:
-            import tempfile
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.conf', delete=False) as tf:
-                tf.write('interface=lo\nbind-dynamic\ndhcp-range=10.255.255.10,10.255.255.100,12h\n')
-                tmp_path = tf.name
-            try:
-                r = subprocess.run(
-                    ['dnsmasq', '--test', f'--conf-file={tmp_path}'],
-                    capture_output=True, timeout=5
-                )
-            finally:
-                os.remove(tmp_path)
-            if r.returncode != 0:
-                detail = r.stderr.decode(errors='replace').strip()[:200]
-                print(f'⚠️ Dependency check: dnsmasq config syntax check failed: {detail}')
-                return {'name': 'dnsmasq config syntax', 'detail': detail}
-            print('✅ Dependency check: dnsmasq config syntax OK')
-            return None
-        except Exception as e:
-            print(f'⚠️ Dependency check (dnsmasq): {e}')
-            return {'name': 'dnsmasq config syntax', 'detail': str(e)}
-
-
-    def _get_prerender_mode_signature(self):
-        """Return the pre-render compatibility signature for layout-sensitive settings."""
-        return {
-            "prioritize_large_scaled_meme": bool(self.config.get("prioritize_large_scaled_meme", False)),
-            # OPSec decides which of two unrelated pictures the e-ink half of a
-            # pre-render holds: the dashboard, or a cover photo carrying no
-            # block data at all. Neither can be turned into the other, so a
-            # pre-render is only usable under the setting it was drawn for.
-            "opsec_mode_enabled": bool(self.config.get("opsec_mode_enabled", False)),
-        }
-    
     def _init_api_clients(self):
+        """(Re)create the mempool client from the current config."""
         tor_recovery.set_auto_restart(self.config.get("tor_auto_restart", True))
+        first = self.mempool_api is None
         self.mempool_api = MempoolAPI.from_config(self.config)
-
-        if not hasattr(self, '_api_clients_initialized'):
-            print(f"🌐 Mempool API: {self.mempool_api.base_url}")
-            if self.mempool_api.proxies:
-                print(f"🧅 Mempool traffic routed via Tor "
-                      f"({self.config.get('tor_socks_host', '127.0.0.1')}:"
-                      f"{self.config.get('tor_socks_port', 9050)})")
-            self._api_clients_initialized = True
+        if not first:
+            return
+        print(f"🌐 Mempool API: {self.mempool_api.base_url}")
+        if self.mempool_api.proxies:
+            print(f"🧅 Mempool traffic routed via Tor "
+                  f"({self.config.get('tor_socks_host', '127.0.0.1')}:"
+                  f"{self.config.get('tor_socks_port', 9050)})")
 
     def _catch_up_after_reconnect(self):
-        """Ask the chain what it is at, now that the block socket is back.
-
-        The comparison and the recovery are the ones the pre-cache loop already
-        uses when it notices a stall; this only brings the question forward to
-        the moment the connection returns, instead of waiting for the next
-        cycle. Nothing happens when the height is unchanged, which is the
-        ordinary case for a reconnect that took a couple of seconds.
-        """
+        """Ask the chain what it is at, now that the block socket is back."""
         try:
             tip = self.mempool_api.get_tip_height()
         except Exception as e:
@@ -958,1143 +407,63 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
         if tip:
             self._check_for_missed_block(tip)
 
-    # ── Multi-power-cycle factory reset detection ─────────────────────────────
-    BOOT_TIMESTAMPS_PATH = os.path.join('cache', 'boot_timestamps.json')
-    POWER_CYCLE_RESET_THRESHOLD = 3   # number of boots within the window
-    POWER_CYCLE_RESET_WINDOW = 900    # seconds (15 minutes — 3 cycles × ~3.5 min + 4th boot)
-    # One-shot marker: the app's own /api/system/reboot handler writes this right
-    # before calling `systemctl reboot`. An authenticated, intentional reboot from
-    # the web UI should never count toward the panic-recovery counter below —
-    # that mechanism exists for someone who's locked out with no access except
-    # the power cord, not for routine reboots via a button someone is already
-    # logged in to click. Without this, a handful of ordinary UI reboots within
-    # 15 minutes can trigger an unwanted full factory reset.
-    GRACEFUL_REBOOT_MARKER_PATH = os.path.join('cache', 'graceful_reboot_pending')
-
-
-    def _setup_instant_startup(self):
-        """
-        Setup instant startup mode:
-        1. Check for power-cycle factory reset
-        2. Load cached/default image immediately
-        3. Start heavy operations in background
-        4. Update interface when ready
-        """
-
-        # Consume the install.sh boot-refresh marker before the power-cycle
-        # check below, so a factory reset (which already pushes the delivery
-        # image itself) always wins if both happen to coincide.
-        self._check_boot_refresh_marker()
-
-        # Check for multi-power-cycle reset FIRST (before anything else).
-        # If triggered, run synchronously so WiFi profiles are deleted BEFORE
-        # the WiFi check thread tries to connect to them.
-        factory_reset_triggered = False
-        # Only on Linux/Pi, not Windows dev
-        if os.name != 'nt' and self._check_power_cycle_reset():
-            factory_reset_triggered = True
-            self._execute_factory_reset()
-            # The delivery-image push above already covers it — don't let
-            # the boot-refresh logic in _run_background_startup() re-push
-            # the stale dashboard image over it.
-            self._pending_boot_refresh = False
-
-        has_cached_image = (os.path.exists(self.current_image_path) and
-                           os.path.exists(self.current_eink_image_path))
-
-        if has_cached_image and not factory_reset_triggered:
-            cache_age = (time.time() - os.path.getmtime(self.current_image_path)) / 60
-            print(f"💾 Found cached image (age: {cache_age:.1f} minutes)")
-            # Image metadata already loaded in _load_cache_metadata()
-        else:
-            print("💾 No cached image found - will create placeholder")
-            self._create_placeholder_image()
-
-        # With no saved Wi-Fi there is no route anywhere, so nothing the
-        # background startup is about to request can succeed. Close the gate
-        # before it starts, so those requests fail at once instead of each
-        # waiting out a Tor timeout while the hotspot is being brought up.
-        if os.name != 'nt':
-            try:
-                if self._is_setup_mode_enabled():
-                    network_gate.set_offline(True, 'setup mode')
-                elif self._has_saved_wifi_connections_on_disk() is False:
-                    network_gate.set_offline(True, 'no saved Wi-Fi')
-            except Exception as e:
-                print(f'⚠️ Could not determine network state at startup: {e}')
-
-        # Start Wi-Fi check immediately in a separate thread so the hotspot
-        # comes up as fast as possible (critical for first-boot / delivery reset).
-        def _startup_wifi_check_wrapper():
-            # Signals _startup_wifi_check_done regardless of how this exits, so
-            # the recovery monitor's startup grace (below) can end as soon as
-            # this finishes instead of always waiting the full fixed timeout.
-            try:
-                self._startup_wifi_check()
-            finally:
-                self._startup_wifi_check_done.set()
-        threading.Thread(target=_startup_wifi_check_wrapper, daemon=True).start()
-
-        # Start remaining background processing after a minimal delay
-        background_delay = self.config.get("background_processing_delay", 0.5)
-        threading.Timer(background_delay, self._run_background_startup).start()
-        print("🌐 Website is now ready!")
-
-    def _create_placeholder_image(self):
-        """Create a simple placeholder image for instant startup."""
-        try:
-            from PIL import Image, ImageDraw, ImageFont
-
-            # Portrait canvas: the shorter side of the panel is the width.
-            display_w = self.config.get("display_width", 800)
-            display_h = self.config.get("display_height", 480)
-            width, height = min(display_w, display_h), max(display_w, display_h)
-            is_dark_mode = self.config.get("color_mode_dark", False)
-            bg_color = (46, 50, 78) if is_dark_mode else (255, 255, 255)  # Dark: #2e324e, Light: white
-            text_color = (255, 255, 255) if is_dark_mode else (0, 0, 0)  # White text for dark, black for light
-
-            img = Image.new('RGB', (width, height), color=bg_color)
-            draw = ImageDraw.Draw(img)
-
-            # Try to use the configured font, fallback to default
-            try:
-                font_path = self.config.get("font_bold", "static/fonts/Roboto-Bold.ttf")
-                medium_font = ImageFont.truetype(font_path, 32)
-                small_font = ImageFont.truetype(font_path, 24)
-            except Exception:
-                medium_font = ImageFont.load_default()
-                small_font = ImageFont.load_default()
-
-            title = "mempaper"
-            bbox = draw.textbbox((0, 0), title, font=medium_font)
-            title_width = bbox[2] - bbox[0]
-            title_x = (width - title_width) // 2
-            title_y = 120
-            draw.text((title_x, title_y), title, fill=text_color, font=medium_font)
-
-            loading_msg = self.translations.get("loading_bitcoin_data", "Loading Bitcoin data...")
-            bbox = draw.textbbox((0, 0), loading_msg, font=small_font)
-            loading_width = bbox[2] - bbox[0]
-            loading_x = (width - loading_width) // 2
-            loading_y = title_y + 60
-            gray_text = (160, 160, 160) if is_dark_mode else (128, 128, 128)
-            draw.text((loading_x, loading_y), loading_msg, fill=gray_text, font=small_font)
-
-            # Draw progress dots (ASCII-safe)
-            progress_msg = ". . . ."
-            bbox = draw.textbbox((0, 0), progress_msg, font=small_font)
-            progress_width = bbox[2] - bbox[0]
-            progress_x = (width - progress_width) // 2
-            progress_y = loading_y + 40
-            draw.text((progress_x, progress_y), progress_msg, fill='#f7931a', font=small_font)
-
-            bottom_msg = "Website ready • Background processing in progress"
-            bbox = draw.textbbox((0, 0), bottom_msg, font=small_font)
-            bottom_width = bbox[2] - bbox[0]
-            bottom_x = (width - bottom_width) // 2
-            bottom_y = height - 80
-            bottom_gray = (140, 140, 140) if is_dark_mode else (102, 102, 102)
-            draw.text((bottom_x, bottom_y), bottom_msg, fill=bottom_gray, font=small_font)
-
-            self._publish_web_image(img)
-            self._write_eink_image(img)
-
-            print("💾 Created informative placeholder images for instant startup")
-
-            self.image_is_current = False
-            self.current_block_height = None
-            self.current_block_hash = None
-
-        except Exception as e:
-            print(f"⚠️ Failed to create placeholder image: {e}")
-
-    def _verify_block_height_once_online(self):
-        """One-shot re-check of the current chain tip, run once the startup
-        Wi-Fi check has resolved
-        """
-        self._startup_wifi_check_done.wait(timeout=90)
-        try:
-            block_info = self.mempool_api.get_current_block_info()
-            _fb = self.mempool_api.fallback_data
-            if (block_info.get('block_height') == _fb['block_height']
-                    and block_info.get('block_hash') == _fb['block_hash']):
-                print("⚠️ [STARTUP] Post-connectivity block check: mempool still unreachable — "
-                      "the real-time websocket will catch up whenever the next block arrives")
-                return
-
-            current_bh = str(block_info.get('block_height', ''))
-            cached_bh = str(self.current_block_height) if self.current_block_height is not None else None
-            if cached_bh and current_bh and cached_bh != current_bh:
-                print(f"⚙️ [STARTUP] Post-connectivity check: block changed {cached_bh} -> {current_bh} — catching up")
-                self.current_block_height = block_info.get('block_height')
-                self.current_block_hash = block_info.get('block_hash')
-                self.image_is_current = False
-                self._generate_new_image(
-                    self.current_block_height,
-                    self.current_block_hash,
-                    use_new_meme=True
-                )
-        except Exception as e:
-            print(f"⚠️ [STARTUP] Post-connectivity block check failed: {e}")
-
-    def _run_background_startup(self):
-        """Run heavy startup operations in background."""
-        try:
-            print("⚙️ Starting background initialization...")
-
-            # Verify all dependencies are present (fast check, installs only if missing).
-            threading.Thread(target=self._run_dependency_health_check, name='dep-health-check', daemon=True).start()
-
-            # Wi-Fi check already started in _setup_instant_startup() thread.
-            # Start Wi-Fi recovery monitor early so network failures can self-heal.
-            self._start_wifi_recovery_monitor()
-
-            # Start deferred init tasks that were moved out of __init__ to
-            # reduce boot time (network calls, CPU-heavy threads).
-            self._start_webhook_site_listener()
-            self._start_precache_updater()
-            self._start_nostr_fetcher()
-            remove_retired_entries()
-
-            # Check block height now (moved from __init__ to avoid 10s+ timeout when offline)
-            needs_post_connectivity_recheck = self._reconcile_block_height_at_startup()
-
-            # Sync cache to current blockchain height (important for recovery after downtime)
-            if self.block_monitor:
-                try:
-                    self.block_monitor.sync_cache_to_current()
-                except Exception as e:
-                    print(f"⚠️ Cache sync failed: {e}")
-
-            skip_block_monitoring = self.config.get("skip_block_monitoring_on_startup", False)
-            if not skip_block_monitoring:
-                self.block_monitor.start_monitoring()
-                block_table_addresses = self.config.get("block_reward_addresses_table", [])
-                total_addresses = len(block_table_addresses)
-                if total_addresses > 0:
-                    print(f"👁️ Block reward monitoring started for {total_addresses} addresses")
-
-            self._refresh_display_after_startup()
-
-            # The check above couldn't verify the real chain tip
-            if needs_post_connectivity_recheck:
-                threading.Thread(
-                    target=self._verify_block_height_once_online,
-                    daemon=True,
-                    name='startup-block-verify'
-                ).start()
-
-            # Has the version ready for the settings page after an update.
-            try:
-                installed_version()
-            except Exception as e:
-                print(f"⚠️ Could not determine the installed version: {e}")
-
-            print("✅ Background initialization completed!")
-
-        except Exception as e:
-            print(f"⚠️ Background initialization failed: {e}")
-            if hasattr(self, 'socketio') and self.socketio:
-                self.socketio.emit('background_error', {
-                    'message': f'Background processing failed: {e}',
-                    'timestamp': time.time()
-                })
-
-    def _reconcile_block_height_at_startup(self):
-        """Compare the cached block against the chain tip. Returns True if a recheck is owed."""
-        try:
-            block_info = self.mempool_api.get_current_block_info()
-            current_bh = str(block_info.get('block_height', ''))
-            cached_bh = str(self.current_block_height) if self.current_block_height is not None else None
-
-            # get_current_block_info() falls back to a sentinel (height 0 + the
-            # genesis hash) on network failure instead of raising. Several other
-            # startup tasks (webhook relay, precache, wallet scan) fire concurrent
-            # requests to the same mempool host in this same window, so a single
-            # timeout here is common — treating the sentinel as a real "block 0"
-            # would look like "the block changed" and force an unnecessary
-            # regenerate + e-ink push on every restart, not just real block changes.
-            _fb = self.mempool_api.fallback_data
-            if (block_info.get('block_height') == _fb['block_height']
-                    and block_info.get('block_hash') == _fb['block_hash']):
-                print("⚠️ [STARTUP] Could not verify current block (mempool API unreachable) — keeping cached image")
-                if cached_bh:
-                    self.image_is_current = True
-                return True
-            if cached_bh and current_bh and cached_bh != current_bh:
-                print(f"⚙️ [STARTUP] Block changed since last run: {cached_bh} -> {current_bh}")
-                self.current_block_height = block_info.get('block_height')
-                self.current_block_hash = block_info.get('block_hash')
-                self.image_is_current = False
-            elif cached_bh and current_bh:
-                print(f"[STARTUP] Block unchanged: {current_bh} - cache is valid")
-                self.image_is_current = True
-            elif not cached_bh and current_bh:
-                # No prior cache at all (fresh install / factory reset) — bootstrap
-                # from the current chain tip instead of leaving current_block_height
-                # unset. Otherwise the "regenerate real image" branch below never
-                # fires (it requires current_block_height), and the only thing that
-                # reaches the e-ink display is the text-only startup placeholder,
-                # wasting a refresh cycle before the real dashboard image is ready.
-                print(f"⚙️ [STARTUP] No prior cache — bootstrapping from current block {current_bh}")
-                self.current_block_height = block_info.get('block_height')
-                self.current_block_hash = block_info.get('block_hash')
-                self.image_is_current = False
-            return False
-        except Exception as e:
-            print(f"[STARTUP] Failed to check current block: {e}")
-            self.image_is_current = False
-            return True
-
-    def _refresh_display_after_startup(self):
-        """Regenerate a stale image, or push the one-shot boot refresh if it is already current."""
-        # If blocks were missed during downtime, regenerate now that APIs are warmed up
-        if not self.image_is_current and self.current_block_height and self.current_block_hash:
-            print(f"⚙️ Image outdated at startup — regenerating for block {self.current_block_height}...")
-            self._generate_new_image(
-                self.current_block_height,
-                self.current_block_hash,
-                use_new_meme=True
-            )
-        elif (self._pending_boot_refresh
-              and not self._onboarding_connected_active
-              and os.path.exists(self.current_eink_image_path)
-              # A start in the error state spends its first retry here, so a
-              # reboot brings a recovered panel back straight away.
-              and (self.e_ink_enabled or self._retry_display_in_error())):
-            # Cached image is already current for this block, but we still
-            # owe the user a refresh push to confirm the device came back
-            # up after a reboot or a fresh install.
-            print("🔄 Pushing fast e-ink refresh after reboot/install...")
-            self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
-
-        self._pending_boot_refresh = False  # consumed — one-shot per boot/install
-
-
-    def _extract_wallet_addresses_from_config(self, config):
-        """
-        Extract all wallet addresses from configuration.
-        
-        Args:
-            config: Configuration dictionary
-            
-        Returns:
-            Set of addresses and XPUB keys
-        """
-        wallet_addresses = set()
-
-        # Get wallet balance addresses from modern table format (primary and only source)
-        wallet_table = config.get("wallet_balance_addresses_with_comments", [])
-        for entry in wallet_table:
-            if isinstance(entry, dict):
-                if address := entry.get("address", ""):
-                    wallet_addresses.add(address.strip())
-            elif isinstance(entry, str):
-                wallet_addresses.add(entry.strip())
-
-        return wallet_addresses
-    
-    def _cleanup_removed_wallet_caches(self, old_config, new_config):
-        """
-        Clean up cache entries for wallet addresses that were removed from configuration.
-        
-        Args:
-            old_config: Previous configuration
-            new_config: New configuration
-        """
-        try:
-            old_addresses = self._extract_wallet_addresses_from_config(old_config)
-            new_addresses = self._extract_wallet_addresses_from_config(new_config)
-
-            removed_addresses = old_addresses - new_addresses
-
-            if not removed_addresses:
-                return
-
-            print(f"🧹 Cleaning up cache for {len(removed_addresses)} removed wallet address(es)")
-
-            async_cache_cleared = self._clear_async_wallet_cache(removed_addresses)
-
-            # 2. Drop the monitoring state kept per extended key
-            wallet_api = self.image_renderer.wallet_api
-            monitoring_cleared = wallet_api.forget_optimized_balances(removed_addresses)
-
-            cleared = [name for name, done in (("address cache", async_cache_cleared),
-                                               ("balance monitoring", monitoring_cleared)) if done]
-            if cleared:
-                print(f"✅ Cache cleanup completed for removed addresses ({', '.join(cleared)} cleared)")
-            else:
-                print("⚠️ No cache entries found for removed addresses (cache may already be clean)")
-
-        except Exception as e:
-            print(f"❌ Failed to cleanup removed wallet caches: {e}")
-
-    def _clear_async_wallet_cache(self, removed_addresses):
-        """Clear the async address cache for removed addresses. Returns True if anything was cleared."""
-        cleared = False
-        try:
-            from managers.config_observer import get_async_cache_manager
-            async_cache = get_async_cache_manager()
-
-            for address in removed_addresses:
-                print(f"   🗑️ Cleaning cache for: {BitcoinPrivacyMasker.mask_address(address)}")
-                async_cache.invalidate_cache(address[:20])
-                cleared = True
-        except ImportError:
-            print("   ⚠️ Async cache manager not available - skipping async cache cleanup")
-        except Exception as e:
-            print(f"   ⚠️ Error during async cache cleanup: {e}")
-        return cleared
-
-    def _reinitialize_after_config_change(self, old_config=None):
-        """Reinitialize components after configuration changes."""
-        lang = self.config.get("language", "en")
-        self.translations = translations.get(lang, translations["en"])
-
-        # Update e-ink display state. Only a change of the operator's switch
-        # touches the error state: saving other settings leaves it, and its
-        # once-per-block retry, as they are.
-        was_switched_on = getattr(self, '_display_switch', True)
-        self._display_switch = self.config.get("e-ink-display-connected", True)
-        if self._display_switch != was_switched_on:
-            # Either way the slate is clean. Switched on, the display starts
-            # out enabled, with three failures before it would enter the error
-            # state. Switched off - from enabled or from error - it is off
-            # completely: no refreshes, no retries, and the panel keeps the
-            # last image it was given.
-            self._last_display_error = None
-            self._consecutive_display_failures = 0
-            self._set_display_fault(None)
-            if not self._display_switch:
-                print("🖥️ e-Paper display switched off — releasing the panel")
-
-                def _release_panel():
-                    # Wait for an in-flight push rather than cutting it off,
-                    # then let the worker's exit handler free the GPIO lines.
-                    with self._display_worker_lock:
-                        self._kill_display_worker(self._display_worker)
-
-                threading.Thread(target=_release_panel, daemon=True).start()
-        else:
-            self.e_ink_enabled = bool(self._display_switch
-                                      and not getattr(self, '_display_fault', None))
-
-        # Restart the persistent display worker if the display type changed - the
-        # worker reads config once at its startup (see lib/display_worker.py) and
-        # would otherwise keep driving the panel with the previous device's driver
-        # until the next service restart.
-        if old_config and old_config.get('omni_device_name') != self.config.get('omni_device_name'):
-            print("🖥️ Display type changed — restarting display worker with new driver")
-
-            def _restart_worker():
-                # Wait for any in-flight push to finish rather than killing mid-refresh.
-                with self._display_worker_lock:
-                    self._kill_display_worker(self._display_worker)
-                # Next _display_on_epaper_async call starts a fresh worker with new config.
-
-            threading.Thread(target=_restart_worker, daemon=True).start()
-        
-        # A setting that alters the image has already had its renderer built by
-        # _on_config_change. Building one loads fonts and opens HTTP sessions,
-        # so it is only done for settings that path leaves alone.
-        if self.image_renderer.config != self.config:
-            self.image_renderer = ImageRenderer(self.config, self.translations)
-
-        self._init_api_clients()
-
-    def _on_config_file_changed(self, _new_config=None):
-        """Handle configuration file changes (external edits)."""
-        print("📝 Configuration file changed externally - reloading...")
-        
-        # Taken first: _on_config_change adopts the new config, and everything
-        # after it still has to compare against the one being replaced.
-        old_config = dict(self.config)
-        # A snapshot, not the manager's own dict: that one is edited in place, and
-        # a renderer holding it could not be told apart from an up-to-date one.
-        self._on_config_change(self.config_manager.get_current_config())
-
-        self.config = self.config_manager.get_current_config()
-        self.auth_manager.config = self.config
-
-        # Clean up cache for removed wallet addresses before reinitializing
-        self._cleanup_removed_wallet_caches(old_config, self.config)
-        
-        self._reinitialize_after_config_change(old_config)
-        
-        try:
-            if self.socketio:
-                self.socketio.emit('config_reloaded', {
-                    'message': 'Configuration reloaded from file',
-                    'timestamp': int(time.time() * 1000)
-                })
-                print("📡 Web clients notified of configuration reload")
-            else:
-                print("⚙️ SocketIO disabled - skipping web client notification")
-        except Exception as e:
-            print(f"⚠️ Failed to notify web clients: {e}")
-    
     def _background_image_generation(self, force_eink=False, use_cached_block=False, force_new_meme=False):
-        """Generate image in background thread.
+        """Bring the image up to date, unless another thread is at it.
 
         Args:
-            force_eink: When True, the e-ink display is refreshed even if the
-                        block height hasn't changed (e.g. after a donation arrives).
-            use_cached_block: When True, skip the mempool API call and use the
-                              already-cached block height/hash (saves ~5 s for
-                              events like donations where the block hasn't changed).
-            force_new_meme: When True, always pick a new random meme even if the
-                            block height hasn't changed (e.g. after a donation arrives).
+            force_eink: Refresh the panel even if it shows this block already.
+            use_cached_block: Draw the known block instead of asking for the
+                              chain tip, which takes about 5 s. For events that
+                              are not about a block, such as a donation.
+            force_new_meme: Pick another meme even for the same block.
         """
-        # Use lock to prevent concurrent generation
         if not self.generation_lock.acquire(blocking=False):
             print("⚙️ Image generation already in progress, skipping")
             return
-
         try:
             print("⚙️ Starting background image generation...")
+            height, block_hash = self.current_block_height, self.current_block_hash
+            if not (use_cached_block and height and block_hash):
+                tip = self.mempool_api.get_current_block_info()
+                height, block_hash = tip['block_height'], tip['block_hash']
 
-            if use_cached_block and self.current_block_height and self.current_block_hash:
-                block_info = {
-                    'block_height': self.current_block_height,
-                    'block_hash':   self.current_block_hash,
-                }
-            else:
-                block_info = self.mempool_api.get_current_block_info()
-
-            # Check if we already have this block
-            if (self.current_block_height == block_info['block_height'] and
-                self.current_block_hash == block_info['block_hash'] and
-                self.image_is_current):
+            new_block = self.current_block_height != height
+            if not new_block and self.current_block_hash == block_hash and self.image_is_current:
                 return
-
-            # Use new meme if block height changed OR explicitly requested (e.g. donation)
-            use_new_meme = force_new_meme or (self.current_block_height != block_info['block_height'])
-
-            self._generate_new_image(
-                block_info['block_height'],
-                block_info['block_hash'],
-                skip_epaper=False,  # Allow e-Paper update in background
-                use_new_meme=use_new_meme,
-                force_eink=force_eink
-            )
-            
+            self._generate_new_image(height, block_hash, use_new_meme=force_new_meme or new_block,
+                                     force_eink=force_eink)
             self._emit_new_image()
         except Exception as e:
             print(f"❌ Background image generation failed: {e}")
         finally:
             self.generation_lock.release()
-    
-    def _generate_placeholder_image(self):
-        """Generate a simple placeholder image quickly."""
-        from PIL import Image, ImageDraw, ImageFont
 
-        width, height = 480, 800
-
-        img = Image.new('RGB', (width, height), color='#667eea')
-        draw = ImageDraw.Draw(img)
-
-        try:
-            font = ImageFont.truetype(self.config.get("font_bold", "static/fonts/Roboto-Bold.ttf"), 48)
-        except Exception:
-            font = ImageFont.load_default()
-
-        text = "Loading Dashboard..."
-        bbox = draw.textbbox((0, 0), text, font=font)
-        text_width = bbox[2] - bbox[0]
-        text_height = bbox[3] - bbox[1]
-
-        x = (width - text_width) // 2
-        y = (height - text_height) // 2
-
-        draw.text((x, y), text, fill='white', font=font)
-
-        return img
-    
-    
-    def _on_config_change(self, new_config):
-        """
-        Handle configuration changes that affect image rendering.
-        Triggers immediate image regeneration with cached meme for visual settings.
-        """
-        print("🔧 Configuration change detected, checking if image refresh needed...")
-
-        old_config = self.config
-
-        if old_config.get("webhook_relay_ws_url") != new_config.get("webhook_relay_ws_url"):
-            print("⚡ webhook relay URL changed — restarting listener")
-            self._restart_webhook_site_listener()
-
-        opsec_toggled = old_config.get('opsec_mode_enabled') != new_config.get('opsec_mode_enabled')
-        prioritize_layout_toggled = (
-            old_config.get('prioritize_large_scaled_meme') != new_config.get('prioritize_large_scaled_meme')
-        )
-
-        if changed_settings := self._image_affecting_changes(old_config, new_config):
-            print(f"⚙️ Settings changed ({', '.join(changed_settings)}) — triggering image refresh")
-            self._apply_config_image_refresh(new_config, changed_settings, prioritize_layout_toggled)
-        elif opsec_toggled:
-            # OPSec mode changed but nothing else — fast path: only update e-ink display,
-            # web image stays unchanged (data hasn't changed, no block update).
-            opsec_enabled = new_config.get('opsec_mode_enabled', False)
-            print(f"🔒 OPSec mode {'enabled' if opsec_enabled else 'disabled'} — refreshing e-ink only...")
-            self.config = new_config
-            self.image_renderer = ImageRenderer(self.config, self.translations)
-            # The waiting pre-render shows the other mode. Dropping it here,
-            # rather than leaving the next block to notice the mismatch, keeps
-            # the full re-render off the moment the block lands.
-            self._invalidate_prerender()
-            threading.Thread(
-                target=self._refresh_eink_for_opsec_toggle,
-                args=(opsec_enabled,),
-                daemon=True
-            ).start()
-        else:
-            # Update config reference even if no image refresh needed
-            self.config = new_config
-            print("📝 Configuration updated (no image refresh required)")
-
-        # Check for block reward address changes (independent of image refresh).
-        # Runs in a background thread: scanning new addresses involves mempool API
-        # calls that can take many seconds per address and must not block the HTTP response.
-        threading.Thread(
-            target=self._check_block_reward_address_changes,
-            args=(old_config, new_config),
-            daemon=True,
-        ).start()
-
-        # Reschedule auto-update timer in case the schedule settings changed.
-        if hasattr(self, '_reschedule_auto_update'):
-            self._reschedule_auto_update()
-
-        if any(old_config.get(k) != new_config.get(k) for k in NOSTR_FETCH_KEYS):
-            self.trigger_nostr_fetch()
-
-        # Which image sources are on is read at pick time, so it needs no
-        # redraw - but a renderer that was not rebuilt above still holds the
-        # old config, and a meme pre-selected for the next block may come from
-        # the source that was just switched off.
-        _source_keys = ('memes_enabled', 'nostr_enabled', 'nostr_card_theme')
-        if any(old_config.get(k) != new_config.get(k) for k in _source_keys):
-            for k in _source_keys:
-                self.image_renderer.config[k] = new_config.get(k)
-            with self._precache['lock']:
-                self._precache['next_meme_path'] = None
-                self._precache['selected_block_types'] = None
-            self._prerender_choice = None
-
-    def _image_affecting_changes(self, old_config, new_config):
-        """The settings that changed and actually alter what gets drawn."""
-        # Define settings that affect image rendering and require full regeneration
-        image_affecting_settings = {
-            # Hardware settings
-            'display_width', 'display_height', 'e-ink-display-connected',
-            'omni_device_name', 'block_height_area',
-
-            # Meme layout settings
-            'prioritize_large_scaled_meme',
-
-            # Block visibility / content settings
-            'show_btc_price_block', 'btc_price_currency',
-            'show_bitaxe_block',
-            'show_wallet_balances_block', 'wallet_balance_unit', 'wallet_balance_currency',
-
-            # Design settings (colors, fonts)
-            'font_regular', 'font_bold', 'color_mode_dark',
-
-            # Price/time display settings
-            'moscow_time_unit',
-
-            # Holiday settings
-            'hide_holiday_if_large_meme',
-
-            # E-ink display settings
-            'eink_dark_mode',
-
-            # General settings that affect display. number_format repunctuates
-            # every figure drawn — block height, fee, hashrate, balances — so it
-            # is unconditional, like the language.
-            'language', 'number_format',
-
-            # Mempool fee settings
-            'fee_parameter',
-
-            # Donation display settings
-            'show_donation_block', 'donation_display_mode',
-        }
-
-        def changed(setting):
-            # A value that is gone was a default filled in at runtime and not
-            # stored in config.json, rather than a change by the user.
-            old_value, new_value = old_config.get(setting), new_config.get(setting)
-            return old_value != new_value and (old_value is None or new_value is not None)
-
-        # Color settings: only trigger refresh when the affected block is currently displayed.
-        # 'always'  → date text and hash frame, always visible
-        # 'holiday' → hash frame + holiday text, only when today is a BTC holiday
-        # <block>   → only when that block name is in self.displayed_info_blocks
-        color_affecting_settings = {
-            'color_date_start_light': 'always', 'color_date_end_light': 'always',
-            'color_date_start_dark':  'always', 'color_date_end_dark':  'always',
-            'color_holiday_start_light': 'holiday', 'color_holiday_end_light': 'holiday',
-            'color_holiday_start_dark':  'holiday', 'color_holiday_end_dark':  'holiday',
-            'color_btc_price_light':  'price',   'color_btc_price_dark':   'price',
-            'color_countdown_light':  'countdown','color_countdown_dark':   'countdown',
-            'color_halving_light':    'halving',  'color_halving_dark':     'halving',
-            'color_network_light':    'network',  'color_network_dark':     'network',
-            'color_difficulty_light': 'difficulty','color_difficulty_dark':  'difficulty',
-            'color_bitaxe_stats_light':'bitaxe',  'color_bitaxe_stats_dark':'bitaxe',
-            'color_wallets_light':    'wallet',   'color_wallets_dark':     'wallet',
-            'color_donation_light':   'donation', 'color_donation_dark':    'donation',
-            # The block height is part of the hash frame, drawn on every render.
-            'color_block_height_light': 'always', 'color_block_height_dark': 'always',
-        }
-        visible = {'always', *(getattr(self, 'displayed_info_blocks', None) or [])}
-        if self.image_renderer.get_today_btc_holiday():
-            visible.add('holiday')
-        return ([s for s in image_affecting_settings if changed(s)]
-                + [s for s, where in color_affecting_settings.items() if where in visible and changed(s)])
-
-    def _apply_config_image_refresh(self, new_config, changed_settings, prioritize_layout_toggled):
-        """Adopt the new config and kick off the regeneration it calls for."""
-        self.config = new_config
-
-        if 'language' in changed_settings:
-            lang = new_config.get("language", "en")
-            self.translations = translations.get(lang, translations["en"])
-            print(f"🌐 Updated translations to language: {lang}")
-
-        self.image_renderer = ImageRenderer(self.config, self.translations)
-
-        # Force current image refresh path to run even if block height/hash are unchanged.
-        self.image_is_current = False
-
-        # If layout mode toggled, clear stale preselection artifacts immediately.
-        if prioritize_layout_toggled:
-            print("🎭 prioritize_large_scaled_meme toggled — forcing current + next image refresh")
-            with self._precache['lock']:
-                self._precache['next_meme_path'] = None
-                self._precache['selected_block_types'] = None
-            # Prime pre-cache now so the very next pre-render uses the new layout mode.
-            try:
-                self._update_precache_data()
-            except Exception as e:
-                print(f"⚠️ Failed to refresh pre-cache after layout toggle: {e}")
-
-        # Discard stale pre-rendered image so the next block doesn't use it
-        self._invalidate_prerender()
-
-        # Trigger immediate refresh regardless of image_is_current state.
-        # Run in a background thread to avoid blocking the save response.
-        if (self.current_block_height and
-            self.current_block_hash and
-            hasattr(self, 'current_meme_path') and
-            self.current_meme_path and
-            os.path.exists(self.current_meme_path)):
-
-            # Fast path: reuse cached meme, force e-ink update
-            threading.Thread(
-                target=self._regenerate_image_with_cached_meme,
-                daemon=True
-            ).start()
-        else:
-            # No cached meme yet — full generation with forced e-ink
-            print("💾 No cached meme available, starting full background generation...")
-            threading.Thread(
-                target=self._background_image_generation,
-                kwargs={"force_eink": True, "use_cached_block": True},
-                daemon=True
-            ).start()
-
-
-    def _check_block_reward_address_changes(self, old_config, new_config):
-        """Check if block reward addresses have changed and update cache accordingly."""
-        try:
-            old_addresses = {
-                entry["address"]
-                for entry in old_config.get("block_reward_addresses_table", [])
-                if isinstance(entry, dict) and entry.get("address")
-            }
-
-            new_addresses = {
-                entry["address"]
-                for entry in new_config.get("block_reward_addresses_table", [])
-                if isinstance(entry, dict) and entry.get("address")
-            }
-
-            if old_addresses != new_addresses:
-                added_addresses = new_addresses - old_addresses
-                removed_addresses = old_addresses - new_addresses
-
-                if added_addresses:
-                    print(f"➕ New block reward addresses detected: {', '.join(added_addresses)}")
-
-                if removed_addresses:
-                    print(f"➖ Removed block reward addresses: {', '.join(removed_addresses)}")
-
-                if hasattr(self, 'block_monitor') and self.block_monitor:
-                    self.block_monitor._update_monitored_addresses()
-                    print("✅ Block reward cache updated with new address list")
-
-        except Exception as e:
-            print(f"⚠️ Error checking block reward address changes: {e}")
-    
     def _regenerate_image_with_cached_meme(self):
-        """Regenerate images using cached meme when configuration changes."""
+        """Redraw the current block with the meme it already has."""
         try:
             with self.generation_lock:
                 print(f"⚙️ Regenerating images with cached meme for block {self.current_block_height}")
-
-                # Verify cached meme still exists
                 if not os.path.exists(self.current_meme_path):
                     print(f"⚠️ Cached meme {self.current_meme_path} no longer exists, will select new one")
                     self.current_meme_path = None
-                    self._generate_new_image(self.current_block_height, self.current_block_hash, skip_epaper=False, use_new_meme=False)
+                    self._generate_new_image(self.current_block_height, self.current_block_hash, use_new_meme=False)
                     return
 
-                self.image_renderer._donation_data = self._get_active_donation()
-                precached = self._get_precached_data()
-                web_img, eink_img, meme_path = self.image_renderer.render_dual_images_with_cached_meme(
-                    self.current_block_height,
-                    self.current_block_hash,
-                    self.current_meme_path,
-                    mempool_api=self.mempool_api,
-                    **precached
-                )
-
+                web_img, eink_img, _ = self._render_cached_meme(
+                    self.current_block_height, self.current_block_hash, self._get_precached_data())
                 self._publish_web_image(web_img)
                 if eink_img is not None:
                     self._write_eink_image(eink_img)
-
-                # Update cache metadata (deferred to reduce SD writes)
                 self.image_is_current = True
                 self._deferred_save_cache_metadata()
-
                 if self.e_ink_enabled:
-                    self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
-
+                    self._push_eink_image()
                 self._emit_new_image()
-
                 self._start_wallet_refresh(self.current_block_height)
-
                 threading.Thread(target=self._prerender_next_block, daemon=True).start()
-
         except Exception as e:
             print(f"❌ Error regenerating image with cached meme: {e}")
-            self._generate_new_image(self.current_block_height, self.current_block_hash, skip_epaper=False, use_new_meme=False)
-
-    def _refresh_eink_for_opsec_toggle(self, opsec_enabled):
-        """
-        Refresh the panel alone when opsec mode is toggled.
-
-        - Enabled:  draws a cover photo and pushes it.
-        - Disabled: re-renders the dashboard for the panel.
-
-        Either way the web image is left alone: it shows the real data in both
-        modes, and no block has arrived to change what it says.
-        """
-        if not self.e_ink_enabled:
-            print("🖥️ E-ink not connected — skipping opsec display refresh")
-            return
-
-        try:
-            if not opsec_enabled:
-                # The dashboard goes back through the normal e-ink pipeline.
-                # Converting the web image with convert_to_7color instead gives
-                # wrong colors, because that image was rendered for a full RGB
-                # display. That call saves the image, pushes it to the panel and
-                # rebuilds the pre-render, so there is nothing left to do here.
-                print("🔓 OPSec disabled — re-rendering dashboard for e-ink")
-                if self.current_block_height and self.current_block_hash:
-                    threading.Thread(
-                        target=self._regenerate_image_with_cached_meme,
-                        daemon=True
-                    ).start()
-                return
-
-            # With no cover to show this comes back blank rather than None.
-            # Putting the dashboard back would be the one thing OPSec is on to
-            # prevent, so an empty cover folder leaves the panel blank.
-            eink_img = self.image_renderer.render_opsec_eink_image()
-            print("🔒 OPSec e-ink image rendered")
-
-            self._write_eink_image(eink_img)
-
-            self._display_on_epaper_async(self._eink_worker_path(), self.current_block_height, self.current_block_hash)
-
-            # Rebuild the next-block image for the mode now in force, so the
-            # block is served from the cache instead of waiting on a render.
-            threading.Thread(target=self._prerender_next_block, daemon=True).start()
-
-        except Exception as e:
-            print(f"❌ Error in opsec e-ink refresh: {e}")
-
-    _last_emitted_bitaxe = {}   # {ip: {'best_diff': ..., 'online': ...}}
-    _last_emitted_blocks = {}   # {address: count}
-
-    def _seed_bitaxe_emission_state(self):
-        """Pre-fill _last_emitted_bitaxe with current values so the next
-        emit does not treat existing data as new (avoids false toasts)."""
-        with contextlib.suppress(Exception):
-            config = self.config_manager.get_current_config()
-            miner_table = config.get('bitaxe_miner_table', [])
-            if not miner_table:
-                return
-            from lib.bitaxe_api import BitaxeAPI
-            bitaxe_api = getattr(self.image_renderer, 'bitaxe_api', None) or BitaxeAPI()
-            for entry in miner_table:
-                ip = entry.get('address', '').strip() if isinstance(entry, dict) else ''
-                if not ip:
-                    continue
-                with contextlib.suppress(Exception):
-                    info = bitaxe_api.get_miner_info(ip)
-                    self._last_emitted_bitaxe[ip] = {
-                        'best_diff': info.get('best_diff', 0),
-                        'online': info.get('online', False),
-                    }
-
-    def _has_authenticated_clients(self):
-        """True if any client is currently in the 'authenticated' room.
-
-        Asks Socket.IO rather than keeping a parallel count: room membership
-        is already maintained there, and a second copy could drift and
-        silently cut a logged-in user off from updates. On any error assume a
-        client is present, so a library change costs wasted requests rather
-        than a dead config page.
-        """
-        try:
-            participants = self.socketio.server.manager.get_participants('/', 'authenticated')
-            return any(True for _ in participants)
-        except Exception:
-            return True
-
-    # Retry cadence for a Tang server that was not reachable at startup. Starts
-    # short because the usual cause is wlan0 still associating, and backs off so
-    # a genuinely absent server is not polled every few seconds forever.
-    TANG_RETRY_START_SECONDS = 5
-    TANG_RETRY_MAX_SECONDS = 300
-
-    def _start_tang_unlock_retry(self):
-        """Keep trying to unlock in the background until the server answers."""
-        if getattr(self, '_tang_retry_started', False):
-            return
-        self._tang_retry_started = True
-
-        def _retry():
-            delay = self.TANG_RETRY_START_SECONDS
-            while True:
-                time.sleep(delay)
-                if not self.tang_store.is_enabled():
-                    return                      # switched off while we waited
-                try:
-                    if self.tang_store.unlock() and self.tang_store.is_ready():
-                        print("🔓 Tang: server reachable — sealed store unlocked")
-                        self._tang_locked_logged.clear()
-                        self._on_tang_unlocked()
-                        return
-                except Exception as e:
-                    print(f"⚠️ Tang retry failed: {e}")
-                delay = min(delay * 2, self.TANG_RETRY_MAX_SECONDS)
-
-        threading.Thread(target=_retry, name='tang-unlock-retry', daemon=True).start()
-
-    def _on_tang_unlocked(self):
-        """Recover the state that could not be loaded while sealed.
-
-        Startup ran with the sensitive config and caches unavailable, so the
-        in-memory copies are empty rather than merely stale. Reloading the
-        config is what puts the wallet and donation settings back; the re-seal
-        pass covers anything a locked write left in the clear.
-        """
-        try:
-            self.config_manager._reload_config_from_file()
-            print("🔄 Tang: configuration reloaded from the sealed store")
-        except Exception as e:
-            print(f"⚠️ Tang: could not reload configuration: {e}")
-
-        try:
-            outcome = self.tang_store.enable()
-            if outcome['sealed']:
-                print(f"🔐 Tang: sealed {len(outcome['sealed'])} file(s) written "
-                      f"while the server was away: {outcome['sealed']}")
-        except Exception as e:
-            print(f"⚠️ Tang: re-seal after recovery failed: {e}")
-
-        try:
-            self._load_donations()
-        except Exception as e:
-            print(f"⚠️ Tang: could not reload donations: {e}")
-
-    _tang_locked_logged = set()
-
-    def _log_tang_locked_once(self, what):
-        """Report a skipped sealed write once per kind, not per attempt.
-
-        Every reader and writer hits this while the Tang server is down, so
-        logging each one buries the single line that matters under dozens of
-        identical ones. The set is cleared when the store unlocks.
-        """
-        if what in self._tang_locked_logged:
-            return
-        self._tang_locked_logged.add(what)
-        print(f"🔒 Tang unavailable — {what}")
-
-    def _sealing_active(self):
-        """True when rendered images must not be written to the card in clear."""
-        store = getattr(self, 'tang_store', None)
-        return store is not None and store.is_enabled()
-
-    def _write_rendered_image(self, pil_image, path, **save_kwargs):
-        """Encode a rendered image and persist it, sealed when Tang is on.
-
-        Encoding goes through a buffer because a sealed file has to be written
-        as bytes; PIL infers the format from the file extension, so callers
-        pass it explicitly here.
-        """
-        buffer = io.BytesIO()
-        pil_image.save(buffer, **save_kwargs)
-        self._write_image_bytes(buffer.getvalue(), path)
-
-    def _write_image_bytes(self, data, path):
-        """Persist encoded image bytes, sealed when Tang is on."""
-        if self._sealing_active():
-            # Best effort while Tang is down: the image is already in RAM and
-            # being served, so a skipped write only costs a re-render after a
-            # restart. Writing it unsealed would defeat the point.
-            try:
-                self.tang_store.write_file(path, data)
-            except TangLocked:
-                self._log_tang_locked_once(f'{os.path.basename(path)} not persisted')
-        else:
-            with open(path, 'wb') as f:
-                f.write(data)
-
-    def _read_rendered_image(self, path):
-        """Bytes of a rendered image, opening it if sealed. None when absent."""
-        if self._sealing_active():
-            return self.tang_store.read_file(path)
-        try:
-            with open(path, 'rb') as f:
-                return f.read()
-        except FileNotFoundError:
-            return None
-
-    def _write_eink_image(self, eink_img):
-        """Persist the e-ink render and return the path the display worker reads.
-
-        With sealing off this is the plain cache file, exactly as before.
-
-        With sealing on, the card gets the sealed copy and the subprocess gets a
-        decrypted one on tmpfs: the worker is a separate process with no key, so
-        handing it the sealed file would simply fail. tmpfs keeps that copy in
-        RAM, so nothing readable is committed to flash.
-        """
-        import io
-        buffer = io.BytesIO()
-        eink_img.save(buffer, format='PNG', compress_level=1)
-        data = buffer.getvalue()
-
-        if not self._sealing_active():
-            with open(self.current_eink_image_path, 'wb') as f:
-                f.write(data)
-            return self.current_eink_image_path
-
-        if not self._eink_ram_path:
-            raise RuntimeError('No tmpfs available for the sealed e-ink image')
-
-        # tmpfs first: it is RAM, so the panel keeps updating even while the
-        # sealed copy cannot be written.
-        with open(self._eink_ram_path, 'wb') as f:
-            f.write(data)
-        os.chmod(self._eink_ram_path, 0o600)
-
-        # Persisting is best effort while Tang is down. Skipping it costs a
-        # re-render after a restart; writing it in the clear would cost the
-        # protection itself, so the write is dropped rather than downgraded.
-        try:
-            self.tang_store.write_file(self.current_eink_image_path, data)
-        except TangLocked:
-            self._log_tang_locked_once('e-ink image not persisted')
-        return self._eink_ram_path
-
-    def _eink_worker_path(self):
-        """Path for the display worker, materialising from the sealed copy if needed.
-
-        Used by callers that display an image they did not just render, such as
-        a refresh after startup.
-        """
-        if not self._sealing_active():
-            return self.current_eink_image_path
-        if self._eink_ram_path and os.path.exists(self._eink_ram_path):
-            return self._eink_ram_path
-        data = self.tang_store.read_file(self.current_eink_image_path)
-        if not data or not self._eink_ram_path:
-            return self.current_eink_image_path
-        with open(self._eink_ram_path, 'wb') as f:
-            f.write(data)
-        os.chmod(self._eink_ram_path, 0o600)
-        return self._eink_ram_path
-
-    def _emit_config_page_updates(self):
-        """Push live updates to the config page via Socket.IO (bitaxe stats & found blocks)."""
-        if not hasattr(self, 'socketio') or not self.socketio:
-            return
-        # Everything below is emitted only to the 'authenticated' room and the
-        # Bitaxe branch costs one HTTP request per miner. With nobody logged in
-        # the pre-cache loop was polling every miner on every cycle and throwing
-        # the answers away.
-        if not self._has_authenticated_clients():
-            return
-        try:
-            config = self.config_manager.get_current_config()
-            self._emit_bitaxe_stats(config)
-            self._emit_found_blocks(config)
-        except Exception as e:
-            print(f"⚠️ Error emitting config page updates: {e}")
-
-    def _emit_bitaxe_stats(self, config):
-        """Bitaxe stats for all configured miners (with labels)."""
-        labels = _labelled_addresses(config.get('bitaxe_miner_table'))
-        if not (labels and config.get('bitaxe_enabled', True) and config.get('show_bitaxe_block', True)):
-            return
-
-        miners = {}
-        for ip, label in labels.items():
-            previous = self._last_emitted_bitaxe.get(ip, {})
-            stats = {'best_diff': 0, 'online': False}
-            try:
-                info = self.image_renderer.bitaxe_api.get_miner_info(ip)
-                stats = {key: info.get(key, default) for key, default in stats.items()}
-                self._last_emitted_bitaxe[ip] = stats
-            except Exception:
-                previous = {}
-            miners[ip] = {
-                **stats,
-                'label': label or ip,
-                'prev_best_diff': previous.get('best_diff', 0),
-                'prev_online': previous.get('online', False),
-            }
-        bitaxe_cache = self._precache.get('bitaxe_data') or {}
-        self.socketio.emit('bitaxe_stats_updated', {
-            'miners': miners,
-            'hashrate_ths': bitaxe_cache.get('total_hashrate_ths', 0),
-            'valid_blocks': bitaxe_cache.get('valid_blocks', 0),
-        }, room='authenticated')
-
-    def _emit_found_blocks(self, config):
-        """Found blocks for all configured addresses (with labels)."""
-        labels = _labelled_addresses(config.get('block_reward_addresses_table'))
-        if not labels or not getattr(self, 'block_monitor', None):
-            return
-        blocks = {}
-        for address, label in labels.items():
-            count = self.block_monitor.get_coinbase_count(address)
-            blocks[address] = {
-                'count': count,
-                'prev_count': self._last_emitted_blocks.get(address, 0),
-                'label': label or f'{address[:12]}...',
-            }
-            self._last_emitted_blocks[address] = count
-        self.socketio.emit('found_blocks_updated', {'blocks': blocks}, room='authenticated')
+            self._generate_new_image(self.current_block_height, self.current_block_hash, use_new_meme=False)
 
     def _start_wallet_refresh(self, block_height):
         """Re-read the watched balances in the background, if they are shown."""
@@ -2126,307 +495,64 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"❌ Wallet refresh failed: {e}")
             traceback.print_exc()
 
-    def _cache_web_image(self, img):
-        """Cache a PIL web image as a ready-to-emit base64 data URI string.
-
-        Returns the PNG bytes, so that persisting the same image does not have
-        to encode it a second time.
-        """
-        if img is None:
-            return None
-        buf = io.BytesIO()
-        img.save(buf, format='PNG', compress_level=1)
-        png = buf.getvalue()
-        self._cached_web_image_base64 = f'data:image/png;base64,{base64.b64encode(png).decode()}'
-        return png
-
-    def _get_web_image_base64(self):
-        """Get the web image as base64 data URI, from RAM cache or disk fallback."""
-        if self._cached_web_image_base64:
-            return self._cached_web_image_base64
-        # Fallback after a restart, before anything has been rendered. Opens the
-        # sealed copy when Tang is on, so the image survives a reboot without a
-        # re-render, and warms the RAM cache so later requests never touch disk.
-        if raw := self._read_rendered_image(self.current_image_path):
-            data = f'data:image/png;base64,{base64.b64encode(raw).decode()}'
-            self._cached_web_image_base64 = data  # warm RAM cache
-            return data
-        return None
-
-    def _write_web_image(self, web_img, png):
-        """Write the web image as PNG, and as WebP where Pillow can encode it."""
-        try:
-            self._write_image_bytes(png, self.current_image_path)
-            if _WEBP_ENCODING_OK:
-                try:
-                    self._write_rendered_image(web_img, self.current_webp_image_path, format='WEBP', quality=82, method=4)
-                except Exception:
-                    with contextlib.suppress(OSError):
-                        os.remove(self.current_webp_image_path)
-        except Exception as e:
-            print(f"⚠️ Background image save failed: {e}")
-
-    def _publish_web_image(self, web_img):
-        """Serve this web image from RAM now and persist it in the background.
-
-        The copy on disk is only there for a restart to come back to.
-        """
-        if web_img is None:
-            return
-        png = self._cache_web_image(web_img)
-        threading.Thread(target=self._write_web_image, args=(web_img, png), daemon=True).start()
-
-    def _prerender_next_block(self):
-        """Pre-render the dashboard image for the expected next block.
-        
-        Uses current pre-cached data (price, fees, bitaxe, wallet, meme) and
-        next_height = current_block_height + 1.  The block hash is not yet known,
-        so a placeholder is used for the decorative hash frame.
-        
-        Called in background after every successful block processing.
-        """
-        if not self._prerendered['lock'].acquire(blocking=False):
-            return  # Another pre-render already running
-        # Defaults for the cleanup in `finally`, which runs even when this
-        # returns before either is known.
-        next_height = None
-        _fee_entry_existed = True
-        try:
-            current = self.current_block_height
-            if current is None:
-                return
-            next_height = int(current) + 1
-            mode_signature = self._get_prerender_mode_signature()
-
-            # Skip if already pre-rendered for this height with valid data
-            if (self._prerendered['block_height'] == next_height
-                    and self._prerendered['web_img'] is not None
-                    and self._prerendered.get('mode_signature') == mode_signature):
-                return
-
-            # The image already chosen for this block survives a re-render. The
-            # pre-render is redone whenever a reading it shows changes - with the
-            # price on it, every five minutes - and picking afresh each time burnt
-            # choices nobody saw: a meme cycle marked shown, and a Nostr post's
-            # turn spent, so the post on screen came round again at the next
-            # block. Only a new block height, or a change of image source,
-            # chooses again.
-            choice = getattr(self, '_prerender_choice', None)
-            if (choice and choice.get('height') == next_height and choice.get('meme_path')
-                    and os.path.exists(choice['meme_path'])):
-                precached_meme = choice['meme_path']
-                # Its info blocks were fitted for the layout of that render;
-                # after a layout switch they are fitted again.
-                precached_selected = (choice.get('selected')
-                                      if choice.get('mode') == mode_signature else None)
-            else:
-                # Consume the pre-selected meme and block types (if any) — clear after use
-                # so the next _update_precache_data cycle picks fresh ones.
-                with self._precache['lock']:
-                    precached_meme = self._precache.get('next_meme_path')
-                    precached_selected = self._precache.get('selected_block_types')
-                    self._precache['next_meme_path'] = None
-                    self._precache['selected_block_types'] = None
-
-            # Gather pre-cached data (filtered to pre-selected types when applicable)
-            precached = self._get_precached_data()
-
-            # Use a deterministic placeholder hash for the decorative frame
-            placeholder_hash = "0" * 64
-
-            # Whether this height was already in the fee cache before the
-            # speculative render, so the cleanup below removes only what this
-            # render added rather than deleting a real entry.
-            _fee_entry_existed = str(next_height) in getattr(
-                self.image_renderer, 'block_fee_cache', {})
-
-            self.image_renderer._donation_data = self._get_active_donation()
-
-            web_img, eink_img, content_path, displayed_blocks = self.image_renderer.render_dual_images(
-                next_height,
-                placeholder_hash,
-                mempool_api=self.mempool_api,
-                override_content_path=precached_meme,
-                # Pass pre-selected types only when the list is non-empty; an empty list or
-                # None lets render_dual_images run _preselect_info_blocks itself.
-                preserve_info_blocks=precached_selected or None,
-                skip_hash_frame=True,
-                **precached
-            )
-
-            # Kept as pixels: the hash frame is still to be drawn, and encoding
-            # before that would be work thrown away.
-            self._prerendered['block_height'] = next_height
-            self._prerendered['eink_img'] = eink_img
-            self._prerendered['web_img'] = web_img
-            self._prerendered['meme_path'] = content_path
-            self._prerendered['displayed_blocks'] = displayed_blocks
-            self._prerendered['readings'] = self._shown_readings(
-                displayed_blocks, precached['precached_price'], precached['precached_bitaxe'],
-                precached['precached_fee'], precached['precached_network'])
-            self._prerendered['timestamp'] = time.time()
-            self._prerender_choice = {'height': next_height, 'meme_path': content_path,
-                                      'selected': precached_selected, 'mode': mode_signature}
-            self._prerendered['mode_signature'] = mode_signature
-
-            print(f"🚀 Pre-rendered image ready for next block {next_height}")
-        except Exception as e:
-            print(f"⚠️ Pre-render failed: {e}")
-        finally:
-            # Drop the fee entry this speculative render just recorded.
-            #
-            # Rendering next_height walks the same path a real block does, and
-            # that path caches the fee reading against the height it drew. The
-            # entry would therefore describe a block that has not happened yet,
-            # and anything asking the cache for the tip — the config page's
-            # block-height colour preview reads the highest cached height —
-            # would answer with the guess. The image is unaffected: it is built
-            # before this runs, and the entry is recorded for real when the
-            # block lands.
-            try:
-                if next_height is not None and not _fee_entry_existed:
-                    self.image_renderer.block_fee_cache.pop(str(next_height), None)
-            except Exception:
-                pass
-            self._prerendered['lock'].release()
-
-    def _use_prerendered_image(self, block_height, block_hash):
-        """Try to use a pre-rendered image for instant block delivery.
-        
-        Returns True if pre-rendered image was used, False otherwise.
-        """
-        pr = self._prerendered
-        if pr['block_height'] != block_height or pr['web_img'] is None:
-            return False
-
-        # Do not use pre-rendered images produced under a different layout mode.
-        if pr.get('mode_signature') != self._get_prerender_mode_signature():
-            print("⚠️ Pre-render mode mismatch detected — regenerating with current config")
-            return False
-
-        age = time.time() - pr['timestamp']
-        if age > 3600:
-            print(f"⚠️ Pre-rendered image for block {block_height} is {age:.0f}s old, regenerating")
-            return False
-
-        # Reject pre-renders from a different calendar day (date/holiday would be wrong)
-        pre_date = datetime.fromtimestamp(pr['timestamp']).date()
-        if pre_date != datetime.now().date():
-            print(f"⚠️ Pre-rendered image is from {pre_date}, today is {datetime.now().date()} — regenerating")
-            return False
-
-        print(f"⚡ Using pre-rendered image for block {block_height} (ready {age:.1f}s ago)")
-
-        # Patch hash frame onto pre-rendered images (fast ~10ms per image)
-        web_img_patched = pr['web_img'].copy()
-        self.image_renderer._apply_layout_settings()
-        self.image_renderer.patch_hash_frame_on_image(web_img_patched, block_hash, web_quality=True)
-
-        eink_img_patched = None
-        if self.e_ink_enabled and pr['eink_img'] is not None:
-            eink_img_patched = pr['eink_img'].copy()
-            # Under OPSec that picture is a cover photo. It carries no hash
-            # frame to bring up to date, and drawing one would print the block
-            # height on the image that is there to keep it off the panel.
-            if not self.config.get("opsec_mode_enabled", False):
-                self.image_renderer._apply_layout_settings()
-                self.image_renderer.patch_hash_frame_on_image(eink_img_patched, block_hash, web_quality=False)
-
-        # Promote to current (with patched hash frame)
-        web_png = self._cache_web_image(web_img_patched)
-        self.current_meme_path = pr['meme_path']
-        self.displayed_info_blocks = pr['displayed_blocks']
-
-        self.current_block_height = block_height
-        self.current_block_hash = block_hash
-        self.image_is_current = True
-
-        self._emit_new_image()
-
-        if self.e_ink_enabled and eink_img_patched is not None:
-            self._write_eink_image(eink_img_patched)
-            self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
-
-        # Background: save web image + metadata to disk (non-blocking)
-        def _persist():
-            self._write_web_image(web_img_patched, web_png)
-            self._deferred_save_cache_metadata()
-        threading.Thread(target=_persist, daemon=True).start()
-
-        pr['block_height'] = None
-        pr['eink_img'] = None
-        pr['web_img'] = None
-
-        # Background: pre-render next block and wallet refresh
-        def _post_block_tasks():
-            self._prerender_next_block()
-            self._start_wallet_refresh(block_height)
-
-        threading.Thread(target=_post_block_tasks, daemon=True).start()
-        return True
-
-    def _generate_new_image(self, block_height: int, block_hash: str, skip_epaper: bool = False, use_new_meme: bool = True, force_eink: bool = False):
-        """Generate a new dashboard image and cache it."""
-        print(f"⚙️ Generating dashboard image for block {block_height}...")
-
+    def _render_cached_meme(self, block_height, block_hash, readings):
+        """Draw this block with the meme already on show: (web, e-ink, meme path)."""
         self.image_renderer._donation_data = self._get_active_donation()
+        return self.image_renderer.render_dual_images_with_cached_meme(
+            block_height, block_hash, self.current_meme_path, mempool_api=self.mempool_api, **readings)
 
-        precached = self._get_precached_data()
-        
-        if use_new_meme or not hasattr(self, 'current_meme_path') or not self.current_meme_path or not os.path.exists(self.current_meme_path):
+    def _render_new_meme(self, block_height, block_hash, readings):
+        """Draw this block with a newly picked meme: (web, e-ink, meme path)."""
+        self.image_renderer._donation_data = self._get_active_donation()
+        web_img, eink_img, meme_path, blocks = self.image_renderer.render_dual_images(
+            block_height, block_hash, mempool_api=self.mempool_api, **readings)
+        self.displayed_info_blocks = blocks
+        if 'bitaxe' in blocks and readings['precached_bitaxe']:
+            self.displayed_bitaxe_data = readings['precached_bitaxe']
+        return web_img, eink_img, meme_path
+
+    def _generate_new_image(self, block_height, block_hash, use_new_meme=True, force_eink=False):
+        """Draw this block and make it the current image. Returns whether that worked."""
+        print(f"⚙️ Generating dashboard image for block {block_height}...")
+        readings = self._get_precached_data()
+        if use_new_meme or not self.current_meme_path or not os.path.exists(self.current_meme_path):
             print("⚙️ Selecting new random meme for this block...")
-            web_img, eink_img, content_path, displayed_blocks = self.image_renderer.render_dual_images(
-                block_height,
-                block_hash,
-                mempool_api=self.mempool_api,
-                **precached
-            )
-            self.current_meme_path = content_path
-            self.displayed_info_blocks = displayed_blocks
-            if 'bitaxe' in displayed_blocks and precached['precached_bitaxe']:
-                self.displayed_bitaxe_data = precached['precached_bitaxe']
+            render = self._render_new_meme
         else:
             print(f"🎭 Using cached meme for consistency: {os.path.basename(self.current_meme_path)}")
-            web_img, eink_img, content_path = self.image_renderer.render_dual_images_with_cached_meme(
-                block_height,
-                block_hash,
-                self.current_meme_path,
-                mempool_api=self.mempool_api,
-                **precached
-            )
-        
+            render = self._render_cached_meme
+        web_img, eink_img, self.current_meme_path = render(block_height, block_hash, readings)
+
         # A newer block may have been shown while this one was being drawn.
-        current_stored_height = getattr(self, 'current_block_height', 0) or 0
-        if block_height < current_stored_height:
-            print(f"⏭️ Skipping image save for old block {block_height} (current: {current_stored_height})")
-            return
+        if self._is_outdated(block_height):
+            print(f"⏭️ Skipping image save for old block {block_height} (current: {self.current_block_height})")
+            return False
 
         try:
             self._publish_web_image(web_img)
-            # E-ink display subprocess needs file on disk — save synchronously
             if eink_img is not None:
                 self._write_eink_image(eink_img)
             print(f"💾 Images cached for block {block_height}")
         except Exception as e:
             print(f"❌ Failed to save images: {e}")
             traceback.print_exc()
-            return
-        
+            return False
+
         self.current_block_height = block_height
         self.current_block_hash = block_hash
         self.image_is_current = True
-        
         self._deferred_save_cache_metadata()
-        
-        if not skip_epaper:
-            self._update_panel(block_height, block_hash, force_eink)
+
+        self._update_panel(block_height, force_eink)
         self._start_wallet_refresh(block_height)
-
         threading.Thread(target=self._prerender_next_block, daemon=True).start()
-        
-        return web_img
+        return True
 
-    def _update_panel(self, block_height, block_hash, force):
+    def _is_outdated(self, block_height):
+        """Whether a newer block than this one is on show."""
+        return block_height < (self.current_block_height or 0)
+
+    def _update_panel(self, block_height, force):
         """Show the new e-ink image, unless the panel has this block already."""
         if self._onboarding_connected_active:
             # The image generated when that screen's 60 s are over replaces it.
@@ -2434,18 +560,11 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             return
         if not (self.e_ink_enabled or self._retry_display_in_error()):
             return
-        shown_height = getattr(self, 'last_eink_block_height', 0) or 0
-        if force or int(block_height or 0) != int(shown_height) or getattr(self, '_display_fault', None):
-            self._display_on_epaper_async(self._eink_worker_path(), block_height, block_hash)
-    
+        if force or self._display_fault or int(block_height or 0) != int(self.last_eink_block_height or 0):
+            self._push_eink_image()
+
     def on_new_block_received(self, block_height, block_hash):
-        """
-        Handle new block data received from WebSocket.
-        
-        Args:
-            block_height (int): New block height
-            block_hash (str): New block hash
-        """
+        """Show a block the websocket has announced."""
         try:
             height = int(block_height)
         except (ValueError, TypeError) as e:
@@ -2472,114 +591,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             return height > int(self.current_block_height)
         except (ValueError, TypeError):
             return True  # none shown yet
-    
-    def on_new_block_notification(self, block_height, block_hash):
-        """
-        Tell web clients about a new block at once, and send the details after.
 
-        Args:
-            block_height (int): New block height
-            block_hash (str): New block hash
-        """
-        try:
-            self._notify_block_subscribers({
-                'block_height': block_height,
-                'block_hash': self._format_block_hash_for_display(block_hash),
-                'block_hash_full': block_hash,
-                'timestamp': int(time.time()),
-                'pool_name': 'Loading...',
-                'total_reward_btc': 3.125,
-                'total_fees_btc': 0,
-                'subsidy_btc': 3.125,
-                'median_fee_sat_vb': 0
-            })
-            with contextlib.suppress(Exception):
-                self._emit_countdown(block_height)
-            if self.block_notification_subscribers:
-                threading.Thread(target=self._send_block_details,
-                                 args=(block_height, block_hash), daemon=True).start()
-        except Exception as e:
-            print(f"⚠️ Error sending new block notification: {e}")
-            traceback.print_exc()
-
-    def _notify_block_subscribers(self, notification):
-        subscribers = self.block_notification_subscribers.copy()
-        with self.app.app_context():
-            for client_id in subscribers:
-                self.socketio.emit('new_block_notification', notification, room=client_id)
-        if subscribers:
-            print(f"📡 Block notification sent to {len(subscribers)} clients")
-
-    def _emit_countdown(self, block_height):
-        """Send the supply and halving figures of the settings page previews."""
-        supply = ImageRenderer._compute_supply_stats(block_height)
-        halving = ImageRenderer._compute_halving_stats(block_height, self._precache.get('network_data'))
-        date = halving.get('estimated_date')
-        with self.app.app_context():
-            self.socketio.emit('countdown_updated', {
-                'countdown': {
-                    'remaining_btc': round(supply['remaining_btc'], 2),
-                    'pct_mined': supply['pct_mined'],
-                    'block_height': int(block_height),
-                },
-                'halving': {
-                    'days_remaining': halving['days_remaining'],
-                    'hours_remaining': halving['hours_remaining'],
-                    'estimated_date': date.isoformat() if date else None,
-                },
-            }, room='authenticated')
-
-    def _send_block_details(self, block_height, block_hash):
-        """Look up pool, reward and fees of a block for the subscribed clients."""
-        try:
-            block = self.mempool_api.get_json(f"/v1/block/{block_hash}")
-            extras = block.get('extras', {})
-            fees = extras.get('totalFees', 0)
-            reward = extras.get('reward', 3.125 * 100000000 + fees)  # subsidy and fees together
-            self._notify_block_subscribers({
-                'block_height': block_height,
-                'block_hash': self._format_block_hash_for_display(block_hash),
-                'block_hash_full': block_hash,
-                'timestamp': block.get('timestamp', int(time.time())),
-                'pool_name': extras.get('pool', {}).get('name', 'Unknown'),
-                'total_reward_btc': reward / 100000000,
-                'total_fees_btc': fees / 100000000,
-                'subsidy_btc': (reward - fees) / 100000000,
-                'median_fee_sat_vb': extras.get('medianFee', 0),
-                'enriched': True
-            })
-        except Exception as e:
-            print(f"⚠️ Failed to enrich notification: {e}")
-    
-    def _format_block_hash_for_display(self, block_hash):
-        """
-        Format block hash for display: first 8 and last 8 characters, grouped in pairs.
-
-        Args:
-            block_hash (str): Full block hash
-
-        Returns:
-            str: Formatted hash like "00 00 00 00 ... ea 1f 0c 9b"
-        """
-        if len(block_hash) < 16:
-            return block_hash  # Return as-is if too short
-
-        first_eight = block_hash[:8]
-        last_eight = block_hash[-8:]
-
-        first_formatted = ' '.join([first_eight[i:i+2] for i in range(0, 8, 2)])
-        last_formatted = ' '.join([last_eight[i:i+2] for i in range(0, 8, 2)])
-
-        return f"{first_formatted} ... {last_formatted}"
-    
     def regenerate_dashboard(self, block_height, block_hash):
-        """
-        Generate new dashboard image and update displays.
-        
-        Args:
-            block_height (str): Bitcoin block height
-            block_hash (str): Bitcoin block hash
-        """
+        """Draw a block, send it to the dashboards and show it on the panel."""
         if not self.generation_lock.acquire(blocking=False):
             return
         try:
@@ -2590,37 +604,27 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                     os.path.exists(self.current_eink_image_path)):
                 print(f"💾 Dashboard already current for block {block_height} - no regeneration needed")
                 return
-
-            max_retries = 3
-            for attempt in range(1, max_retries + 1):
-                try:
-                    if self._generate_new_image(block_height, block_hash, use_new_meme=True):
-                        self._emit_new_image()
-                        return
-                    print(f"❌ Image generation returned None (attempt {attempt})")
-                except Exception as e:
-                    print(f"❌ Error regenerating dashboard for block {block_height} (attempt {attempt}): {e}")
-                    traceback.print_exc()
-                if attempt < max_retries:
+            for attempt in range(1, _RENDER_ATTEMPTS + 1):
+                if attempt > 1:
                     print("🔁 Retrying image generation in 2 seconds...")
                     time.sleep(2)
-            print(f"❌ All {max_retries} attempts to generate dashboard image failed for block {block_height}")
+                if self._draw_and_send(block_height, block_hash, attempt) or self._is_outdated(block_height):
+                    return
+            print(f"❌ All {_RENDER_ATTEMPTS} attempts to generate dashboard image failed for block {block_height}")
         finally:
             self.generation_lock.release()
 
-    def _emit_new_image(self):
-        """Send the current image to every open dashboard."""
+    def _draw_and_send(self, block_height, block_hash, attempt):
         try:
-            image_data = self._get_web_image_base64()
-            if not image_data:
-                print("⚠️ No image to send to web clients")
-                return
-            with self.app.app_context():
-                self.socketio.emit('new_image', {'image': image_data})
-            print("📶 New image sent to web clients via WebSocket")
+            if self._generate_new_image(block_height, block_hash):
+                self._emit_new_image()
+                return True
+            print(f"❌ No image was generated (attempt {attempt})")
         except Exception as e:
-            print(f"⚠️ Failed to send image to web clients: {e}")
-    
+            print(f"❌ Error regenerating dashboard for block {block_height} (attempt {attempt}): {e}")
+            traceback.print_exc()
+        return False
+
     def _setup_routes(self):
         """Register every route. Groups live in the routes package."""
         from routes import (setup, static_assets, pages, auth, config_api, media,
@@ -2631,26 +635,20 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
                        nostr, wallet, bitaxe, system, packages, updates,
                        display, wheels, sockets):
             _group.register(self)
-    
-    def _flush_pending_caches_on_shutdown(self):
-        """Persist any debounced-but-not-yet-written cache state.
 
-        The unified secure cache (wallet balances, block-reward sync height,
-        optimized-balance monitoring) and cache metadata both debounce disk
-        writes and rely on a background thread to flush within ~60s / one
-        pre-cache cycle. A `systemctl restart` sends SIGTERM directly with no
-        grace period for that thread to run, so without this, a wallet balance
-        (or other state) updated shortly before a restart can be silently lost
-        — the app comes back up showing whatever was last written to disk.
+    def _flush_pending_caches_on_shutdown(self):
+        """Write the state whose saving is still being debounced.
+
+        A `systemctl restart` sends SIGTERM and leaves no time for the
+        background threads, so a balance updated just before would be lost.
         """
         print("🛑 Shutdown signal received — flushing pending cache writes...")
         try:
-            from managers.unified_secure_cache import get_unified_cache
             get_unified_cache().flush()
         except Exception as e:
             print(f"⚠️ Failed to flush unified cache on shutdown: {e}")
         try:
-            if getattr(self, '_disk_save_pending', False):
+            if self._disk_save_pending:
                 self._write_cache_metadata_to_disk()
         except Exception as e:
             print(f"⚠️ Failed to flush cache metadata on shutdown: {e}")
@@ -2666,14 +664,7 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
             print(f"⚠️ Could not install shutdown flush handler: {e}")
 
     def run(self, host='0.0.0.0', port=5000, debug=False):
-        """
-        Run the Flask application.
-
-        Args:
-            host (str): Host to bind to
-            port (int): Port to listen on
-            debug (bool): Enable debug mode
-        """
+        """Serve the app without gunicorn."""
         print(f"🚀 Starting mempaper server on {host}:{port}")
         self._install_shutdown_flush_handler()
 
@@ -2686,8 +677,9 @@ class MempaperApp(WifiHotspotMixin, DonationsMixin, RecoveryMixin,
 
 _app_instance = None
 
+
 def get_app_instance():
-    """Get or create the global mempaperApp instance (singleton)."""
+    """The one MempaperApp of this process, created on first use."""
     global _app_instance
     if _app_instance is None:
         _app_instance = MempaperApp()
@@ -2697,12 +689,14 @@ def get_app_instance():
         _app_instance._start_auto_update_scheduler()
     return _app_instance
 
+
 def create_app():
-    """Create and return Flask app instance for WSGI compatibility."""
+    """The Flask application, for WSGI servers."""
     return get_app_instance().app
 
+
 def get_socketio():
-    """Get SocketIO instance for external use."""
+    """The Socket.IO server, for WSGI servers."""
     return get_app_instance().socketio
 
 

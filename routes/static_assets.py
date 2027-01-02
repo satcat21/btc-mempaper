@@ -135,8 +135,4 @@ def serve_meme_with_cache(self, filename):
     response.headers['ETag'] = etag
     response.headers['Last-Modified'] = file_mtime.strftime('%a, %d %b %Y %H:%M:%S GMT')
 
-    # Add immutable cache for files that don't change (optional)
-    # Uncomment the next line for longer caching if memes rarely change
-    # response.headers['Cache-Control'] = 'public, max-age=86400, immutable'  # 24 hours
-
     return response

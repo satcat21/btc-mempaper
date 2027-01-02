@@ -2,8 +2,10 @@
 data, and the NetworkManager overrides that reset depends on.
 """
 
+from services.image_store import WEBP_ENCODING_OK
 from services.wifi import WIFI_TYPES, nmcli_rows
 from utils.atomic_io import atomic_write_json
+from utils.mounts import writable_root
 import contextlib
 import json
 import os
@@ -19,14 +21,37 @@ def _read_boot_id():
     corrects the clock.
     """
     try:
-        with open('/proc/sys/kernel/random/boot_id', 'r') as f:
+        with open('/proc/sys/kernel/random/boot_id') as f:
             return f.read().strip()
     except (OSError, ValueError):
         return None
 
 
+def _succeeded(result):
+    return result is not None and result.returncode == 0
+
+
+def _failure_reason(result):
+    """What a command that failed printed; None stands for one that did not run."""
+    return (result.stderr or result.stdout or '').strip() if result else 'command did not run'
+
+
+def _listed(folder):
+    """The paths of everything in a folder, empty if there is no such folder."""
+    return [os.path.join(folder, name) for name in os.listdir(folder)] if os.path.isdir(folder) else []
+
+
 class RecoveryMixin:
-    """Factory reset: power-cycle detection, clearing Wi-Fi profiles and user"""
+    """Factory reset by power cycling or from the web interface."""
+
+    _current_boot_id = None  # None where there is none, see _read_boot_id()
+
+    BOOT_TIMESTAMPS_PATH = os.path.join('cache', 'boot_timestamps.json')
+    POWER_CYCLE_RESET_THRESHOLD = 3  # boots within the window
+    POWER_CYCLE_RESET_WINDOW = 900   # seconds: 3 cycles of ~3.5 min and a 4th boot
+    # Written before a reboot the app itself asks for. The reset is for someone
+    # with no access but the power cord, so such a reboot does not count.
+    GRACEFUL_REBOOT_MARKER_PATH = os.path.join('cache', 'graceful_reboot_pending')
 
     def _check_power_cycle_reset(self):
         """Detect rapid power-cycling (3 reboots in 15 min) and trigger factory reset.
@@ -75,7 +100,7 @@ class RecoveryMixin:
     def _recent_boot_records(self, now):
         """{boot_id: first seen} of the boots within the detection window."""
         try:
-            with open(self.BOOT_TIMESTAMPS_PATH, 'r', encoding='utf-8') as f:
+            with open(self.BOOT_TIMESTAMPS_PATH, encoding='utf-8') as f:
                 records = json.load(f)
         except (ValueError, OSError):
             return {}
@@ -94,10 +119,8 @@ class RecoveryMixin:
         service restart, pushing a fast e-ink refresh so a completed install
         is visibly confirmed even when no reboot happened."""
         if os.path.exists(self.BOOT_REFRESH_MARKER_PATH):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(self.BOOT_REFRESH_MARKER_PATH)
-            except OSError:
-                pass
             self._pending_boot_refresh = True
             print('🔄 Boot-refresh marker found — will push a fast e-ink refresh after startup')
 
@@ -222,10 +245,7 @@ class RecoveryMixin:
     def _factory_reset_clear_opsec(self):
         """Delete the uploaded OPSec cover photos and their thumbnails."""
         opsec_dir = os.path.join('static', 'opsec')
-        paths = []
-        for root in (os.path.join(opsec_dir, 'thumbs'), opsec_dir):
-            if os.path.isdir(root):
-                paths.extend(os.path.join(root, n) for n in os.listdir(root))
+        paths = _listed(os.path.join(opsec_dir, 'thumbs')) + _listed(opsec_dir)
         print(f'🧹 Removed {self._remove_files(paths)} OPSec file(s)')
 
     def _factory_reset_clear_memes(self):
@@ -239,17 +259,9 @@ class RecoveryMixin:
         Everything except the delivery meme, which the next step needs.
         """
         memes_dir = os.path.join('static', 'memes')
-        paths = []
-
-        thumbs = os.path.join(memes_dir, 'thumbs')
-        if os.path.isdir(thumbs):
-            paths.extend(os.path.join(thumbs, n) for n in os.listdir(thumbs))
-
-        if os.path.isdir(memes_dir):
-            paths.extend(os.path.join(memes_dir, n) for n in os.listdir(memes_dir)
-                         if n != self._DELIVERY_MEME)
-
-        removed = self._remove_files(paths)
+        paths = _listed(os.path.join(memes_dir, 'thumbs')) + _listed(memes_dir)
+        removed = self._remove_files(path for path in paths
+                                     if path != os.path.join(memes_dir, self._DELIVERY_MEME))
         print(f'🧹 Removed {removed} meme file(s), kept {self._DELIVERY_MEME}')
 
     # What the installer worked out about the hardware, which a reset has no
@@ -275,23 +287,20 @@ class RecoveryMixin:
             self.config.update(fresh)
             print('⚙️ Factory reset: configuration back to defaults')
         except Exception as e:
-            print('⚠️ Could not reset the configuration: ' + str(e))
+            print(f'⚠️ Could not reset the configuration: {e}')
 
     def _factory_reset_disable_tang(self):
         """Unseal everything and turn sealing off, before the config forgets it."""
-        store = getattr(self, 'tang_store', None)
-        if store is None or not store.is_enabled():
+        if (store := self.tang_store) is None or not store.is_enabled():
             return
         try:
             result = store.disable(discard=True)
             if result.get('unsealed'):
-                print('🔓 Factory reset: unsealed '
-                      + str(len(result['unsealed'])) + ' file(s)')
+                print(f"🔓 Factory reset: unsealed {len(result['unsealed'])} file(s)")
             if result.get('deleted'):
-                print('🧹 Factory reset: deleted '
-                      + str(len(result['deleted'])) + ' sealed file(s) that could not be opened')
+                print(f"🧹 Factory reset: deleted {len(result['deleted'])} sealed file(s) that could not be opened")
         except Exception as e:
-            print('⚠️ Could not disable Tang during the reset: ' + str(e))
+            print(f'⚠️ Could not disable Tang during the reset: {e}')
 
     def _replace_cached_dashboard(self, web_path, eink_path):
         """Put the delivery screen where the cached dashboard images were.
@@ -313,8 +322,11 @@ class RecoveryMixin:
                 web = img.convert('RGB')
                 self._write_rendered_image(web, self.current_image_path,
                                            format='PNG', compress_level=1)
-                self._write_rendered_image(web, self.current_webp_image_path,
-                                           format='WEBP', quality=82, method=4)
+                if WEBP_ENCODING_OK:
+                    self._write_rendered_image(web, self.current_webp_image_path,
+                                               format='WEBP', quality=82, method=4)
+                else:
+                    self._remove_files([self.current_webp_image_path])
             print('🖼️ Cached dashboard replaced with the delivery screen')
         except Exception as e:
             print(f'⚠️ Could not replace the cached dashboard: {e}')
@@ -334,24 +346,22 @@ class RecoveryMixin:
     def _delete_wifi_profiles(self):
         # sudo, because system-owned profiles are not visible without it.
         listing = self._nmcli(['-t', '-f', 'NAME,UUID,TYPE', 'connection', 'show'])
-        if listing is None or listing.returncode != 0:
-            reason = (listing.stderr or listing.stdout or '').strip() if listing else 'command did not run'
-            print(f'⚠️ WiFi cleanup: nmcli list failed: {reason}')
+        if not _succeeded(listing):
+            print(f'⚠️ WiFi cleanup: nmcli list failed: {_failure_reason(listing)}')
             return
         profiles = [(name, uuid) for name, uuid, kind in nmcli_rows(listing, 3)
                     if kind in WIFI_TYPES and not name.startswith('mempaper-setup')]
         if not profiles:
             print('ℹ️ No saved WiFi profiles to delete')
         for name, uuid in profiles:
-            # By UUID as well, for the "immutable" profiles of the Pi Imager.
             result = self._nmcli(['connection', 'delete', name])
-            if result is None or result.returncode != 0:
+            if not _succeeded(result):
+                # By UUID, for the "immutable" profiles of the Pi Imager.
                 result = self._nmcli(['connection', 'delete', 'uuid', uuid])
-            if result is not None and result.returncode == 0:
+            if _succeeded(result):
                 print(f'🧹 Deleted WiFi profile: {name}')
             else:
-                reason = (result.stderr or result.stdout or '').strip() if result else 'no result'
-                print(f'⚠️ Failed to delete WiFi profile {name} ({uuid}): {reason}')
+                print(f'⚠️ Failed to delete WiFi profile {name} ({uuid}): {_failure_reason(result)}')
 
     @staticmethod
     def _clear_netplan_wifi():
@@ -407,29 +417,12 @@ class RecoveryMixin:
             err = (r.stderr or r.stdout or '').strip()
             print(f'⚠️ Could not disable cloud-init network config: {err}')
 
-    def _is_root_readonly(self):
-        """Check if / is mounted read-only."""
-        try:
-            with open('/proc/mounts') as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 4 and parts[1] == '/':
-                        return 'ro' in parts[3].split(',')
-        except Exception:
-            pass
-        return False
-
     def _write_wlan0_unmanaged_override(self):
         """Mark wlan0 unmanaged for NetworkManager, effective next reboot."""
-        was_readonly = self._is_root_readonly()
-        if was_readonly:
-            subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
-        r = self._write_net_override(
-            'wlan0-unmanaged', self._WLAN0_UNMANAGED_CONF,
-            '[keyfile]\nunmanaged-devices=interface-name:wlan0\n')
-        if was_readonly:
-            from utils.mounts import remount_readonly
-            remount_readonly('/')
+        with writable_root():
+            r = self._write_net_override(
+                'wlan0-unmanaged', self._WLAN0_UNMANAGED_CONF,
+                '[keyfile]\nunmanaged-devices=interface-name:wlan0\n')
         if r.returncode == 0:
             print('🧹 wlan0 pre-declared unmanaged for next boot (hotspot won\'t wait on NetworkManager)')
         else:
@@ -440,14 +433,9 @@ class RecoveryMixin:
         """Undo _write_wlan0_unmanaged_override() and reload NM immediately."""
         if not os.path.exists(self._WLAN0_UNMANAGED_CONF):
             return
-        was_readonly = self._is_root_readonly()
-        if was_readonly:
-            subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
-        r = subprocess.run(['sudo', 'rm', '-f', self._WLAN0_UNMANAGED_CONF],
-                            capture_output=True, text=True, timeout=10)
-        if was_readonly:
-            from utils.mounts import remount_readonly
-            remount_readonly('/')
+        with writable_root():
+            r = subprocess.run(['sudo', 'rm', '-f', self._WLAN0_UNMANAGED_CONF],
+                               capture_output=True, text=True, timeout=10)
         if r.returncode != 0:
             err = (r.stderr or r.stdout or '').strip()
             print(f'⚠️ Could not remove wlan0 unmanaged override: {err}')

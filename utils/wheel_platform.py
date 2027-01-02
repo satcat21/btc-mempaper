@@ -30,6 +30,7 @@ between those is not the device's decision to make on its owner's behalf.
 """
 
 import collections
+import contextlib
 import os
 import platform
 import signal
@@ -136,7 +137,7 @@ def _length_prefixed(data, pos, end, endian, lead):
     """(content start, end) of consecutive blocks. Each starts with lead bytes
     and a 32-bit length that covers the block from its first byte."""
     while pos + lead + 4 <= end:
-        length, = struct.unpack_from(endian + 'I', data, pos + lead)
+        length, = struct.unpack_from(f'{endian}I', data, pos + lead)
         if length < 5 or pos + length > end:
             return
         yield pos + lead + 4, pos + length
@@ -170,12 +171,12 @@ def elf_profile(path):
             if len(header) < 52 or header[:4] != b'\x7fELF':
                 return None
             endian = '<' if header[5] == 1 else '>'
-            machine, = struct.unpack_from(endian + 'H', header, 18)
+            machine, = struct.unpack_from(f'{endian}H', header, 18)
             if header[4] == 2 or machine != EM_ARM:
                 return machine, None
 
-            sh_off, = struct.unpack_from(endian + 'I', header, 32)
-            sh_entsize, sh_num = struct.unpack_from(endian + 'HH', header, 46)
+            sh_off, = struct.unpack_from(f'{endian}I', header, 32)
+            sh_entsize, sh_num = struct.unpack_from(f'{endian}HH', header, 46)
             if not sh_off or not sh_num or sh_entsize < 24:
                 return machine, None
             fh.seek(sh_off)
@@ -184,10 +185,10 @@ def elf_profile(path):
                 base = index * sh_entsize
                 if base + 24 > len(table):
                     break
-                sh_type, = struct.unpack_from(endian + 'I', table, base + 4)
+                sh_type, = struct.unpack_from(f'{endian}I', table, base + 4)
                 if sh_type != SHT_ARM_ATTRIBUTES:
                     continue
-                offset, length = struct.unpack_from(endian + 'II', table, base + 16)
+                offset, length = struct.unpack_from(f'{endian}II', table, base + 16)
                 fh.seek(offset)
                 attrs = _arm_attributes(fh.read(length), endian)
                 return machine, _CPU_ARCH_LEVEL.get(attrs.get(6))
@@ -250,6 +251,28 @@ def _extension_modules(dist):
     return found
 
 
+def _incompatibilities(dist, want_machine, want_level):
+    """What is wrong with the compiled modules of a distribution for this CPU."""
+    reasons = []
+    for path in _extension_modules(dist):
+        machine, level = elf_profile(path) or (want_machine, None)
+        if machine != want_machine:
+            reasons.append(f'{os.path.basename(path)}: built for machine '
+                           f'{machine}, this CPU is {want_machine}')
+        elif level is not None and level > want_level:
+            reasons.append(f'{os.path.basename(path)}: built for ARMv{level}, '
+                           f'this CPU is ARMv{want_level}')
+    return reasons
+
+
+def _dist_name(dist):
+    """The name in its metadata, None if that cannot be read."""
+    try:
+        return dist.metadata['Name']
+    except Exception:
+        return None
+
+
 def incompatible_dists():
     """[(name, version, [reasons])] for packages built for a newer CPU than this.
 
@@ -272,27 +295,8 @@ def incompatible_dists():
 
     found = []
     for dist in distributions():
-        if _is_orphan(dist):
-            continue
-        try:
-            name = dist.metadata['Name']
-        except Exception:
-            continue
-        if not name:
-            continue
-
-        reasons = []
-        for path in _extension_modules(dist):
-            profile = elf_profile(path)
-            if profile is None:
-                continue
-            machine, level = profile
-            if machine != want_machine:
-                reasons.append(f'{os.path.basename(path)}: built for machine '
-                               f'{machine}, this CPU is {want_machine}')
-            elif level is not None and level > want_level:
-                reasons.append(f'{os.path.basename(path)}: built for ARMv{level}, '
-                               f'this CPU is ARMv{want_level}')
+        name = None if _is_orphan(dist) else _dist_name(dist)
+        reasons = _incompatibilities(dist, want_machine, want_level) if name else []
         if reasons:
             found.append((name, dist.version, reasons))
     return sorted(found)
@@ -368,6 +372,28 @@ def rebuild_argv(pip_path, name, version, source=True):
     return argv + [f'{name}=={version}']
 
 
+def _kill_session(proc):
+    """Kill a process started with start_new_session and all of its children.
+
+    The compilers pip started hold its output open, so reading it to the end
+    would wait for them.
+    """
+    with contextlib.suppress(OSError):
+        if hasattr(os, 'killpg'):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+
+
+def _read_lines(stream, tail, on_line):
+    """Pass on every line of output as it arrives, keeping the last ones in tail."""
+    for line in filter(None, map(str.rstrip, stream)):
+        tail.append(line)
+        if on_line:
+            with contextlib.suppress(Exception):
+                on_line(line)
+
+
 def rebuild(pip_path, name, version, timeout=5400, on_line=None, source=True,
             on_start=None):
     """Rebuild one distribution from source. Returns (ok, tail).
@@ -384,58 +410,35 @@ def rebuild(pip_path, name, version, timeout=5400, on_line=None, source=True,
     check the clock would let a stuck build run for ever.
     """
     tail = collections.deque(maxlen=60)
-    env = build_env()
     try:
         proc = subprocess.Popen(rebuild_argv(pip_path, name, version, source),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, env=env,
+                                text=True, bufsize=1, env=build_env(),
                                 start_new_session=True)
     except Exception as exc:
         return False, str(exc)
 
     timed_out = threading.Event()
 
-    def _stop():
-        # The whole session: the compilers pip started hold its output open,
-        # so without them gone the read loop below would wait for them.
-        try:
-            if hasattr(os, 'killpg'):
-                os.killpg(proc.pid, signal.SIGKILL)
-            else:
-                proc.kill()
-        except OSError:
-            pass
-
-    def _kill():
+    def _time_out():
         timed_out.set()
-        _stop()
+        _kill_session(proc)
 
-    watchdog = threading.Timer(timeout, _kill)
+    watchdog = threading.Timer(timeout, _time_out)
     watchdog.daemon = True
     watchdog.start()
     if on_start:
-        on_start(_stop)
+        on_start(lambda: _kill_session(proc))
     try:
-        for line in proc.stdout:
-            line = line.rstrip()
-            if not line:
-                continue
-            tail.append(line)
-            if on_line:
-                try:
-                    on_line(line)
-                except Exception:
-                    pass
+        _read_lines(proc.stdout, tail, on_line)
         proc.wait()
     except Exception as exc:
-        _kill()
+        _kill_session(proc)
         return False, str(exc)
     finally:
         watchdog.cancel()
-        try:
+        with contextlib.suppress(Exception):
             proc.stdout.close()
-        except Exception:
-            pass
 
     if timed_out.is_set():
         return False, f'timed out after {timeout}s\n' + '\n'.join(tail)

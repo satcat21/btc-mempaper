@@ -565,14 +565,13 @@ made while the service is running can be overwritten without warning.
 | `bitaxe_offline_retry_seconds` | Number | `30` | Any number of seconds above `0` | When every configured miner reports offline, retry after this instead of the full interval — that reading is often just the LAN not being up yet after a reboot |
 | `cache_metadata_write_interval_seconds` | Number | `300` | Any number of seconds above `0` — `0` does **not** mean "always", it falls back to the default | Debounce for cache-metadata writes, limiting SD card wear |
 | `disable_config_file_watching` | Boolean | `false` | `true`, `false` | Disable automatic config reload on file change. Set to `true` for faster startup on development machines |
-| `network_outage_tolerance_minutes` | Number | `45` | `5`–`10080` minutes | Minutes to retry WebSocket reconnection during outages. Read by the backup tool's WebSocket client, not by the block monitor, which retries with its own backoff for as long as it runs |
 | `tor_auto_restart` | Boolean | `true` | `true`, `false` | Last rung of the Tor recovery ladder: after ~35 minutes in which nothing has reached the mempool host over Tor, let mempaper restart the tor service. `install.sh` writes the sudoers rule it needs and enables the control socket the rung above it uses; where the rule is missing, mempaper logs the exact line and skips the rung. Set to `false` if the device runs other services that a tor restart would interrupt. |
 | `xpub_enable_gap_limit` | Boolean | `true` | `true`, `false` | Stop scanning XPUB after N unused addresses |
 | `xpub_gap_limit_last_n` | Number | `20` | `5`–`100` addresses | Number of consecutive empty addresses before stopping scan |
-| `xpub_gap_limit_increment` | Number | `10` | `1`–`50` addresses | How many addresses to scan per increment step |
-| `xpub_enable_bootstrap_search` | Boolean | `false` | `true`, `false` | Perform a wider initial address scan to find all used addresses (slower but more thorough) |
-| `xpub_bootstrap_max_addresses` | Number | `100` | `20`–`1000` addresses | Maximum addresses to scan during bootstrap search |
-| `xpub_bootstrap_increment` | Number | `10` | `1`–`50` addresses | Addresses per step during bootstrap search |
+| `xpub_gap_limit_increment` | Number | `20` | `1`–`50` addresses | How many addresses to scan per increment step |
+| `xpub_enable_bootstrap_search` | Boolean | `true` | `true`, `false` | Perform a wider initial address scan to find all used addresses (slower but more thorough) |
+| `xpub_bootstrap_max_addresses` | Number | `200` | `20`–`1000` addresses | Maximum addresses to scan during bootstrap search |
+| `xpub_bootstrap_increment` | Number | `20` | `1`–`50` addresses | Addresses per step during bootstrap search |
 | `font_regular` | String | `static/fonts/Roboto-Regular.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to regular font file |
 | `font_bold` | String | `static/fonts/Roboto-Bold.ttf` | Path to a `.ttf`, relative to the app directory or absolute | Path to bold font file |
 | `eink_auto_reboot` | Boolean | `true` | `true`, `false` | Last rung of the e-ink recovery ladder. A refresh that runs beyond 300 s has not reached the panel, and neither a service restart nor a fresh driver process clears that state — only a reboot does. Rate-limited to once every 6 hours and never triggered by a merely slow refresh, so a device with a healthy panel never reaches it. Set to `false` to be told in the log instead. See [Display states and recovery](#display-states-and-recovery) |

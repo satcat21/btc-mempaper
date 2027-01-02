@@ -20,6 +20,24 @@ _PRERENDER_MAX_AGE = 1800
 _FEE_COLOR_STEP = 0.05
 
 
+def empty_precache():
+    """The readings kept between renders, before anything has been fetched."""
+    return {
+        **{f'{name}_data': None for name in ('price', 'bitaxe', 'fee', 'network')},
+        **{f'{name}_last_update': 0 for name in ('price', 'bitaxe', 'fee', 'network')},
+        'block_height': None,
+        # The last values announced, to notice a change.
+        'last_price_value': None,
+        'last_bitaxe_blocks': None,
+        'last_fee_value': None,
+        'last_hashrate': None,
+        # The choice for the next render, in prioritize_large_scaled_meme mode.
+        'next_meme_path': None,
+        'selected_block_types': None,
+        'lock': threading.Lock(),
+    }
+
+
 def _all_miners_offline(stats):
     """Whether a Bitaxe reading has miners but none of them answered."""
     return stats.get('miners_total', 0) > 0 and stats.get('miners_online', 0) == 0
@@ -90,16 +108,10 @@ class CachingMixin:
         return age < max_age
 
     def _has_valid_cached_image(self) -> bool:
-        """Check if we have a valid cached image for the current block."""
-        if not (os.path.exists(self.current_image_path) and 
-                self.image_is_current and 
-                self.current_block_height is not None):
-            return False
-            
-        # If we're confident the image is current, don't keep checking mempool API
-        # This prevents unnecessary API calls and race conditions
-        return True
-    
+        """Whether the cached image shows the current block."""
+        return (self.image_is_current and self.current_block_height is not None
+                and os.path.exists(self.current_image_path))
+
     def _load_cache_metadata(self):
         """Restore what the cached images show, so that a restart can go on with them.
 
@@ -114,7 +126,7 @@ class CachingMixin:
             print("📁 Cache metadata exists but image files missing")
             return
         try:
-            with open(self.cache_metadata_path, 'r') as f:
+            with open(self.cache_metadata_path) as f:
                 metadata = json.load(f)
             self.current_block_height = metadata.get('block_height')
             self.current_block_hash = metadata.get('block_hash')
@@ -130,7 +142,7 @@ class CachingMixin:
             print(f"⚠️ Error loading cache metadata: {e}")
             self.current_block_height = None
             self.current_block_hash = None
-    
+
     def _deferred_save_cache_metadata(self):
         """Deferred disk save — writes at most once per 5 minutes to reduce SD card wear."""
         now = time.time()
@@ -148,19 +160,19 @@ class CachingMixin:
                 'timestamp': time.time(),
                 'image_path': self.current_image_path,
                 'eink_image_path': self.current_eink_image_path,
-                'current_meme_path': getattr(self, 'current_meme_path', None),
+                'current_meme_path': self.current_meme_path,
                 'last_eink_block_height': self.last_eink_block_height,
                 'last_eink_block_hash': self.last_eink_block_hash,
-                'displayed_info_blocks': getattr(self, 'displayed_info_blocks', []),
-                'displayed_bitaxe_data': getattr(self, 'displayed_bitaxe_data', None)
+                'displayed_info_blocks': self.displayed_info_blocks,
+                'displayed_bitaxe_data': self.displayed_bitaxe_data
             }
-            
+
             atomic_write_json(self.cache_metadata_path, metadata, indent=2)
             self._last_disk_save_time = time.time()
             self._disk_save_pending = False
         except Exception as e:
             print(f"⚠️ Error saving cache metadata: {e}")
-    
+
     def _start_precache_updater(self):
         """Start background thread that keeps slow-changing data fresh."""
         threading.Thread(target=self._precache_loop, daemon=True, name="PreCacheUpdater").start()
@@ -228,28 +240,26 @@ class CachingMixin:
         # rather than on the next sample so a day ends on time even if the next
         # reading is late, and so the only disk write the window makes lands on
         # the tick that is already doing work.
-        baseline = getattr(self.image_renderer, 'fee_baseline', None)
+        baseline = self.image_renderer.fee_baseline
         if baseline is not None:
             try:
                 baseline.roll_over()
             except Exception as e:
                 print(f"⚠️ Failed to close the fee day: {e}")
-        if getattr(self, 'socketio', None):
-            self.socketio.emit('date_changed', {'date': date.isoformat()}, room='authenticated')
+        self._tell_signed_in('date_changed', {'date': date.isoformat()})
         self._invalidate_prerender()
-        meme_path = getattr(self, 'current_meme_path', None)
+        meme_path = self.current_meme_path
         if (self.current_block_height and self.current_block_hash
                 and meme_path and os.path.exists(meme_path)):
             self._regenerate_image_with_cached_meme()
         else:
             self._background_image_generation(force_eink=True, use_cached_block=True)
-    
-    # Last reachability answer, so only changes reach the log.
-    _tang_reachable = None
+
+    _tang_reachable = None  # last answer, so that only changes reach the log
 
     def tang_server_lost(self):
         """True while sealed data is open but the server that unseals it is away."""
-        store = getattr(self, 'tang_store', None)
+        store = self.tang_store
         return (self._tang_reachable is False and store is not None
                 and store.is_enabled() and store.is_ready())
 
@@ -270,7 +280,7 @@ class CachingMixin:
         anyway - rather than a full unseal, so a reachable server costs
         milliseconds on a LAN and an unreachable one is bounded by ADV_TIMEOUT.
         """
-        store = getattr(self, 'tang_store', None)
+        store = self.tang_store
         if store is None or not store.is_enabled() or not store.is_ready():
             self._tang_reachable = None
             return
@@ -294,15 +304,11 @@ class CachingMixin:
             print(f"⚠️ Tang: server unreachable — {detail}")
             print("⚠️ Sealed data is still open in memory, but a restart would lock it")
 
-        if hasattr(self, 'socketio') and self.socketio:
-            try:
-                self.socketio.emit('tang_status', {
-                    'reachable': reachable,
-                    'state': store.state,
-                    'reason': '' if reachable else detail,
-                }, room='authenticated')
-            except Exception:
-                pass
+        self._tell_signed_in('tang_status', {
+            'reachable': reachable,
+            'state': store.state,
+            'reason': '' if reachable else detail,
+        })
 
     def _invalidate_prerender(self):
         """Invalidate the pre-rendered next-block image so it gets regenerated."""
@@ -390,37 +396,20 @@ class CachingMixin:
 
         print(f"💰 Pre-cache updated: Price {price:,.0f} {currency}")
         self._precache['last_price_value'] = price
-        if hasattr(self, 'socketio') and self.socketio:
-            self.socketio.emit('price_stats_updated', {
-                'price': price,
-                'currency': currency,
-                'moscow_time': price_data.get('moscow_time', 0),
-            }, room='authenticated')
+        self._tell_signed_in('price_stats_updated', {
+            'price': price,
+            'currency': currency,
+            'moscow_time': price_data.get('moscow_time', 0),
+        })
 
     def _check_for_missed_block(self, tip_height):
         """Notice when the chain has moved on without us and catch up.
 
-        New blocks arrive over a single WebSocket. When that connection dies in
-        a way it cannot detect, no block event is ever delivered again and the
-        device sits on a stale height indefinitely.
-
-        This is not specific to Tor, though Tor makes it far likelier: a circuit
-        can keep TCP nominally alive while carrying nothing, and a reconnect can
-        hang in the SOCKS handshake. Clearnet reaches the same state through a
-        router dropping an idle NAT mapping, a Wi-Fi roam leaving the socket
-        alive but unrouted, or a reverse proxy in front of a self-hosted mempool
-        closing an idle connection without a FIN arriving. Ping/pong catches many
-        of these, but not a reconnect that never completes — nothing sets a
-        connect timeout, so that attempt can block forever.
-
-        Observed in the wild on Tor: the socket dropped, announced a reconnect,
-        and no further block was seen while REST calls over the same proxy kept
-        working perfectly.
-
-        The pre-cache loop already fetches the tip height every cycle for the
-        fee display, so comparing it against the block we last rendered costs
-        nothing and bounds any stall to one pre-cache interval — whatever the
-        transport, and whatever wedged the socket.
+        New blocks arrive over a single WebSocket, which can die without
+        noticing: a Tor circuit that carries nothing, a dropped NAT mapping, a
+        reconnect that never completes. No further block would arrive then. The
+        pre-cache loop fetches the tip height anyway, so comparing it costs
+        nothing and bounds such a stall to one of its intervals.
         """
         try:
             if not tip_height:
@@ -459,7 +448,7 @@ class CachingMixin:
         # Force the monitor to rebuild its connection. Without this the socket
         # stays wedged and every future block needs this same recovery.
         try:
-            monitor = getattr(self, 'block_monitor', None)
+            monitor = self.block_monitor
             if monitor is not None and getattr(monitor, 'ws', None) is not None:
                 monitor.ws.close()
                 print("⚙️ Closed the stale block WebSocket to force a reconnect")
@@ -481,7 +470,7 @@ class CachingMixin:
             self._preselect_next_meme()
             if self._need_block_type('price', 'wallet') and due('price'):
                 try:
-                    self._store_fresh_price_data(self.image_renderer.fetch_btc_price(), now)
+                    self._store_fresh_price_data(self.image_renderer.btc_price_api.fetch_btc_price(), now)
                 except Exception as e:
                     print(f"⚠️ Failed to pre-cache price: {e}")
             if (self._need_block_type('bitaxe') and self._bitaxe_wanted()
@@ -498,7 +487,7 @@ class CachingMixin:
         # request, and no cold window when fee_parameter changes. Costs one
         # append to a list in RAM; the day is reduced to five medians and
         # written out once, when the date changes.
-        baseline = getattr(self.image_renderer, 'fee_baseline', None)
+        baseline = self.image_renderer.fee_baseline
         if fees and baseline is not None:
             try:
                 baseline.sample(fees)
@@ -577,14 +566,13 @@ class CachingMixin:
                 return
             print(f"🌐 Pre-cache updated: Hashrate {self.image_renderer._format_hashrate(hashrate)}")
             self._precache['last_hashrate'] = hashrate
-            if getattr(self, 'socketio', None):
-                self.socketio.emit('network_stats_updated', {
-                    'hashrate': hashrate,
-                    'difficulty': data['currentDifficulty'],
-                    # From the same fetch, for the difficulty card.
-                    'remaining_blocks': data.get('epochRemainingBlocks'),
-                    'change_percent': data.get('difficultyChange'),
-                }, room='authenticated')
+            self._tell_signed_in('network_stats_updated', {
+                'hashrate': hashrate,
+                'difficulty': data['currentDifficulty'],
+                # From the same fetch, for the difficulty card.
+                'remaining_blocks': data.get('epochRemainingBlocks'),
+                'change_percent': data.get('difficultyChange'),
+            })
         except Exception as e:
             print(f"⚠️ Failed to pre-cache network stats: {e}")
 
@@ -648,7 +636,7 @@ class CachingMixin:
             }
 
     def _fetch_price_reading(self, now):
-        fresh = self.image_renderer.fetch_btc_price()
+        fresh = self.image_renderer.btc_price_api.fetch_btc_price()
         self._store_fresh_price_data(fresh, now)
         # After an error the last known price, if there is one.
         return self._precache['price_data'] or fresh

@@ -35,7 +35,7 @@ async function notifySessionRenewed() {
                 // instead of vanishing as a silent unhandled rejection.
                 notifySessionRenewed().catch((err) => console.error('notifySessionRenewed failed:', err));
             }
-        } catch (e) { /* ignore */ }
+        } catch { /* ignore */ }
         return response;
     };
 })();
@@ -221,34 +221,18 @@ async function refreshSession() {
     }
 }
 
-/**
- * Check if user is actively editing the configuration
- */
-function isUserActivelyEditing() {
-    const formElements = document.querySelectorAll('[data-config-key]');
-    const now = Date.now();
-
-    for (const element of formElements) {
-        const lastActivity = element.lastActivityTime || 0;
-        if (now - lastActivity < 600000) { // Active in last 10 minutes
-            return true;
-        }
-    }
-    return false;
+// When a configuration field was last touched. Watched on the document, which
+// also covers fields that are added later.
+let lastEditAt = 0;
+for (const type of ['input', 'change', 'click', 'focus']) {
+    document.addEventListener(type, (e) => {
+        if (e.target.closest?.('[data-config-key]')) lastEditAt = Date.now();
+    }, true);
 }
 
-/**
- * Track user activity on form elements
- */
-function trackUserActivity() {
-    const formElements = document.querySelectorAll('[data-config-key]');
-    formElements.forEach(element => {
-        ['input', 'change', 'click', 'focus'].forEach(eventType => {
-            element.addEventListener(eventType, () => {
-                element.lastActivityTime = Date.now();
-            });
-        });
-    });
+/** Whether the configuration was edited in the last ten minutes. */
+function isUserActivelyEditing() {
+    return Date.now() - lastEditAt < 600000;
 }
 
 function showSessionExpiredMessage() {
@@ -334,9 +318,6 @@ function initializeSessionManager() {
 
     // Initial session check after 5 seconds
     setTimeout(syncSessionStatus, 5000);
-
-    // Track user activity on form elements (no-op on pages without them)
-    setTimeout(trackUserActivity, 1000);
 }
 
 /**

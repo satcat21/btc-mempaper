@@ -25,6 +25,13 @@ _WEEKDAYS = {'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 
 class UpdateSchedulerMixin:
     """Scheduled software updates and the deferred Pillow rebuild."""
 
+    _update_running = False      # a software update, see SoftwareUpdate
+    _apt_running = False         # a system upgrade, see SystemUpdate
+    _preview_running = False     # apt working out what an upgrade would do
+    _auto_update_started = False  # set once the schedule is being kept
+    _wheel_rebuild = None        # the running package rebuild
+    _wheel_rebuild_state = None  # its progress
+
     def _start_pillow_rebuild_if_needed(self):
         """Rebuild Pillow from source in the background if a previous update changed its version."""
         if not os.path.exists(PILLOW_FLAG) or not os.path.exists(VENV_PIP):
@@ -153,14 +160,6 @@ class UpdateSchedulerMixin:
         self._tell_signed_in('wheel_rebuild_pending',
                              {'packages': [n for n, _, _ in wanted], 'target': target})
 
-    def _tell_signed_in(self, event, data):
-        """Send an event to every signed-in browser, if there are any."""
-        try:
-            if getattr(self, 'socketio', None):
-                self.socketio.emit(event, data, room='authenticated')
-        except Exception:
-            pass
-
     def _start_auto_update_scheduler(self):
         """One-shot timer scheduler for automatic updates.
 
@@ -170,10 +169,13 @@ class UpdateSchedulerMixin:
         self._auto_update_timer = None
         self._auto_update_last_run = None   # date of last completed run
         self._last_logged_update_target = None
-        # Set here rather than defined as a method: a config change reschedules
-        # only where the scheduler was started.
-        self._reschedule_auto_update = self._schedule_auto_update
+        self._auto_update_started = True
         self._schedule_auto_update()
+
+    def _reschedule_auto_update(self):
+        """Follow a changed schedule, where the scheduler was started."""
+        if self._auto_update_started:
+            self._schedule_auto_update()
 
     def _next_auto_update(self):
         """The datetime of the next automatic update, or None if disabled / no days
@@ -222,13 +224,13 @@ class UpdateSchedulerMixin:
         """Upgrade the system packages, then mempaper if a newer release exists."""
         self._auto_update_timer = None
         now = datetime.datetime.now()
-        busy = getattr(self, '_update_running', False) or getattr(self, '_apt_running', False)
+        busy = self._update_running or self._apt_running
         # A timer that fires twice on one day only reschedules.
         if self._auto_update_last_run != now.date() and not busy:
             self._auto_update_last_run = now.date()
             print(f"🔄 Auto-update triggered at {now.strftime('%Y-%m-%d %H:%M')}")
             try:
-                if getattr(self, 'socketio', None):
+                if self.socketio:
                     self.socketio.emit('auto_update_started')
                 self._auto_update_system_packages()
                 self._auto_update_software()
@@ -334,7 +336,7 @@ class UpdateSchedulerMixin:
             print("✅ Auto-update: display idle — safe to restart")
         else:
             print("⚠️ Auto-update: display lock timeout after 150s — restarting anyway")
-        if getattr(self, 'socketio', None):
+        if self.socketio:
             self.socketio.emit('service_restarting', {
                 'reason': 'auto_update', 'tag': tag, 'estimated_seconds': 25})
             time.sleep(1)
@@ -343,13 +345,11 @@ class UpdateSchedulerMixin:
 
 def _remove_quietly(path):
     """Delete a file that may already be gone."""
-    try:
+    with contextlib.suppress(OSError):
         os.remove(path)
-    except OSError:
-        pass
 
 
-def _print_indented(line, header=False):
+def _print_indented(line, **_):
     """Log a line that one of the update steps reports."""
     print(f"   {line}")
 
@@ -373,7 +373,7 @@ def _apt_mounts():
 def _apt_step(step):
     """Run an apt step; returns its exit code and the lines it printed."""
     lines = []
-    return run_apt_step(step, lambda line, header=False: lines.append(line)), lines
+    return run_apt_step(step, lambda line, **_: lines.append(line)), lines
 
 
 def _upgrade_packages():

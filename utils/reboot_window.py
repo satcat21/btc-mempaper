@@ -36,5 +36,5 @@ def in_reboot_window(h, m, reboot_hm, before_minutes=120, after_minutes=15):
     block_end   = (reboot + after_minutes)  % (24 * 60)
     if block_start <= block_end:
         return block_start <= candidate < block_end
-    else:  # window wraps midnight
-        return candidate >= block_start or candidate < block_end
+    # window wraps midnight
+    return candidate >= block_start or candidate < block_end

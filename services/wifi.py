@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -145,8 +146,23 @@ class RecoveryLimits(NamedTuple):
     startup_grace: int
 
 
+def _clear_ssh_keys():
+    """Remove the SSH keys set up through mempaper, which would otherwise still
+    let their owners in after a reset."""
+    for path, clear in ((own_keys_path(), clear_managed_keys),
+                        (PI_KEYS_PATH, clear_managed_keys_as_root)):
+        try:
+            if clear(path):
+                print(f'🧹 Cleared mempaper-managed SSH keys from {path}')
+        except Exception as e:
+            print(f'⚠️ Could not clear SSH keys from {path}: {e}')
+
+
 class WifiHotspotMixin:
-    """Wi-Fi and the setup hotspot: interface detection, nmcli wrappers, hostapd"""
+    """The Wi-Fi connection and the setup hotspot."""
+
+    _last_hotspot_error = None
+    _hotspot_failure_shown = False
 
     # Of the nft rule that accepts hotspot clients, while this process knows it.
     _nft_hotspot_handle = None
@@ -391,7 +407,7 @@ class WifiHotspotMixin:
         if not os.path.exists(self.setup_mode_flag_path):
             return False
         try:
-            with open(self.setup_mode_flag_path, 'r', encoding='utf-8') as f:
+            with open(self.setup_mode_flag_path, encoding='utf-8') as f:
                 data = json.load(f)
             return bool(data.get('enabled', False))
         except Exception:
@@ -407,7 +423,7 @@ class WifiHotspotMixin:
         if not os.path.exists(self.setup_mode_flag_path):
             return payload
         try:
-            with open(self.setup_mode_flag_path, 'r', encoding='utf-8') as f:
+            with open(self.setup_mode_flag_path, encoding='utf-8') as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 payload.update(data)
@@ -424,13 +440,9 @@ class WifiHotspotMixin:
         full_cfg = self.config_manager.get_current_config()
         removed = [k for k in _RESET_KEYS + _RESET_TABLES if k in full_cfg]
         _remove_user_data(full_cfg)
-        if self.config_manager.secure_manager:
-            if not self.config_manager.secure_manager.save_secure_config(full_cfg):
-                print('❌ Failed to persist cleared admin credentials to disk — '
-                      'device will still show as configured after reboot!')
-        else:
-            with open(os.path.join('config', 'config.json'), 'w', encoding='utf-8') as f:
-                json.dump(full_cfg, f, indent=2)
+        if not self.config_manager.secure_manager.save_secure_config(full_cfg):
+            print('❌ Failed to persist cleared admin credentials to disk — '
+                  'device will still show as configured after reboot!')
         _remove_user_data(self.config)
         _remove_user_data(self.config_manager.config)
 
@@ -438,32 +450,11 @@ class WifiHotspotMixin:
         self._highest_donation = None
         self._donation_history = []
 
-        # The process goes on running, so its copies in memory have to go too:
-        # balances would be shown from them, and written back to the files.
-        try:
-            from managers.unified_secure_cache import get_unified_cache
-            unified = get_unified_cache()
-            for section in ('wallet_balance_cache', 'block_reward_cache', 'optimized_balance_cache'):
-                unified.clear_cache(section)
-            wallet_api = getattr(self.image_renderer, 'wallet_api', None)
-            if wallet_api is not None:
-                wallet_api.clear_caches()
-            if getattr(self, 'block_monitor', None):
-                self.block_monitor._update_monitored_addresses()
-        except Exception as e:
-            print(f'⚠️ Could not clear the caches in memory: {e}')
+        self._forget_user_data_in_memory()
         for path in (self._donations_file, *_USER_DATA_FILES):
             with contextlib.suppress(OSError):
                 os.remove(path)
-
-        # Without this, whoever had SSH access would keep it after a reset.
-        for path, clear in ((own_keys_path(), clear_managed_keys),
-                            (PI_KEYS_PATH, clear_managed_keys_as_root)):
-            try:
-                if clear(path):
-                    print(f'🧹 Cleared mempaper-managed SSH keys from {path}')
-            except Exception as e:
-                print(f'⚠️ Could not clear SSH keys from {path}: {e}')
+        _clear_ssh_keys()
 
         if removed:
             print(f"🧹 Cleared sensitive data: {', '.join(removed)}")
@@ -475,10 +466,8 @@ class WifiHotspotMixin:
         # it is reachable until a network has been joined.
         from utils import network_gate
         network_gate.set_offline(bool(enabled), 'setup mode')
-        try:
+        with contextlib.suppress(Exception):
             os.makedirs(os.path.dirname(self.setup_mode_flag_path), exist_ok=True)
-        except Exception:
-            pass
 
         if not enabled:
             try:
@@ -648,6 +637,20 @@ class WifiHotspotMixin:
         return nmcli_properties(
             self._nmcli_read(['connection', 'show', uuid])).get('802-11-wireless.ssid')
 
+    def _forget_user_data_in_memory(self):
+        """Empty the caches of the running process, which would otherwise show
+        the old balances and write them back to the files."""
+        try:
+            from managers.unified_secure_cache import get_unified_cache
+            unified = get_unified_cache()
+            for section in ('wallet_balance_cache', 'block_reward_cache', 'optimized_balance_cache'):
+                unified.clear_cache(section)
+            self.image_renderer.wallet_api.clear_caches()
+            if self.block_monitor:
+                self.block_monitor._update_monitored_addresses()
+        except Exception as e:
+            print(f'⚠️ Could not clear the caches in memory: {e}')
+
     def _scan_wifi(self, interface, saved=None):
         """Nearby networks, strongest first, or None if the scan failed.
 
@@ -669,6 +672,10 @@ class WifiHotspotMixin:
                 network['in_use'] = network['ssid'] == active
             return networks
 
+        return self._scan_wifi_via_nmcli(interface, own_ssid)
+
+    def _scan_wifi_via_nmcli(self, interface, own_ssid):
+        """Nearby networks, strongest first, or None if the scan failed."""
         # sudo, because an unprivileged user gets an empty list in AP mode.
         self._nmcli(['device', 'wifi', 'rescan', 'ifname', interface])
         time.sleep(2)
@@ -736,10 +743,8 @@ class WifiHotspotMixin:
             # rewrite would otherwise keep whatever an earlier version left.
             # Before the write, not after: the secret goes in once nobody else
             # can open it. No-op on Windows, which has no such bits.
-            try:
+            with contextlib.suppress(AttributeError, OSError):
                 os.fchmod(f.fileno(), 0o600)
-            except (AttributeError, OSError):
-                pass
             f.write(text)
 
     def _generate_setup_credentials(self):
@@ -1106,10 +1111,8 @@ class WifiHotspotMixin:
     def _stop_hostapd(self):
         subprocess.run(['sudo', 'systemctl', 'stop', 'mempaper-hostapd.service'],
                        capture_output=True, timeout=15)
-        try:
+        with contextlib.suppress(OSError):
             os.remove(self._HOSTAPD_CONF)
-        except OSError:
-            pass
 
     def _start_captive_dns(self, interface, hotspot_ip):
         """Write the dnsmasq config and (re)start mempaper-dnsmasq.service."""
@@ -1158,15 +1161,13 @@ class WifiHotspotMixin:
         # Block DNS-over-TLS (TCP 853 FORWARD) so Android 9+ falls back to plain
         # UDP DNS quickly instead of timing out on a TLS handshake.
         if shutil.which('iptables'):
-            try:
+            with contextlib.suppress(Exception):
                 subprocess.run(
                     ['sudo', 'iptables', '-t', 'filter', '-I', 'FORWARD',
                      '-i', interface, '-p', 'tcp', '--dport', '853',
                      '-j', 'REJECT'],
                     capture_output=True, timeout=10,
                 )
-            except Exception:
-                pass
 
     def _stop_captive_dns(self):
         """Stop the captive-portal dnsmasq and remove all iptables rules it added."""
@@ -1190,10 +1191,8 @@ class WifiHotspotMixin:
 
         subprocess.run(['sudo', 'systemctl', 'stop', 'mempaper-dnsmasq.service'],
                        capture_output=True, timeout=15)
-        try:
+        with contextlib.suppress(OSError):
             os.remove(self._CAPTIVE_DNS_CONF)
-        except OSError:
-            pass
 
     def _get_web_port(self):
         """Return the configured HTTP port (default 5000)."""
@@ -1244,8 +1243,7 @@ class WifiHotspotMixin:
                 from lib.onboarding_renderer import stamp_qr_codes_on_image
                 base_img = _Image.open(delivery_eink).convert('RGB')
                 _, path = stamp_qr_codes_on_image(
-                    base_img, ssid, password, portal_url, self.config,
-                    eink=True)
+                    base_img, ssid, password, portal_url, self.config)
         except Exception as e:
             print(f'⚠️ Could not stamp QR codes onto the delivery image: {e}')
         if not path:
@@ -1271,9 +1269,9 @@ class WifiHotspotMixin:
         that means the QR codes never appear. Waiting for the panel first
         keeps this frame the one that gets drawn.
         """
-        lock = getattr(self, '_display_worker_lock', None)
+        lock = self._display_worker_lock
         waited = 0
-        while lock is not None and lock.locked() and waited < max_wait:
+        while lock.locked() and waited < max_wait:
             time.sleep(2)
             waited += 2
         if waited:
@@ -1288,10 +1286,10 @@ class WifiHotspotMixin:
         what went wrong. Shown once per boot; the recovery monitor keeps
         retrying, and a successful start replaces it with the QR codes.
         """
-        if not self.e_ink_enabled or getattr(self, '_hotspot_failure_shown', False):
+        if not self.e_ink_enabled or self._hotspot_failure_shown:
             return
         self._hotspot_failure_shown = True
-        reason = getattr(self, '_last_hotspot_error', None) or 'unknown error - see the service log'
+        reason = self._last_hotspot_error or 'unknown error - see the service log'
         try:
             from lib.onboarding_renderer import render_notice_screen
             _, path = render_notice_screen(
@@ -1306,78 +1304,33 @@ class WifiHotspotMixin:
         except Exception as e:
             print(f'⚠️ Could not show the hotspot failure screen: {e}')
 
+    def _local_ip(self):
+        """This device's address in the network, None if it has none yet."""
+        for _ in range(5):
+            try:
+                # Sends nothing: connecting a UDP socket only picks the route.
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.settimeout(2)
+                    s.connect(('8.8.8.8', 80))
+                    return s.getsockname()[0]
+            except OSError:
+                time.sleep(2)
+        return None
+
     def _display_onboarding_connected_screen(self):
         """Render the post-connection QR screen, display it, then restore normal
         operation after 60 seconds."""
-        import socket as _socket
-
-        # Suppress other e-ink updates while the connected screen is showing
+        # Keeps other images off the panel meanwhile.
         self._onboarding_connected_active = True
-
-        # Give the OS a moment to assign an IP after the connection settles.
-        time.sleep(3)
-
-        ip = None
-        for _ in range(5):
-            try:
-                s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
-                s.settimeout(2)
-                s.connect(('8.8.8.8', 80))
-                ip = s.getsockname()[0]
-                s.close()
-                break
-            except Exception:
-                time.sleep(2)
-
-        port       = self._get_web_port()
-        access_url = f'http://{ip}:{port}' if ip else f'http://<pi-ip>:{port}'
-
         try:
-            from lib.onboarding_renderer import render_connected_screen
-            eink_img, path = render_connected_screen(access_url, self.config, timeout_seconds=60,
-                                                     translations=self.translations)
-            if path:
-                print(f'📺 Displaying connected onboarding screen on e-ink ({access_url})')
-                self._display_on_epaper_async(path, None, None)
-                render_start = time.time()
-
-            # Render web version (same screen) and serve it as the dashboard image
-            # so the browser shows the connected screen instead of a stale/broken template.
-            try:
-                web_img, _ = render_connected_screen(access_url, self.config, timeout_seconds=60,
-                                                     eink=False, translations=self.translations)
-                if web_img:
-                    self._publish_web_image(web_img)
-                    print('📺 Connected screen also set as web dashboard image')
-            except Exception:
-                pass  # non-fatal — web image is cosmetic
+            self._hold_connected_screen()
         except Exception as e:
-            print(f'⚠️ Could not render connected onboarding screen: {e}')
-            return
-
-        # The e-ink display worker takes ~40s to render.  Start the 60s
-        # countdown from when the image was submitted to the display, so the
-        # total on-screen time is ~60s, not render_time + 60s.
-        #
-        # Bounded wait, not an unconditional 'with': the vendor Waveshare
-        # driver's busy-pin polling loop has no timeout of its own, and a
-        # hardware-level hang there would otherwise block every other e-ink
-        # update indefinitely.
-        acquired = self._display_worker_lock.acquire(timeout=90)
-        if acquired:
-            self._display_worker_lock.release()
-        else:
-            print('⚠️ Display worker lock timeout after 90s — e-ink hardware may be stuck; continuing anyway')
-        elapsed = time.time() - render_start
-        remaining = max(0, 60 - elapsed)
-        print(f'📺 Connected screen on e-ink (render took {elapsed:.0f}s, waiting {remaining:.0f}s more)')
-        if remaining > 0:
-            time.sleep(remaining)
-        # After onboarding, always force a fresh image generation.
-        # The cached image is likely stale (old block height, old language)
-        # because it was rendered before the WiFi setup / language change.
-        self._onboarding_connected_active = False
+            print(f'⚠️ Could not show the connected onboarding screen: {e}')
+        finally:
+            self._onboarding_connected_active = False
         try:
+            # Unconditionally: the cached image dates from before the Wi-Fi
+            # setup, with its block height and language.
             print('⚙️ Onboarding complete — forcing fresh dashboard image generation')
             self.image_is_current = False
             self.last_eink_block_height = None
@@ -1385,6 +1338,32 @@ class WifiHotspotMixin:
             self._background_image_generation(force_eink=True)
         except Exception as e:
             print(f'⚠️ Could not generate fresh image after onboarding: {e}')
+
+    def _hold_connected_screen(self, seconds=60):
+        """Show the dashboard address on the panel and in the browser for a while."""
+        from lib.onboarding_renderer import render_connected_screen
+        # Give the OS a moment to assign an IP after the connection settles.
+        time.sleep(3)
+        access_url = f"http://{self._local_ip() or '<pi-ip>'}:{self._get_web_port()}"
+        image, path = render_connected_screen(access_url, self.config, timeout_seconds=seconds,
+                                              translations=self.translations)
+        print(f'📺 Displaying connected onboarding screen on e-ink ({access_url})')
+        self._display_on_epaper_async(path, None, None)
+        submitted = time.time()
+        self._publish_web_image(image)
+        print('📺 Connected screen also set as web dashboard image')
+
+        # The time runs from the submission, as the panel takes ~40 s to draw.
+        # The wait for it is bounded: the vendor driver polls the busy pin
+        # without a timeout, so stuck hardware would block here for good.
+        if self._display_worker_lock.acquire(timeout=90):
+            self._display_worker_lock.release()
+        else:
+            print('⚠️ Display worker lock timeout after 90s — e-ink hardware may be stuck; continuing anyway')
+        elapsed = time.time() - submitted
+        remaining = max(0, seconds - elapsed)
+        print(f'📺 Connected screen on e-ink (render took {elapsed:.0f}s, waiting {remaining:.0f}s more)')
+        time.sleep(remaining)
 
     def _start_wifi_recovery_monitor(self):
         if self._wifi_recovery_thread_started:

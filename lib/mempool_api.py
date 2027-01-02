@@ -53,7 +53,7 @@ def quantize_fee(value):
 
 class MempoolAPI:
     """Handles communication with Bitcoin mempool API."""
-    
+
     def __init__(self, host="127.0.0.1", port="4081", use_https=False, verify_ssl=True,
                  username=None, password=None, proxies=None):
         self.host = host
@@ -122,7 +122,7 @@ class MempoolAPI:
     def get_tip_height(self):
         """
         Get the current blockchain tip height.
-        
+
         Returns:
             int: Block height as integer (or 0 if failed)
         """
@@ -131,7 +131,7 @@ class MempoolAPI:
             response = self._get(url, 5)
             response.raise_for_status()
             height_str = response.text.strip()
-            
+
             # If height is 0, try to recover using tip hash
             if str(height_str) == "0":
                  print("⚠️ Tip height is 0, attempting recovery via tip hash...")
@@ -140,16 +140,16 @@ class MempoolAPI:
                      recovered_height = self.get_height_from_hash(tip_hash)
                      if str(recovered_height) != "0":
                          return int(recovered_height)
-            
+
             return int(height_str)
         except (requests.RequestException, ValueError) as e:
             print(f"Error fetching block height: {e}")
             return int(self.fallback_data["block_height"])
-    
+
     def get_tip_hash(self):
         """
         Get the current blockchain tip hash.
-        
+
         Returns:
             str: Block hash as string
         """
@@ -161,14 +161,14 @@ class MempoolAPI:
         except requests.RequestException as e:
             print(f"Error fetching block hash: {e}")
             return self.fallback_data["block_hash"]
-    
+
     def get_height_from_hash(self, block_hash):
         """
         Get block height for a specific block hash.
-        
+
         Args:
             block_hash (str): The hash of the block to query
-            
+
         Returns:
             int: Block height as integer, or 0 if failed
         """
@@ -185,14 +185,14 @@ class MempoolAPI:
     def get_current_block_info(self):
         """
         Get both current block height and hash.
-        
+
         Returns:
             dict: Dictionary containing 'block_height' and 'block_hash'
         """
         try:
             height = self.get_tip_height()
             block_hash = self.get_tip_hash()
-            
+
             # Correction logic: If height is 0 but hash is valid (not genesis/fallback),
             # assume height fetch failed and try to look it up via hash
             fallback_hash = self.fallback_data["block_hash"]
@@ -202,7 +202,7 @@ class MempoolAPI:
                  if recovered_height != 0:
                      print(f"✅ Recovered block height: {recovered_height}")
                      height = recovered_height
-            
+
             return {
                 "block_height": height,
                 "block_hash": block_hash
@@ -210,7 +210,7 @@ class MempoolAPI:
         except Exception as e:
             print(f"Error getting block info, using fallback: {e}")
             return self.fallback_data.copy()
-    
+
     def get_json(self, path, base_timeout=10):
         """One endpoint, decoded. Raises on a transport or HTTP error."""
         response = self._get(f"{self.base_url}{path}", base_timeout)

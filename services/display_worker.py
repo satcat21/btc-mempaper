@@ -1,236 +1,232 @@
 """The persistent e-ink worker subprocess: starting it, streaming its stdout
 and stderr, dispatching refreshes and surfacing its errors.
 """
+from utils.atomic_io import atomic_write_json
 from utils.paths import PROJECT_ROOT
 
-import subprocess
+import contextlib
 import json
 import os
 import queue
+import statistics
+import subprocess
+import sys
 import threading
 import time
 
+# Hardware chatter of the panel drivers, kept out of the log.
+_DRIVER_CHATTER = ("Write PON", "Write DRF", "Write POF", "e-Paper busy",
+                   "EPD init...", "bcm2835 init success", "Display Done!!")
+
+
+def _ensure_parent(path):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+
 
 class DisplayWorkerMixin:
-    """The persistent e-ink worker subprocess: starting it, streaming its stdout"""
+    """Showing images on the panel through a worker process, and noticing and
+    recovering from a panel that does not respond."""
+
+    _display_fault = None              # {'since', 'attempts', 'message'} in the error state
+    _priority_display_pending = False  # the panel is reserved for a priority refresh
+    _force_display_clear = False       # the next refresh starts with a blanking pass
+    _refresh_times = None              # see _refresh_history()
+    _refresh_times_device = None
 
     def _display_on_epaper_async(self, image_path, block_height=None, block_hash=None,
                                  priority=False):
         """Display image on e-Paper via persistent worker process.
 
         priority: this frame matters more than whatever else wants the panel.
-        Ordinary refreshes give up when one is already running - two full
-        refreshes back to back can wedge the BUSY line - and are content to
-        be retried later. The factory reset's delivery image has no later:
+        Ordinary refreshes give up when one is already running and are content
+        to be retried later. The factory reset's delivery image has no later:
         the device powers off straight after, so it waits its turn instead,
         and blocks any ordinary refresh from taking the panel before it.
         """
-
         if priority:
             self._priority_display_pending = True
-        elif getattr(self, '_priority_display_pending', False):
-            # A frame that must reach the panel is on its way; anything
-            # ordinary would only be overwritten by it moments later.
+        elif self._priority_display_pending:
             print('📌 Display reserved for a priority refresh - skipping this one')
             return
 
-        # Skip immediately if this block is already superseded
-        if block_height:
-            current_block = getattr(self, 'current_block_height', 0) or 0
-            if int(block_height) < int(current_block):
-                print(f"⏭️ Skipping e-paper display for old block {block_height} (current: {current_block})")
-                # Nothing will reach the finally below to lift the reservation.
-                self._priority_display_pending = False
-                return
-
-        def display_in_worker():
-            # Non-blocking: if a display is already running, don't queue a second
-            # worker call right behind it. Two full hardware refreshes back-to-back
-            # (e.g. a settings change firing moments after a block-triggered refresh)
-            # can leave the panel's BUSY line stuck, hanging the driver until the
-            # refresh budget runs out. Just remember to refresh once more when free.
-            if priority:
-                # Waits, where an ordinary refresh would have given up, for as
-                # long as the worker itself is given.
-                if not self._display_worker_lock.acquire(
-                        timeout=self.DISPLAY_REFRESH_TIMEOUT_SECS):
-                    print('⚠️ Priority refresh gave up waiting for the panel')
-                    self._priority_display_pending = False
-                    return
-            elif not self._display_worker_lock.acquire(blocking=False):
-                self._pending_eink_refresh = True
-                print(f"📌 Display busy — queued refresh for block {block_height}")
-                return
-
-            try:
-                display_start = time.time()
-                print(f"⚙️ Starting e-paper display for block {block_height} at {time.strftime('%H:%M:%S')}")
-
-                try:
-                    worker = self._get_or_start_display_worker()
-                except Exception as e:
-                    print(f"❌ Could not start display worker: {e}")
-                    self._emit_display_error(str(e))
-                    return
-
-                # Starting a worker costs ~9s of interpreter and driver import
-                # on an ARMv6 Pi, and that is not panel time. Timed separately
-                # so the judgement below is made on what the panel actually did:
-                # a refresh that follows a worker restart would otherwise be
-                # inflated by exactly that startup, which is the case the
-                # recovery ladder judges most harshly.
-                panel_start = time.time()
-                try:
-                    _cmd = {"image_path": image_path}
-                    # Set by the recovery ladder after an abnormal refresh, and
-                    # consumed once: the blanking pass is expensive and is a
-                    # recovery step, not a mode.
-                    if getattr(self, '_force_display_clear', False):
-                        _cmd["full_clear"] = True
-                        self._force_display_clear = False
-                    worker.stdin.write(json.dumps(_cmd) + "\n")
-                    worker.stdin.flush()
-                except Exception as e:
-                    print(f"❌ Failed to send command to display worker: {e}")
-                    self._kill_display_worker(worker)  # force restart next time
-                    self._emit_display_error(str(e))
-                    return
-
-                budget = self.DISPLAY_REFRESH_TIMEOUT_SECS
-                try:
-                    result = self._display_worker_results.get(timeout=budget)
-                except queue.Empty:
-                    device_name = self.config.get("omni_device_name", "unknown")
-                    print(f"❌ E-paper display timed out after {budget}s")
-                    print(f"   The selected display driver '{device_name}' may be incorrect.")
-                    print("   Run: python tools/configure_display.py")
-                    # Kill the stuck worker rather than abandoning it — an orphaned
-                    # process still holds the GPIO lines (e.g. RST), so the next
-                    # worker's driver import fails with "GPIO busy"/"pin already in
-                    # use" and silently falls back to no-hardware mode from then on.
-                    self._kill_display_worker(worker)
-                    self._emit_display_error(
-                        f'Display timed out after {budget}s. The driver "{device_name}" '
-                        f'may be incorrect. Check Settings → Display.'
-                    )
-                    return
-
-                display_duration = time.time() - display_start
-                panel_duration = time.time() - panel_start
-
-                if result.get("worker_died"):
-                    print("❌ Display worker died unexpectedly")
-                    self._kill_display_worker(worker)
-                    self._emit_display_error("Worker process died")
-                    return
-
-                slow_threshold = self._slow_refresh_threshold()
-                if result.get("success") and panel_duration > slow_threshold:
-                    # The driver returned success, but took far longer than this
-                    # panel ever needs. SPI carries no acknowledgement and e-ink
-                    # cannot be read back, so a refresh the panel ignored still
-                    # reports success in a normal-looking time - which means the
-                    # abnormal one is the only moment the fault is visible at
-                    # all. Spend it.
-                    self._recover_display(worker, panel_duration, slow_threshold)
-                elif result.get("success"):
-                    print(f"✅ E-paper display completed in {display_duration:.2f}s")
-                    # Only healthy refreshes calibrate the threshold.
-                    self._record_refresh_time(panel_duration)
-                    self._last_display_error = None  # clear any previous error
-                    self._consecutive_display_failures = 0
-                    # The panel is behaving, so the recovery history stops
-                    # counting against the next genuine fault.
-                    self._clear_reboot_state()
-                    if getattr(self, '_display_fault', None):
-                        print("✅ e-Paper display recovered — leaving the error state")
-                        self._set_display_fault(None)
-
-                    # Update block tracking if this result is still current
-                    if block_height and block_hash:
-                        current_height = getattr(self, 'last_eink_block_height', 0) or 0
-                        latest_block = getattr(self, 'current_block_height', 0) or 0
-                        if int(block_height) >= int(current_height):
-                            self.last_eink_block_height = block_height
-                            self.last_eink_block_hash = block_hash
-                            # Only log if this is actually the latest block (avoid confusion)
-                            if int(block_height) >= int(latest_block):
-                                print(f"💾 E-ink display tracking updated: Block {block_height}")
-
-                    if hasattr(self, 'socketio'):
-                        self.socketio.emit('display_update', {
-                            'status': 'success',
-                            'message': f'Display updated in {display_duration:.1f}s',
-                            'block_height': block_height,
-                            'timestamp': time.time()
-                        })
-                else:
-                    error = result.get("error", "unknown error")
-                    print(f"⚠️ E-paper display failed after {display_duration:.2f}s: {error}")
-                    if result.get("traceback"):
-                        for line in result["traceback"].splitlines():
-                            print(f"   {line}")
-                    self._emit_display_error(error)
-            finally:
-                if priority:
-                    self._priority_display_pending = False
-                self._display_worker_lock.release()
-                # Run any refresh that came in while we were busy, now that we're free.
-                if getattr(self, '_pending_eink_refresh', False):
-                    self._pending_eink_refresh = False
-                    print("📌 Executing pending e-ink refresh...")
-                    self._display_on_epaper_async(self._eink_worker_path(),
-                                                  self.current_block_height, self.current_block_hash)
+        current_block = self.current_block_height or 0
+        if block_height and int(block_height) < int(current_block):
+            print(f"⏭️ Skipping e-paper display for old block {block_height} (current: {current_block})")
+            self._priority_display_pending = False
+            return
 
         try:
-            threading.Thread(target=display_in_worker, daemon=True).start()
+            threading.Thread(target=self._run_display,
+                             args=(image_path, block_height, block_hash, priority), daemon=True).start()
         except Exception:
             # A reservation nothing is coming to honour would block every
             # later refresh for the life of the process.
             self._priority_display_pending = False
             raise
 
+    def _run_display(self, image_path, block_height, block_hash, priority):
+        """One refresh, and after it the one asked for while the panel was busy."""
+        if not self._claim_panel(block_height, priority):
+            return
+        try:
+            self._refresh_panel(image_path, block_height, block_hash)
+        finally:
+            if priority:
+                self._priority_display_pending = False
+            self._display_worker_lock.release()
+            if self._pending_eink_refresh:
+                self._pending_eink_refresh = False
+                print("📌 Executing pending e-ink refresh...")
+                self._push_eink_image()
+
+    def _claim_panel(self, block_height, priority):
+        """Take the panel lock. Returns False if this refresh is not to run now.
+
+        Two full refreshes back to back can leave the panel's BUSY line stuck,
+        so an ordinary one does not queue up behind a running one: it is only
+        noted that one more is wanted.
+        """
+        if priority:
+            if self._display_worker_lock.acquire(timeout=self.DISPLAY_REFRESH_TIMEOUT_SECS):
+                return True
+            print('⚠️ Priority refresh gave up waiting for the panel')
+            self._priority_display_pending = False
+            return False
+        if self._display_worker_lock.acquire(blocking=False):
+            return True
+        self._pending_eink_refresh = True
+        print(f"📌 Display busy — queued refresh for block {block_height}")
+        return False
+
+    def _refresh_panel(self, image_path, block_height, block_hash):
+        """Have the worker show this image and judge how that went."""
+        started = time.time()
+        print(f"⚙️ Starting e-paper display for block {block_height} at {time.strftime('%H:%M:%S')}")
+        try:
+            worker = self._get_or_start_display_worker()
+        except Exception as e:
+            print(f"❌ Could not start display worker: {e}")
+            self._emit_display_error(str(e))
+            return
+
+        # Timed apart from the worker's start, which costs ~9s of imports on an
+        # ARMv6 Pi: the judgement below is about what the panel did.
+        panel_started = time.time()
+        if (result := self._request_refresh(worker, image_path)) is None:
+            return
+        duration = time.time() - started
+        panel_duration = time.time() - panel_started
+
+        if not result.get("success"):
+            error = result.get("error", "unknown error")
+            print(f"⚠️ E-paper display failed after {duration:.2f}s: {error}")
+            for line in (result.get("traceback") or '').splitlines():
+                print(f"   {line}")
+            self._emit_display_error(error)
+            return
+
+        threshold = self._slow_refresh_threshold()
+        if panel_duration > threshold:
+            # SPI carries no acknowledgement and e-ink cannot be read back, so
+            # a refresh the panel ignored still reports success. The abnormal
+            # duration is the only sign of the fault.
+            self._recover_display(worker, panel_duration, threshold)
+            return
+        self._on_panel_refreshed(block_height, block_hash, duration, panel_duration)
+
+    def _request_refresh(self, worker, image_path):
+        """Send the image to the worker. Returns its answer, None if there was none."""
+        try:
+            command = {"image_path": image_path}
+            if self._force_display_clear:
+                command["full_clear"] = True
+                self._force_display_clear = False
+            worker.stdin.write(json.dumps(command) + "\n")
+            worker.stdin.flush()
+        except Exception as e:
+            print(f"❌ Failed to send command to display worker: {e}")
+            self._kill_display_worker(worker)
+            self._emit_display_error(str(e))
+            return None
+
+        budget = self.DISPLAY_REFRESH_TIMEOUT_SECS
+        try:
+            result = self._display_worker_results.get(timeout=budget)
+        except queue.Empty:
+            device_name = self.config.get("omni_device_name", "unknown")
+            print(f"❌ E-paper display timed out after {budget}s")
+            print(f"   The selected display driver '{device_name}' may be incorrect.")
+            print("   Run: python tools/configure_display.py")
+            self._kill_display_worker(worker)
+            self._emit_display_error(
+                f'Display timed out after {budget}s. The driver "{device_name}" '
+                f'may be incorrect. Check Settings → Display.'
+            )
+            return None
+        if result.get("worker_died"):
+            print("❌ Display worker died unexpectedly")
+            self._kill_display_worker(worker)
+            self._emit_display_error("Worker process died")
+            return None
+        return result
+
+    def _on_panel_refreshed(self, block_height, block_hash, duration, panel_duration):
+        """Book a healthy refresh."""
+        print(f"✅ E-paper display completed in {duration:.2f}s")
+        self._record_refresh_time(panel_duration)
+        self._last_display_error = None
+        self._consecutive_display_failures = 0
+        # The recovery history stops counting against the next genuine fault.
+        self._clear_reboot_state()
+        if self._display_fault:
+            print("✅ e-Paper display recovered — leaving the error state")
+            self._set_display_fault(None)
+
+        if block_height and block_hash and int(block_height) >= int(self.last_eink_block_height or 0):
+            self.last_eink_block_height = block_height
+            self.last_eink_block_hash = block_hash
+            if int(block_height) >= int(self.current_block_height or 0):
+                print(f"💾 E-ink display tracking updated: Block {block_height}")
+
+        self._emit_display_update(
+            status='success',
+            message=f'Display updated in {duration:.1f}s',
+            block_height=block_height)
+
+    def _emit_display_update(self, **data):
+        if self.socketio:
+            self.socketio.emit('display_update', {**data, 'timestamp': time.time()})
+
     def _kill_display_worker(self, proc):
         """Terminate a stuck/failed display worker and clear the reference.
 
-        Must be used instead of just setting self._display_worker = None: the
-        worker's atexit/SIGTERM handler releases its GPIO claims (RST, DC, CS,
-        PWR) on the way out. Abandoning the Popen object without killing the
-        process leaves it running as an orphan that still holds those pins, so
-        the next worker's driver import fails with "GPIO busy" and the display
-        silently falls back to no-hardware mode for the rest of the process's life.
+        Dropping the reference alone would leave an orphan that still holds the
+        GPIO lines (RST, DC, CS, PWR), which the worker releases on its way
+        out. The next worker's driver import would then fail with "GPIO busy"
+        and silently fall back to no-hardware mode.
         """
         self._display_worker = None
         if proc is None:
             return
-        try:
+        with contextlib.suppress(Exception):
             if proc.poll() is None:
                 proc.terminate()
-                proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-        except Exception:
-            pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
     def _get_or_start_display_worker(self):
         """Return the running display worker, starting it if necessary."""
-        import subprocess
-        import sys
-
         if self._display_worker and self._display_worker.poll() is None:
             return self._display_worker
 
         script_path = os.path.join(PROJECT_ROOT, "lib", "display_worker.py")
-        # Drain any stale results from a previous worker
-        while not self._display_worker_results.empty():
-            try:
+        # Stale results of a previous worker would pass for answers of this one.
+        with contextlib.suppress(queue.Empty):
+            while True:
                 self._display_worker_results.get_nowait()
-            except queue.Empty:
-                break
 
         proc = subprocess.Popen(
             [sys.executable, script_path],
@@ -242,17 +238,8 @@ class DisplayWorkerMixin:
         )
         self._display_worker = proc
 
-        threading.Thread(
-            target=self._read_display_worker_stdout,
-            args=(proc,),
-            daemon=True
-        ).start()
-        
-        threading.Thread(
-            target=self._read_display_worker_stderr,
-            args=(proc,),
-            daemon=True
-        ).start()
+        for reader in (self._read_display_worker_stdout, self._read_display_worker_stderr):
+            threading.Thread(target=reader, args=(proc,), daemon=True).start()
 
         # Wait for the worker to finish loading drivers (ready signal)
         try:
@@ -261,60 +248,31 @@ class DisplayWorkerMixin:
                 raise RuntimeError(f"Unexpected worker signal: {ready}")
         except queue.Empty:
             proc.kill()
-            raise RuntimeError("Display worker failed to become ready within 60s")
+            raise RuntimeError("Display worker failed to become ready within 60s") from None
 
         print(f"⚙️ Display worker started (PID {proc.pid})")
         return proc
 
     def _read_display_worker_stdout(self, proc):
         """Background thread: pipe worker stdout lines into the results queue."""
-        # Patterns to suppress (verbose hardware status messages)
-        suppress_patterns = [
-            "Write PON", "Write DRF", "Write POF",
-            "e-Paper busy", "e-Paper busy H", "e-Paper busy H release",
-            "EPD init...", "bcm2835 init success", "Display Done!!"
-        ]
-        
         try:
             for line in proc.stdout:
-                line = line.strip()
-                if line:
-                    try:
-                        self._display_worker_results.put(json.loads(line))
-                    except json.JSONDecodeError:
-                        # Filter out verbose hardware status messages
-                        if not any(pattern in line for pattern in suppress_patterns):
-                            # Log non-JSON output from worker (debugging info)
-                            print(f"   [worker] {line}")
+                if not (text := line.strip()):
+                    continue
+                try:
+                    self._display_worker_results.put(json.loads(text))
+                except json.JSONDecodeError:
+                    if all(pattern not in text for pattern in _DRIVER_CHATTER):
+                        print(f"   [worker] {text}")
         finally:
-            stderr_output = ""
-            try:
-                # Try to read any remaining stderr (non-blocking)
-                if proc.stderr:
-                    remaining = proc.stderr.read()
-                    if remaining:
-                        stderr_output = remaining.strip()
-            except Exception:
-                pass
-            
-            error_msg = "Worker process died"
-            if stderr_output:
-                error_msg = f"Worker process died: {stderr_output[:200]}"  # Limit length
-            self._display_worker_results.put({
-                "worker_died": True, 
-                "success": False,
-                "error": error_msg
-            })
+            self._display_worker_results.put({"worker_died": True, "success": False})
 
     def _read_display_worker_stderr(self, proc):
         """Background thread: forward worker stderr to our logs with prefix."""
-        try:
+        with contextlib.suppress(Exception):
             for line in proc.stderr:
-                line = line.strip()
-                if line:
-                    print(f"   [worker stderr] {line}")
-        except Exception:
-            pass
+                if text := line.strip():
+                    print(f"   [worker stderr] {text}")
 
     # Consecutive display failures (timeout, worker died, etc.) before the display
     # enters the error state. A single failure is often a one-off hiccup (transient
@@ -398,10 +356,10 @@ class DisplayWorkerMixin:
     def _refresh_history(self):
         """This device's recent healthy panel durations, newest last."""
         device = self.config.get('omni_device_name')
-        hist = getattr(self, '_refresh_times', None)
+        hist = self._refresh_times
         # The panel can be changed while the app runs, so the window held in
         # memory is only this panel's.
-        if hist is not None and getattr(self, '_refresh_times_device', None) == device:
+        if hist is not None and self._refresh_times_device == device:
             return hist
         hist = []
         try:
@@ -429,9 +387,7 @@ class DisplayWorkerMixin:
         hist.append(float(seconds))
         del hist[:-self.DISPLAY_REFRESH_HISTORY_LEN]
         try:
-            from utils.atomic_io import atomic_write_json
-            os.makedirs(os.path.dirname(self.DISPLAY_REFRESH_HISTORY_PATH) or '.',
-                        exist_ok=True)
+            _ensure_parent(self.DISPLAY_REFRESH_HISTORY_PATH)
             atomic_write_json(self.DISPLAY_REFRESH_HISTORY_PATH,
                               {'device': self.config.get('omni_device_name'),
                                'times': [round(v, 2) for v in hist]})
@@ -454,32 +410,25 @@ class DisplayWorkerMixin:
         hist = self._refresh_history()
         if len(hist) < self.DISPLAY_REFRESH_HISTORY_MIN:
             return self.DISPLAY_SLOW_REFRESH_SECS
-        ordered = sorted(hist)
-        mid = len(ordered) // 2
-        median = (ordered[mid] if len(ordered) % 2
-                  else (ordered[mid - 1] + ordered[mid]) / 2)
         return max(self.DISPLAY_REFRESH_FLOOR_SECS,
-                   min(median * self.DISPLAY_REFRESH_FACTOR,
+                   min(statistics.median(hist) * self.DISPLAY_REFRESH_FACTOR,
                        self.DISPLAY_REFRESH_TIMEOUT_SECS))
 
     def _read_reboot_state(self):
         """(timestamp, count) of recovery reboots so far, or (None, 0)."""
-        import json as _json
         try:
             with open(self.DISPLAY_REBOOT_STATE_PATH, encoding='utf-8') as fh:
-                d = _json.load(fh)
+                d = json.load(fh)
             return d.get('at'), int(d.get('count', 0))
-        except (OSError, ValueError, _json.JSONDecodeError):
+        except (OSError, ValueError):
             return None, 0
 
     def _clear_reboot_state(self):
         """Forget the recovery history — called when a refresh behaves again."""
-        try:
+        with contextlib.suppress(OSError):
             os.remove(self.DISPLAY_REBOOT_STATE_PATH)
-        except OSError:
-            pass
 
-    def _recover_display(self, worker, display_duration, threshold=None):
+    def _recover_display(self, worker, display_duration, threshold):
         """Escalate after a refresh that ran far outside its normal duration.
 
         Three rungs, cheapest first, mirroring utils/tor_recovery:
@@ -494,7 +443,6 @@ class DisplayWorkerMixin:
              that a restart leaves untouched.
         """
         device_name = self.config.get("omni_device_name", "unknown")
-        threshold = threshold if threshold is not None else self._slow_refresh_threshold()
         print(f"⚠️ E-paper refresh took {display_duration:.0f}s — beyond the "
               f"{threshold:.0f}s this device needs for '{device_name}'. "
               f"Treating it as a failure.")
@@ -503,13 +451,10 @@ class DisplayWorkerMixin:
         self._force_display_clear = True
         print("🔧 Display worker killed; the next refresh gets a full clear pass")
 
-        if hasattr(self, 'socketio') and self.socketio:
-            self.socketio.emit('display_update', {
-                'status': 'warning',
-                'message': f'The e-ink refresh took {display_duration:.0f}s and may not have '
-                           f'reached the panel. Recovering.',
-                'timestamp': time.time()
-            })
+        self._emit_display_update(
+            status='warning',
+            message=f'The e-ink refresh took {display_duration:.0f}s and may not have '
+                    f'reached the panel. Recovering.')
 
         if display_duration < self.DISPLAY_WEDGE_REFRESH_SECS:
             return
@@ -519,6 +464,10 @@ class DisplayWorkerMixin:
                   "reboot the device, which is the only step known to clear this.")
             return
 
+        self._reboot_for_display()
+
+    def _reboot_for_display(self):
+        """Reboot to recover a wedged panel, as often as the limits allow."""
         last, attempts = self._read_reboot_state()
         if attempts >= self.DISPLAY_REBOOT_MAX_ATTEMPTS:
             print(f"⚠️ The panel is still not responding after "
@@ -530,12 +479,10 @@ class DisplayWorkerMixin:
                   "already tried recently — leaving it alone.")
             return
 
-        import json as _json
         try:
-            os.makedirs(os.path.dirname(self.DISPLAY_REBOOT_STATE_PATH) or '.',
-                        exist_ok=True)
+            _ensure_parent(self.DISPLAY_REBOOT_STATE_PATH)
             with open(self.DISPLAY_REBOOT_STATE_PATH, 'w', encoding='utf-8') as fh:
-                _json.dump({'at': time.time(), 'count': attempts + 1}, fh)
+                json.dump({'at': time.time(), 'count': attempts + 1}, fh)
         except OSError as e:
             # Unable to record the attempt means unable to bound the next one.
             print(f"⚠️ Could not record the recovery reboot ({e}) — not rebooting, "
@@ -543,13 +490,10 @@ class DisplayWorkerMixin:
             return
         print("⚙️ Rebooting to recover the display — a restart does not clear this.")
         try:
-            # The same marker the web UI writes, so the next boot counts this as
-            # an intentional reboot rather than toward the panic-reset threshold.
-            marker = getattr(self, 'GRACEFUL_REBOOT_MARKER_PATH', None)
-            if marker:
-                os.makedirs(os.path.dirname(marker) or '.', exist_ok=True)
-                with open(marker, 'w', encoding='utf-8') as fh:
-                    fh.write('')
+            # So that the next boot does not count toward the power-cycle reset.
+            _ensure_parent(self.GRACEFUL_REBOOT_MARKER_PATH)
+            with open(self.GRACEFUL_REBOOT_MARKER_PATH, 'w', encoding='utf-8'):
+                pass
         except OSError as e:
             print(f"⚠️ Could not write the graceful-reboot marker: {e}")
         try:
@@ -564,7 +508,7 @@ class DisplayWorkerMixin:
         """'disabled' (operator's switch off), 'error' or 'enabled'."""
         if not self.config.get('e-ink-display-connected', True):
             return 'disabled'
-        return 'error' if getattr(self, '_display_fault', None) else 'enabled'
+        return 'error' if self._display_fault else 'enabled'
 
     def _set_display_fault(self, fault):
         """Enter (a dict) or leave (None) the error state, and persist it.
@@ -580,8 +524,7 @@ class DisplayWorkerMixin:
                 if os.path.exists(self.DISPLAY_FAULT_PATH):
                     os.remove(self.DISPLAY_FAULT_PATH)
             else:
-                from utils.atomic_io import atomic_write_json
-                os.makedirs(os.path.dirname(self.DISPLAY_FAULT_PATH) or '.', exist_ok=True)
+                _ensure_parent(self.DISPLAY_FAULT_PATH)
                 atomic_write_json(self.DISPLAY_FAULT_PATH, {'state': 'error', **fault})
         except OSError as e:
             # Only the restart and the SSH banner lose out; the state in memory
@@ -596,7 +539,7 @@ class DisplayWorkerMixin:
         """
         fault = None
         try:
-            with open(self.DISPLAY_FAULT_PATH, 'r', encoding='utf-8') as fh:
+            with open(self.DISPLAY_FAULT_PATH, encoding='utf-8') as fh:
                 data = json.load(fh)
             if isinstance(data, dict) and data.get('state') == 'error':
                 fault = {'since': float(data.get('since') or time.time()),
@@ -624,15 +567,14 @@ class DisplayWorkerMixin:
 
         Never applies to a display the operator switched off.
         """
-        fault = getattr(self, '_display_fault', None)
-        if not fault or not self.config.get('e-ink-display-connected', True):
+        if not (fault := self._display_fault) or not self.config.get('e-ink-display-connected', True):
             return False
         if not self._display_worker_lock.acquire(blocking=False):
             return False  # a refresh is still running; the next block tries
         try:
             # Start from a fresh driver: the worker left over from the failures
             # may still hold the panel in whatever state made it fail.
-            self._kill_display_worker(getattr(self, '_display_worker', None))
+            self._kill_display_worker(self._display_worker)
         finally:
             self._display_worker_lock.release()
         fault['attempts'] = fault.get('attempts', 0) + 1
@@ -652,7 +594,7 @@ class DisplayWorkerMixin:
 
     def _emit_display_error(self, message):
         self._last_display_error = {'message': message, 'timestamp': time.time()}
-        self._consecutive_display_failures = getattr(self, '_consecutive_display_failures', 0) + 1
+        self._consecutive_display_failures += 1
 
         if self._consecutive_display_failures < self.DISPLAY_FAILURE_DISABLE_THRESHOLD:
             print(f"⚠️ Display error ({self._consecutive_display_failures}/{self.DISPLAY_FAILURE_DISABLE_THRESHOLD} "
@@ -661,19 +603,15 @@ class DisplayWorkerMixin:
             # Error state: stop pushing every refresh at a panel that keeps
             # failing (wrong driver, SPI error, a wedged controller). The
             # operator's switch is left as it is; one retry per block follows.
-            fault = getattr(self, '_display_fault', None)
-            if fault is None:
+            if (fault := self._display_fault) is None:
                 fault = {'since': time.time(), 'attempts': 0}
                 print(f"⚠️ e-Paper display entered the error state after "
                       f"{self._consecutive_display_failures} consecutive failures — "
                       f"retrying once per new block.")
             fault['message'] = message
             self._set_display_fault(fault)
-        if hasattr(self, 'socketio'):
-            self.socketio.emit('display_update', {
-                'status': 'error',
-                'message': message,
-                'display_state': self._display_state(),
-                'display_disabled': not self.e_ink_enabled,
-                'timestamp': time.time()
-            })
+        self._emit_display_update(
+            status='error',
+            message=message,
+            display_state=self._display_state(),
+            display_disabled=not self.e_ink_enabled)

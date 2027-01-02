@@ -4,16 +4,16 @@ Separate from ConfigManager because it changes whenever the settings page
 gains a field, which has nothing to do with how config is loaded or saved.
 """
 
-from typing import Dict, Any
+from typing import Any
 
 
-def get_config_schema(self, translations: Dict[str, str] = None) -> Dict[str, Any]:
+def get_config_schema(self, translations: dict[str, str] | None = None) -> dict[str, Any]:
     """
     Get configuration schema for web interface.
-    
+
     Args:
         translations (Dict): Translation dictionary for current language
-    
+
     Returns:
         Dict containing field definitions and options
     """
@@ -974,5 +974,5 @@ def get_config_schema(self, translations: Dict[str, str] = None) -> Dict[str, An
         if '_lk' not in fv:
             fv['_lk'] = fk
         if '_dk' not in fv:
-            fv['_dk'] = fk + '_desc'
+            fv['_dk'] = f'{fk}_desc'
     return schema

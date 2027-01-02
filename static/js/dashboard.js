@@ -1,555 +1,149 @@
-let socket = null;
+const RECONNECT_DELAY_MS = 2000;
+const IMAGE_MAX_AGE_MS = 600000;
+
+const socket = openSocket();
 let reconnecting = false;
-let reconnectTimeout = null;
+let lastImageUpdate = null;
 
-function connectSocket() {
-    socket = io({
-        transports: ['polling'],
-        upgrade: false,
-        rememberUpgrade: false,
-        autoConnect: true,
-        forceNew: false,
-        timeout: 20000,
-        reconnection: true,
-        reconnectionAttempts: Infinity,
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 3000,
-        withCredentials: false,
-        pollingTimeout: 30000
-    });
-    setupSocketHandlers();
-}
-
-function setupSocketHandlers() {
-    socket.on('connect', () => {
-        reconnectAttempts = 0;
-        reconnecting = false;
-        if (reconnectBtn) reconnectBtn.style.display = "none";
-        // Always request the latest image on connect so the page never shows a
-        // stale browser-cached version. The server sends it from memory (~1–2 ms on LAN).
-        socket.emit('request_latest_image');
-        pendingImageRefresh = false;
-        subscribeToBlockNotifications();
-        // Detect any restart (auto-update, manual systemctl restart, etc.) by comparing
-        // the server's process start time against what we saw at page load.
-        // _restartPending handles announced restarts; _pageLoadStarted handles silent ones.
-        if (window._restartPending || window._pageLoadStarted !== undefined) {
-            fetch('/api/health', { cache: 'no-store' })
-                .then(r => r.ok ? r.json() : null)
-                .then(h => {
-                    if (!h) return;
-                    const oldStarted = window._restartPending
-                        ? window._restartPending.oldStarted
-                        : window._pageLoadStarted;
-                    if (oldStarted && h.started > oldStarted) {
-                        const _tag = window._restartPending?.tag;
-                        window._restartPending = null;
-                        if (_tag) sessionStorage.setItem('mempaper_updated_to', _tag);
-                        location.reload();
-                    }
-                })
-                .catch(() => {});
-        }
-    });
-
-    socket.on('disconnect', (reason) => {
-        pendingImageRefresh = true;
-        attemptReconnect();
-    });
-
-    socket.on('connect_error', (error) => {
-        console.error("🚫 Socket.IO connection error:", error);
-        attemptReconnect();
-    });
-
-    socket.on('error', (error) => {
-        console.error("⚠️ Socket.IO transport error:", error);
-        attemptReconnect();
-    });
-
-    socket.on('upgradeError', (error) => {
-        console.warn("⚠️ Transport upgrade failed:", error);
-    });
-
-    socket.io.on('error', (error) => {
-        console.error("🚫 Socket.IO engine error:", error);
-    });
-
-    socket.io.engine.on('upgradeError', (error) => {
-        console.warn("⚠️ Engine upgrade error:", error);
-    });
-
-    socket.on('reconnect_attempt', (attemptNumber) => {
-        reconnectAttempts = attemptNumber;
-
-        // Show manual reconnect button after several failed attempts
-        if (attemptNumber > 5) {
-            if (reconnectBtn) {
-                reconnectBtn.style.display = "inline-block";
-            }
-        }
-    });
-
-    socket.on('reconnect', (attemptNumber) => {
-        reconnectAttempts = 0;
-        if (reconnectBtn) {
-            reconnectBtn.style.display = "none";
-        }
-    });
-
-    socket.on('reconnect_failed', () => {
-        if (reconnectBtn) {
-            reconnectBtn.style.display = "inline-block";
-        }
-    });
-
-    socket.on('new_image', (data) => {
-        if (!data.image || !data.image.startsWith('data:image/png;base64,') || data.image.length < 100) {
-            console.error("❌ Invalid image data received", data);
-            return;
-        }
-        
-        const dashboardImg = document.getElementById("dashboard");
-        
-        // Create a new image element to preload and ensure loading
-        const tempImg = new Image();
-        tempImg.onload = function() {
-            dashboardImg.src = data.image;
-            lastImageUpdate = new Date();
-        };
-        
-        tempImg.onerror = function() {
-            console.error("❌ Failed to load new image");
-        };
-        
-        tempImg.src = data.image;
-    });
-
-    // Lightning donation received (authenticated + feature enabled only)
-    socket.on('donation_received', (data) => {
-        const sats = data.amount_sats ? _fmtNum(data.amount_sats) : '?';
-        const satLabel = data.amount_sats === 1 ? 'sat' : 'sats';
-        const msg = data.message ? ` — "${data.message}"` : '';
-
-        if (window.isAuthenticated && window.featureFlags && window.featureFlags.donations) {
-            showDashboardToast('⚡', `Donation: ${sats} ${satLabel}${msg}`);
-        }
-
-        // Request fresh dashboard image to show updated donation block
-        socket.emit('request_latest_image');
-    });
-
-    // Wallet balance updates (authenticated + wallet enabled only)
-    socket.on('wallet_balance_updated', (data) => {
-        if (!window.isAuthenticated || !window.featureFlags || !window.featureFlags.wallet) return;
-        const allEntries = [].concat(data.addresses || [], data.xpubs || []);
-        const allPrev = [].concat(data.prev_addresses || [], data.prev_xpubs || []);
-        const isStartup = data.startup_refresh || data.after_config_save || false;
-
-        allEntries.forEach(entry => {
-            const label = entry.comment || entry.xpub_short || 'Wallet';
-            const bal = entry.balance_btc || 0;
-            const addr = entry.address || entry.xpub || '';
-            const prev = allPrev.find(p => (p.address || p.xpub) === addr);
-            const prevBal = prev ? (prev.balance_btc || 0) : -1;
-
-            if (prevBal < 0 || isStartup) {
-                // Skip toast on startup/config-save — only toast for genuinely new wallets
-            } else if (bal !== prevBal) {
-                showDashboardToast('💰', `Wallet '${label}' balance: ${_fmtFixed(prevBal, 8)} → ${_fmtFixed(bal, 8)} BTC`);
-            }
-        });
-
-        socket.emit('request_latest_image');
-    });
-
-    // Bitaxe stats updates (authenticated + bitaxe enabled only)
-    socket.on('bitaxe_stats_updated', (data) => {
-        if (!window.isAuthenticated || !window.featureFlags || !window.featureFlags.bitaxe) return;
-        if (!data || !data.miners) return;
-        for (const [ip, minerData] of Object.entries(data.miners)) {
-            const label = minerData.label || ip;
-            if (minerData.best_diff > 0 && minerData.best_diff !== minerData.prev_best_diff) {
-                showDashboardToast('⛏️', `New best diff for ${label}: ${_formatDiff(minerData.best_diff)}`);
-            }
-            if (minerData.online !== minerData.prev_online) {
-                if (minerData.online) {
-                    showDashboardToast('🟢', `${label} is back online`);
-                } else {
-                    showDashboardToast('🔴', `${label} went offline`);
-                }
-            }
-        }
-    });
-
-    // Found blocks updates (authenticated + bitaxe enabled only)
-    socket.on('found_blocks_updated', (data) => {
-        if (!window.isAuthenticated || !window.featureFlags || !window.featureFlags.bitaxe) return;
-        if (!data || !data.blocks) return;
-        for (const blockData of Object.values(data.blocks)) {
-            if (blockData.count > blockData.prev_count) {
-                const diff = blockData.count - blockData.prev_count;
-                showDashboardToast('🏆', `${blockData.label}: ${diff} new block${diff > 1 ? 's' : ''} found! (total: ${blockData.count})`);
-            }
-        }
-    });
-
-    // Auto-update started notification (authenticated only)
-    socket.on('auto_update_started', () => {
-        if (!window.isAuthenticated) return;
-        const t = window.translations || {};
-        _buildLiveToast(
-            [_toastIcon('update', 'accent'), ' ' + (t.auto_update_started || 'Auto-update started')],
-            [t.auto_update_started_body || 'Checking for system and software updates...'],
-            '#F7931A',
-            10000
-        );
-    });
-
-    // Service restart (after auto-update or manual restart) — mark pending and poll until back
-    socket.on('service_restarting', (data) => {
-        if (!window.isAuthenticated) return;
-        fetch('/api/health', { cache: 'no-store' })
-            .then(r => r.ok ? r.json() : null)
-            .then(h => { window._restartPending = { oldStarted: h ? h.started : null, tag: data.tag }; })
-            .catch(() => { window._restartPending = { oldStarted: null, tag: data.tag }; });
-    });
-
-    // ... other socket event handlers ...
+function requestLatestImage() {
+    socket.emit('request_latest_image');
 }
 
 function attemptReconnect() {
     if (reconnecting) return;
     reconnecting = true;
-    if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    reconnectTimeout = setTimeout(() => {
-        if (socket) socket.connect();
+    setTimeout(() => {
+        socket.connect();
         reconnecting = false;
-    }, 2000);
+    }, RECONNECT_DELAY_MS);
 }
 
-// Global variables for socket state
-const reconnectBtn = document.getElementById('reconnect-button');
-let reconnectAttempts = 0;
-let lastImageUpdate = null;
-let pendingImageRefresh = false;
-
-// Capture the server's process start time on page load so we can detect
-// a restart (including manual systemctl restarts that send no socket event).
-fetch('/api/health', { cache: 'no-store' })
-    .then(r => r.ok ? r.json() : null)
-    .then(h => { if (h) window._pageLoadStarted = h.started; })
-    .catch(() => {});
-
-// Show success toast if we just reloaded after a software update.
-(function() {
-    const _updatedTag = sessionStorage.getItem('mempaper_updated_to');
-    if (!_updatedTag) return;
-    sessionStorage.removeItem('mempaper_updated_to');
-    setTimeout(() => {
-        const t = window.translations || {};
-        const tagEl = document.createElement('strong');
-        tagEl.textContent = _updatedTag;
-        const body = document.createDocumentFragment();
-        body.append((t.update_success_body || 'mempaper updated to') + ' ', tagEl);
-        _buildLiveToast(
-            [_toastIcon('update', 'success'), ' ' + (t.update_success_title || 'Update successful')],
-            body,
-            '#28a745',
-            8000
-        );
-    }, 800);
-}());
-
-connectSocket();
-
-// Reload immediately when the tab becomes visible again if a service restart was pending.
-document.addEventListener('visibilitychange', () => {
-    if (document.hidden || !window._restartPending) return;
-    const { oldStarted } = window._restartPending;
-    fetch('/api/health', { cache: 'no-store' })
-        .then(r => r.ok ? r.json() : null)
-        .then(h => {
-            if (h && (!oldStarted || h.started > oldStarted)) {
-                const _tag = window._restartPending?.tag;
-                window._restartPending = null;
-                if (_tag) sessionStorage.setItem('mempaper_updated_to', _tag);
-                location.reload();
-            }
-        })
-        .catch(() => {});
-});
-
-// Allow bfcache by closing the socket when the page is hidden and restoring on return
-window.addEventListener('pagehide', () => {
-    if (socket) {
-        socket.disconnect();
-        pendingImageRefresh = true; // image may be stale after we come back
-    }
-});
-window.addEventListener('pageshow', (event) => {
-    if (event.persisted) {
-        if (socket && socket.disconnected) {
-            socket.connect();
-        } else if (!socket) {
-            connectSocket();
-        }
-    }
-});
-
-// Background processing status updates (for instant startup mode)
-socket.on('background_ready', (data) => {
-    socket.emit('request_latest_image');
-    
-    showNotification("Background processing complete!", "success");
-});
-
-socket.on('background_error', (data) => {
-    console.warn("⚠️ Background processing error", data);
-    
-    showNotification("Background processing failed: " + data.message, "error");
-});
-
-function showNotification(message, type = "info") {
-    let notification = document.getElementById('notification');
-    if (!notification) {
-        notification = document.createElement('div');
-        notification.id = 'notification';
-        notification.style.cssText = `
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            padding: 12px 20px;
-            border-radius: 6px;
-            color: white;
-            font-weight: bold;
-            z-index: 1000;
-            opacity: 0;
-            transition: opacity 0.3s ease;
-            max-width: 300px;
-            word-wrap: break-word;
-        `;
-        document.body.appendChild(notification);
-    }
-    
-    // Set style based on type
-    const styles = {
-        success: 'background-color: #38a169;',
-        error: 'background-color: #e53e3e;',
-        warning: 'background-color: #d69e2e; color: black;',
-        info: 'background-color: #4da6ff;'
-    };
-    
-    notification.style.cssText += styles[type] || styles.info;
-    notification.textContent = message;
-    notification.style.opacity = '1';
-    
-    // Auto-hide after 4 seconds
-    setTimeout(() => {
-        notification.style.opacity = '0';
-        setTimeout(() => {
-            if (notification.parentNode) {
-                notification.parentNode.removeChild(notification);
-            }
-        }, 300);
-    }, 4000);
+function reloadAfterRestart(tag) {
+    if (tag) sessionStorage.setItem('mempaper_updated_to', tag);
+    location.reload();
 }
 
-socket.on('new_block_notification', (data) => {
-    if (data.page && data.page !== 'dashboard') {
-        return;
-    }
-    
-    const state = getNotificationState();
-    const now = Date.now();
-    
-    // Allow updates for the same block (enriched data) but prevent duplicate new blocks
-    const isEnrichment = data.enriched === true;
-    const isDifferentBlock = !state.lastBlockHeight || state.lastBlockHeight !== data.block_height;
-    
-    if (!isEnrichment && !isDifferentBlock && (now - state.lastNotification) < 10000) {
-        return;
-    }
-    
-    // Update state for new blocks (not enrichments)
-    if (!isEnrichment || isDifferentBlock) {
-        state.lastNotification = now;
-        state.lastBlockHeight = data.block_height;
-        setNotificationState(state);
-    }
-    
-    showBlockToast(data);
-    try {
-        localStorage.setItem('mempaper_block_notification', JSON.stringify({
-            timestamp: now,
-            data: data
-        }));
-        setTimeout(() => {
-            localStorage.removeItem('mempaper_block_notification');
-        }, 1000);
-    } catch (e) {
-        console.warn('Could not broadcast notification to other pages:', e);
-    }
-});
-
-socket.on('config_reloaded', (data) => {
-    // Request fresh image after config change
-    setTimeout(() => {
-        socket.emit('request_latest_image');
-        refreshCurrentImage();
-    }, 500);
-});
-
-// Enhanced status monitoring
-setInterval(() => {
-    const now = new Date();
-    
-    if (socket.connected) {
-        // Check for stale image data and auto-request if needed
-        if (lastImageUpdate) {
-            const timeSinceUpdate = Math.floor((now - lastImageUpdate) / 1000);
-            if (timeSinceUpdate > 600) { // 10 minutes
-                socket.emit('request_latest_image');
-                refreshCurrentImage();
-            }
-        }
-    }
-}, 10000); // Check every 10 seconds
-
-function refreshCurrentImage() {
-    const dashboardImg = document.getElementById("dashboard");
-
-    if (dashboardImg && dashboardImg.src) {
-        const currentSrc = dashboardImg.src;
-
-        // Only refresh if src is a valid HTTP/HTTPS URL (not base64 data: or placeholder)
-        if (!currentSrc.startsWith('http://') && !currentSrc.startsWith('https://')) {
-            return;
-        }
-        
-        const baseUrl = currentSrc.split('?')[0]; // Remove any existing query parameters
-        const timestamp = new Date().getTime();
-        const newUrl = baseUrl + "?refresh=" + timestamp + "&cache=" + Math.random();
-        
-        // Create preloader for smooth transition
-        const tempImg = new Image();
-        tempImg.onload = function() {
-            dashboardImg.src = newUrl;
-        };
-        tempImg.onerror = function() {
-            console.warn("⚠️ Failed to refresh current image, keeping existing");
-        };
-        tempImg.src = newUrl;
+/** A toast about the figures on the dashboard, for the signed-in owner only. */
+function showDashboardToast(feature, icon, message) {
+    if (window.isAuthenticated && window.featureFlags?.[feature]) {
+        _buildLiveToast(icon, [message], '#F7931A', 6000);
     }
 }
-
-document.addEventListener('DOMContentLoaded', async function() {
-    // The server-rendered <img src="/image?v=..."> is already current (rendered
-    // fresh per-request, and /image now revalidates via ETag instead of trusting
-    // a cache window). Still request the latest image via WebSocket as a
-    // safety net in case a regeneration lands in the gap between page render
-    // and socket connect.
-    setTimeout(() => {
-        if (socket.connected) {
-            socket.emit('request_latest_image');
-        } else {
-            const checkConnection = setInterval(() => {
-                if (socket.connected) {
-                    clearInterval(checkConnection);
-                    socket.emit('request_latest_image');
-                }
-            }, 500);
-            
-            // Stop checking after 10 seconds
-            setTimeout(() => clearInterval(checkConnection), 10000);
-        }
-    }, 1000);
-});
-
-let blockNotificationsEnabled = false;
-
-// Global notification state management (shared across tabs/pages)
-function getNotificationState() {
-    try {
-        const state = localStorage.getItem('mempaper_notification_state');
-        return state ? JSON.parse(state) : { lastNotification: 0, subscribedPages: [] };
-    } catch (e) {
-        return { lastNotification: 0, subscribedPages: [] };
-    }
-}
-
-function setNotificationState(state) {
-    try {
-        localStorage.setItem('mempaper_notification_state', JSON.stringify(state));
-    } catch (e) {
-        console.warn('Could not save notification state:', e);
-    }
-}
-
-function registerPageForNotifications(pageType) {
-    const state = getNotificationState();
-    if (!state.subscribedPages.includes(pageType)) {
-        state.subscribedPages.push(pageType);
-        setNotificationState(state);
-    }
-}
-
-function unregisterPageForNotifications(pageType) {
-    const state = getNotificationState();
-    state.subscribedPages = state.subscribedPages.filter(page => page !== pageType);
-    setNotificationState(state);
-}
-
-// Check if live block notifications are enabled from server config
-document.addEventListener('DOMContentLoaded', function() {
-    registerPageForNotifications('dashboard');
-    subscribeToBlockNotifications();
-    window.addEventListener('storage', function(e) {
-        if (e.key === 'mempaper_block_notification') {
-            try {
-                const notificationData = JSON.parse(e.newValue);
-                if (notificationData && notificationData.timestamp > Date.now() - 5000) {
-                    showBlockToast(notificationData.data);
-                }
-            } catch (error) {
-                console.warn('Error parsing cross-page notification:', error);
-            }
-        }
-    });
-});
-
-// Cleanup on page unload
-window.addEventListener('beforeunload', function() {
-    unregisterPageForNotifications('dashboard');
-});
-
-function subscribeToBlockNotifications() {
-    socket.emit('subscribe_block_notifications', { page: 'dashboard' });
-}
-
-// Add event listeners for block notification subscription events
-socket.on('block_notification_status', (data) => {
-    if (data.status === 'subscribed') {
-        blockNotificationsEnabled = true;
-    } else if (data.status === 'unsubscribed') {
-        blockNotificationsEnabled = false;
-    }
-});
-
-socket.on('block_notification_error', () => {
-    // subscription errors are non-fatal; silently ignore
-});
 
 function _formatDiff(value) {
-    if (!value || value === 0) return '-';
-    if (value >= 1e12) return `${_fmtFixed(value / 1e12, 2)}T`;
-    if (value >= 1e9) return `${_fmtFixed(value / 1e9, 2)}G`;
-    if (value >= 1e6) return `${_fmtFixed(value / 1e6, 2)}M`;
-    if (value >= 1e3) return `${_fmtFixed(value / 1e3, 2)}k`;
+    if (!value) return '-';
+    for (const [size, unit] of [[1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k']]) {
+        if (value >= size) return `${_fmtFixed(value / size, 2)}${unit}`;
+    }
     return `${Math.round(value)}`;
 }
 
-// Dashboard live-update toast — uses shared glass-card style from toast.js
-function showDashboardToast(icon, message) {
-    _buildLiveToast(icon, [message], '#F7931A', 6000);
-}
+socket.on('connect', () => {
+    reconnecting = false;
+    // The page may come from the browser cache, and blocks may have been mined
+    // while the connection was down. The server answers from memory.
+    requestLatestImage();
+    socket.emit('subscribe_block_notifications', { page: 'dashboard' });
+    checkForRestart(reloadAfterRestart);
+});
+
+socket.on('disconnect', attemptReconnect);
+
+socket.on('connect_error', (error) => {
+    console.error('🚫 Socket.IO connection error:', error);
+    attemptReconnect();
+});
+
+socket.on('error', (error) => {
+    console.error('⚠️ Socket.IO transport error:', error);
+    attemptReconnect();
+});
+
+socket.on('new_image', ({ image }) => {
+    if (!image?.startsWith('data:image/png;base64,') || image.length < 100) {
+        console.error('❌ Invalid image data received');
+        return;
+    }
+    // Loaded in full first, so the shown image is never blank.
+    const loaded = new Image();
+    loaded.onload = () => {
+        document.getElementById('dashboard').src = image;
+        lastImageUpdate = Date.now();
+    };
+    loaded.onerror = () => console.error('❌ Failed to load new image');
+    loaded.src = image;
+});
+
+socket.on('donation_received', ({ amount_sats: amount, message }) => {
+    const sats = amount ? _fmtNum(amount) : '?';
+    const quote = message ? ` — "${message}"` : '';
+    showDashboardToast('donations', '⚡', `Donation: ${sats} ${amount === 1 ? 'sat' : 'sats'}${quote}`);
+    requestLatestImage();
+});
+
+socket.on('wallet_balance_updated', (data) => {
+    if (!window.isAuthenticated || !window.featureFlags?.wallet) return;
+    forEachBalanceChange(data, (label, before, after) => showDashboardToast(
+        'wallet', '💰', `Wallet '${label}' balance: ${_fmtFixed(before, 8)} → ${_fmtFixed(after, 8)} BTC`));
+    requestLatestImage();
+});
+
+socket.on('bitaxe_stats_updated', (data) => {
+    for (const [ip, miner] of Object.entries(data?.miners || {})) {
+        const label = miner.label || ip;
+        if (miner.best_diff > 0 && miner.best_diff !== miner.prev_best_diff) {
+            showDashboardToast('bitaxe', '⛏️', `New best diff for ${label}: ${_formatDiff(miner.best_diff)}`);
+        }
+        if (miner.online !== miner.prev_online) {
+            showDashboardToast('bitaxe', miner.online ? '🟢' : '🔴',
+                `${label} ${miner.online ? 'is back online' : 'went offline'}`);
+        }
+    }
+});
+
+socket.on('found_blocks_updated', (data) => {
+    for (const blocks of Object.values(data?.blocks || {})) {
+        if (blocks.count > blocks.prev_count) {
+            showDashboardToast('bitaxe', '🏆', foundBlocksText(blocks));
+        }
+    }
+});
+
+socket.on('auto_update_started', () => {
+    if (window.isAuthenticated) announceAutoUpdate();
+});
+
+// The page reloads once the server is back with a later start time.
+socket.on('service_restarting', async ({ tag }) => {
+    if (!window.isAuthenticated) return;
+    const health = await fetchHealth();
+    window._restartPending = { oldStarted: health?.started || null, tag };
+});
+
+socket.on('new_block_notification', (block) => {
+    if (!block.page || block.page === 'dashboard') announceBlock(block);
+});
+
+socket.on('config_reloaded', () => setTimeout(requestLatestImage, 500));
+
+socket.on('background_error', (data) => {
+    console.warn('⚠️ Background processing error', data);
+    showNotification(`Background processing failed: ${data.message}`, 'error');
+});
+
+setInterval(() => {
+    const isStale = lastImageUpdate && Date.now() - lastImageUpdate > IMAGE_MAX_AGE_MS;
+    if (socket.connected && isStale) requestLatestImage();
+}, 10000);
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && window._restartPending) checkForRestart(reloadAfterRestart);
+});
+
+// An open connection keeps the page out of the back/forward cache.
+window.addEventListener('pagehide', () => socket.disconnect());
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted && socket.disconnected) socket.connect();
+});
+
+announceUpdateAfterReload();

@@ -1,14 +1,12 @@
-// Shared page state, the meme cache and loader, and initial page wiring.
-// Part 2 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Shared page state, form widgets and initial page wiring.
+// Part 2 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 let currentConfig = {};
 let configSchema = {};
 let categories = [];
-let colorOptions = [];
 let configCurrentUser = '';
 let pendingLanguageChange = null;
-let memeToDelete = null;
 
 function applyDarkMode(isDarkMode) {
     // Both elements, and not interchangeably. Every rule in the stylesheets is
@@ -126,477 +124,167 @@ function getSectionToggleKey(categoryId) {
     return toggleMapping[categoryId] || null;
 }
 
-// Create custom select dropdown for HTML content (like flag icons)
+/** A select whose options can hold HTML, such as a flag. */
 function createCustomSelect(field, value) {
     const container = document.createElement('div');
     container.className = 'custom-select-container';
-    
-    const selectButton = document.createElement('div');
-    selectButton.className = 'form-select custom-select-trigger';
-    selectButton.style.cursor = 'pointer';
-    selectButton.style.userSelect = 'none';
-    
-    const dropdownList = document.createElement('div');
-    dropdownList.className = 'custom-select-options';
-    dropdownList.style.display = 'none';
-    
-    let currentOption = field.options.find(opt => opt.value === value) || field.options[0];
-    
-    // Set initial button content
-    function updateButtonDisplay(option) {
-        if (option.flag && option.flag.includes('<img')) {
-            selectButton.innerHTML = `${option.flag} <span style="margin-left: 8px;">${option.label}</span>`;
-        } else if (option.flag) {
-            selectButton.innerHTML = `<span style="margin-right: 8px;">${option.flag}</span>${option.label}`;
-        } else {
-            selectButton.textContent = option.label;
-        }
-    }
-    
-    updateButtonDisplay(currentOption);
-    
-    field.options.forEach(option => {
-        const optionDiv = document.createElement('div');
-        optionDiv.className = 'custom-select-option';
-        optionDiv.style.cursor = 'pointer';
-        optionDiv.setAttribute('data-value', option.value);
-        
-        if (option.flag && option.flag.includes('<img')) {
-            optionDiv.innerHTML = `${option.flag} <span style="margin-left: 8px;">${option.label}</span>`;
-        } else if (option.flag) {
-            optionDiv.innerHTML = `<span style="margin-right: 8px;">${option.flag}</span>${option.label}`;
-        } else {
-            optionDiv.textContent = option.label;
-        }
-        
-        if (option.value === value) {
-            optionDiv.classList.add('selected');
-        }
-        
-        optionDiv.addEventListener('click', function(e) {
-            e.stopPropagation();
-            
-            dropdownList.querySelectorAll('.custom-select-option').forEach(opt => {
-                opt.classList.remove('selected');
-            });
-            
-            optionDiv.classList.add('selected');
-            
-            updateButtonDisplay(option);
-            
-            hiddenInput.value = option.value;
-            currentOption = option;
-            
-            dropdownList.style.display = 'none';
-            container.classList.remove('open');
-            
-            // Trigger change event
-            const event = new Event('change', { bubbles: true });
-            hiddenInput.dispatchEvent(event);
-        });
-        
-        dropdownList.appendChild(optionDiv);
-    });
-    
+    const trigger = document.createElement('div');
+    trigger.className = 'form-select custom-select-trigger';
+    trigger.style.cssText = 'cursor: pointer; user-select: none;';
+    const list = document.createElement('div');
+    list.className = 'custom-select-options';
+    list.style.display = 'none';
     const hiddenInput = document.createElement('input');
     hiddenInput.type = 'hidden';
     hiddenInput.value = value;
-    
-    selectButton.addEventListener('click', function(e) {
-        e.stopPropagation();
-        
-        const isOpen = dropdownList.style.display === 'block';
-        
-        document.querySelectorAll('.custom-select-container').forEach(container => {
-            const options = container.querySelector('.custom-select-options');
-            if (options && options !== dropdownList) {
-                options.style.display = 'none';
-                container.classList.remove('open');
-            }
+    container.append(trigger, list, hiddenInput);
+
+    const showOption = (element, { flag, label }) => {
+        if (!flag) element.textContent = label;
+        else if (flag.includes('<img')) element.innerHTML = `${flag} <span style="margin-left: 8px;">${label}</span>`;
+        else element.innerHTML = `<span style="margin-right: 8px;">${flag}</span>${label}`;
+    };
+    const select = (option) => {
+        hiddenInput.value = option.value;
+        showOption(trigger, option);
+        for (const item of list.children) item.classList.toggle('selected', item.dataset.value === String(option.value));
+    };
+    const toggle = (open) => {
+        list.style.display = open ? 'block' : 'none';
+        container.classList.toggle('open', open);
+    };
+
+    for (const option of field.options) {
+        const item = document.createElement('div');
+        item.className = 'custom-select-option';
+        item.style.cursor = 'pointer';
+        item.dataset.value = option.value;
+        showOption(item, option);
+        item.addEventListener('click', () => {
+            select(option);
+            toggle(false);
+            hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
         });
-        
-        // Toggle this dropdown
-        if (isOpen) {
-            dropdownList.style.display = 'none';
-            container.classList.remove('open');
-        } else {
-            dropdownList.style.display = 'block';
-            container.classList.add('open');
-        }
+        list.append(item);
+    }
+    const current = field.options.find(option => option.value === value);
+    showOption(trigger, current || field.options[0]);
+    if (current) select(current);
+
+    trigger.addEventListener('click', () => toggle(list.style.display !== 'block'));
+    document.addEventListener('click', (e) => {
+        if (!container.contains(e.target)) toggle(false);
     });
-    
-    document.addEventListener('click', function(e) {
-        if (!container.contains(e.target)) {
-            dropdownList.style.display = 'none';
-            container.classList.remove('open');
-        }
-    });
-    
-    // Assemble the component
-    container.appendChild(selectButton);
-    container.appendChild(dropdownList);
-    container.appendChild(hiddenInput);
-    
+
     Object.defineProperty(container, 'value', {
         get: () => hiddenInput.value,
         set: (newValue) => {
             const option = field.options.find(opt => opt.value === newValue);
-            if (option) {
-                hiddenInput.value = newValue;
-                updateButtonDisplay(option);
-                currentOption = option;
-                
-                dropdownList.querySelectorAll('.custom-select-option').forEach(opt => {
-                    opt.classList.toggle('selected', opt.getAttribute('data-value') === newValue);
-                });
-            }
+            if (option) select(option);
         }
     });
-    
-    container.addEventListener = function(event, handler) {
-        hiddenInput.addEventListener(event, handler);
-    };
-    
-    // Add getValue method for form collection
+    container.addEventListener = (event, handler) => hiddenInput.addEventListener(event, handler);
     container.getValue = () => hiddenInput.value;
-    
     return container;
 }
 
-// Create password change interface for password fields managed via button/form flow.
-function createPasswordChangeInterface(key, field) {
+/**
+ * A button that opens a form for a new password.
+ *
+ * save(password) returns what went wrong, or null. `rules` are the
+ * {test, label} that the password has to pass, shown as a checklist.
+ */
+function createPasswordForm(save, rules = []) {
+    const t = window.translations || {};
+    const box = 'padding:15px; border:1px solid #ddd; border-radius:4px; background:var(--bg-color);';
+    const button = 'color:white; border:none; padding:8px 16px; border-radius:4px; cursor:pointer;';
     const container = document.createElement('div');
     container.className = 'password-change-container';
-    
-    const buttonWrapper = document.createElement('div');
-    buttonWrapper.className = 'password-button-wrapper';
-    buttonWrapper.style.padding = '15px';
-    buttonWrapper.style.border = '1px solid #ddd';
-    buttonWrapper.style.borderRadius = '4px';
-    buttonWrapper.style.backgroundColor = 'var(--bg-color)';
-    buttonWrapper.style.textAlign = 'center';
-    
-    const changeButton = document.createElement('button');
-    changeButton.type = 'button';
-    changeButton.className = 'form-button';
-    changeButton.style.backgroundColor = '#F7931A';
-    changeButton.style.color = 'white';
-    changeButton.style.border = 'none';
-    changeButton.style.padding = '8px 16px';
-    changeButton.style.borderRadius = '4px';
-    changeButton.style.cursor = 'pointer';
-    changeButton.textContent = window.translations?.change_password || 'Change Password';
-    
-    const passwordForm = document.createElement('form');
-    passwordForm.className = 'password-change-form';
-    passwordForm.style.display = 'none';
-    passwordForm.style.marginTop = '10px';
-    passwordForm.style.padding = '15px';
-    passwordForm.style.border = '1px solid #ddd';
-    passwordForm.style.borderRadius = '4px';
-    passwordForm.style.backgroundColor = 'var(--bg-color)';
-    passwordForm.onsubmit = e => e.preventDefault();
-    // Hidden username field required by password managers / browser accessibility
-    const _hiddenUser = document.createElement('input');
-    _hiddenUser.type = 'text'; _hiddenUser.autocomplete = 'username';
-    _hiddenUser.setAttribute('aria-hidden', 'true'); _hiddenUser.style.display = 'none';
-    passwordForm.appendChild(_hiddenUser);
+    // The hidden user name is for password managers.
+    container.innerHTML = `
+        <div class="password-button-wrapper" style="${box} text-align:center;">
+            <button type="button" class="form-button" style="${button} background:#F7931A;">${t.change_password || 'Change Password'}</button>
+        </div>
+        <form class="password-change-form" style="${box} display:none; margin-top:10px;">
+            <input type="text" autocomplete="username" aria-hidden="true" style="display:none">
+            <input type="password" class="form-input pw-new" placeholder="${t.new_password || 'New Password'}" aria-label="${t.new_password || 'New Password'}" maxlength="128" autocomplete="new-password" style="margin-bottom:6px">
+            <div class="pw-strength" style="display:none; margin-bottom:10px"></div>
+            <input type="password" class="form-input pw-confirm" placeholder="${t.confirm_password || 'Confirm Password'}" aria-label="${t.confirm_password || 'Confirm Password'}" maxlength="128" autocomplete="new-password" style="margin-bottom:6px">
+            <div class="pw-match" style="display:none; font-size:0.82rem; margin-bottom:10px;"></div>
+            <div class="password-error" style="display:none; color:red; margin-bottom:10px;"></div>
+            <div style="display:flex; gap:10px;">
+                <button type="button" class="form-button pw-save-btn" disabled>${t.save || 'Save'}</button>
+                <button type="button" class="form-button pw-cancel" style="${button} background:#666;">${t.cancel || 'Cancel'}</button>
+            </div>
+        </form>`;
+    const find = selector => container.querySelector(selector);
+    const opener = find('.password-button-wrapper');
+    const form = find('form');
+    const newInput = find('.pw-new');
+    const confirmInput = find('.pw-confirm');
+    const checklist = find('.pw-strength');
+    const matchHint = find('.pw-match');
+    const error = find('.password-error');
+    const saveButton = find('.pw-save-btn');
 
-    const newPasswordLabel = document.createElement('label');
-    newPasswordLabel.textContent = window.translations?.new_password || 'New Password';
-    newPasswordLabel.style.display = 'block';
-    newPasswordLabel.style.marginBottom = '5px';
-    
-    const newPasswordInput = document.createElement('input');
-    newPasswordInput.type = 'password';
-    newPasswordInput.className = 'form-input';
-    newPasswordInput.placeholder = window.translations?.new_password || 'New Password';
-    newPasswordInput.maxLength = 128;
-    newPasswordInput.autocomplete = 'new-password';
-    newPasswordInput.style.marginBottom = '16px';
+    const refresh = () => {
+        const password = newInput.value;
+        const matches = password === confirmInput.value;
+        error.style.display = 'none';
 
-    const confirmPasswordLabel = document.createElement('label');
-    confirmPasswordLabel.textContent = window.translations?.confirm_password || 'Confirm Password';
-    confirmPasswordLabel.style.display = 'block';
-    confirmPasswordLabel.style.marginBottom = '5px';
+        checklist.replaceChildren(...rules.map(({ test, label }) => {
+            const line = document.createElement('div');
+            line.className = test(password) ? 'pw-rule ok' : 'pw-rule';
+            line.textContent = label;
+            return line;
+        }));
+        checklist.style.display = password && rules.length ? 'flex' : 'none';
 
-    const confirmPasswordInput = document.createElement('input');
-    confirmPasswordInput.type = 'password';
-    confirmPasswordInput.className = 'form-input';
-    confirmPasswordInput.placeholder = window.translations?.confirm_password || 'Confirm Password';
-    confirmPasswordInput.maxLength = 128;
-    confirmPasswordInput.autocomplete = 'new-password';
-    confirmPasswordInput.style.marginBottom = '6px';
+        matchHint.style.display = confirmInput.value ? 'block' : 'none';
+        matchHint.style.color = matches ? 'var(--success)' : 'var(--danger)';
+        matchHint.textContent = matches
+            ? (t.passwords_match || 'Passwords match')
+            : (t.passwords_do_not_match || 'Passwords do not match');
 
-    // Live match indicator below confirm field
-    const matchHint = document.createElement('div');
-    matchHint.style.cssText = 'font-size:0.82rem; margin-bottom:10px; display:none;';
-    function updateMatchHint() {
-        const a = newPasswordInput.value;
-        const b = confirmPasswordInput.value;
-        if (!b) { matchHint.style.display = 'none'; return; }
-        const match = a === b;
-        matchHint.style.display = 'flex';
-        matchHint.style.alignItems = 'center';
-        matchHint.style.gap = '7px';
-        matchHint.style.color = match ? 'var(--success)' : 'var(--danger)';
-        matchHint.textContent = match
-            ? (window.translations?.passwords_match || 'Passwords match')
-            : (window.translations?.passwords_do_not_match || 'Passwords do not match');
-    }
-    confirmPasswordInput.addEventListener('input', updateMatchHint);
-    newPasswordInput.addEventListener('input', updateMatchHint);
-
-    const errorMessage = document.createElement('div');
-    errorMessage.className = 'password-error';
-    errorMessage.style.color = 'red';
-    errorMessage.style.marginBottom = '10px';
-    errorMessage.style.display = 'none';
-    
-    const buttonContainer = document.createElement('div');
-    buttonContainer.style.display = 'flex';
-    buttonContainer.style.gap = '10px';
-    
-    const saveButton = document.createElement('button');
-    saveButton.type = 'button';
-    saveButton.className = 'form-button pw-save-btn';
-    saveButton.textContent = window.translations?.save || 'Save';
-
-    const cancelButton = document.createElement('button');
-    cancelButton.type = 'button';
-    cancelButton.className = 'form-button';
-    cancelButton.style.backgroundColor = '#666';
-    cancelButton.style.color = 'white';
-    cancelButton.style.border = 'none';
-    cancelButton.style.padding = '8px 16px';
-    cancelButton.style.borderRadius = '4px';
-    cancelButton.style.cursor = 'pointer';
-    cancelButton.textContent = window.translations?.cancel || 'Cancel';
-    
-    changeButton.addEventListener('click', () => {
-        passwordForm.style.display = 'block';
-        buttonWrapper.style.display = 'none';
-        newPasswordInput.focus();
-    });
-
-    cancelButton.addEventListener('click', () => {
-        passwordForm.style.display = 'none';
-        buttonWrapper.style.display = 'block';
-        newPasswordInput.value = '';
-        confirmPasswordInput.value = '';
-        errorMessage.style.display = 'none';
-        matchHint.style.display = 'none';
-    });
-
-    saveButton.addEventListener('click', async () => {
-        const newPassword = newPasswordInput.value;
-        const confirmPassword = confirmPasswordInput.value;
-
-        if (!newPassword || !confirmPassword) {
-            errorMessage.textContent = 'Please fill in both password fields';
-            errorMessage.style.display = 'block';
-            return;
-        }
-        
-        if (newPassword !== confirmPassword) {
-            errorMessage.textContent = window.translations?.passwords_do_not_match || 'Passwords do not match';
-            errorMessage.style.display = 'block';
-            return;
-        }
-
-        if (newPassword.length > 128) {
-            errorMessage.textContent = window.translations?.password_too_long || 'Password too long (max 128 characters)';
-            errorMessage.style.display = 'block';
-            return;
-        }
-
-        try {
-            saveButton.disabled = true;
-            saveButton.innerHTML = `${window.translations?.saving || 'Saving'}<span class="mpa-dots"></span>`;
-
-            if (!await saveConfiguration({ [key]: newPassword })) {
-                throw new Error('not saved');
-            }
-
-            // Hide form and show success
-            passwordForm.style.display = 'none';
-            buttonWrapper.style.display = 'block';
-            newPasswordInput.value = '';
-            confirmPasswordInput.value = '';
-            errorMessage.style.display = 'none';
-
-            showNotification(window.translations?.password_changed_successfully || 'Password changed successfully', 'success');
-
-        } catch (error) {
-            console.error('Error changing password:', error);
-            errorMessage.textContent = window.translations?.password_change_failed || 'Failed to change password';
-            errorMessage.style.display = 'block';
-        } finally {
-            saveButton.textContent = window.translations?.save || 'Save';
-            saveButton.disabled = false;
-        }
-    });
-
-    // Assemble the form
-    passwordForm.appendChild(newPasswordLabel);
-    passwordForm.appendChild(newPasswordInput);
-    passwordForm.appendChild(confirmPasswordLabel);
-    passwordForm.appendChild(confirmPasswordInput);
-    passwordForm.appendChild(matchHint);
-    passwordForm.appendChild(errorMessage);
-    buttonContainer.appendChild(saveButton);
-    buttonContainer.appendChild(cancelButton);
-    passwordForm.appendChild(buttonContainer);
-    
-    buttonWrapper.appendChild(changeButton);
-    
-    // Assemble the container
-    container.appendChild(buttonWrapper);
-    container.appendChild(passwordForm);
-    
-    container.dataset.configKey = key;
-    
-    // Add getValue method for form collection compatibility
-    container.getValue = () => {
-        // For password change interface, we don't want to return the current value
-        // The password change will be handled separately
-        return undefined;
+        saveButton.disabled = !(password && matches && rules.every(rule => rule.test(password)));
     };
-    
-    // Add value property for compatibility (but it won't be used for saving)
-    Object.defineProperty(container, 'value', {
-        get: () => undefined,
-        set: () => {} // Do nothing - password changes are handled separately
+    const toggle = (open) => {
+        form.style.display = open ? 'block' : 'none';
+        opener.style.display = open ? 'none' : '';
+        newInput.value = '';
+        confirmInput.value = '';
+        refresh();
+        if (open) newInput.focus();
+    };
+
+    form.addEventListener('submit', e => e.preventDefault());
+    newInput.addEventListener('input', refresh);
+    confirmInput.addEventListener('input', refresh);
+    opener.querySelector('button').addEventListener('click', () => toggle(true));
+    find('.pw-cancel').addEventListener('click', () => toggle(false));
+    saveButton.addEventListener('click', async () => {
+        // Kept at its width while the text is a shorter or longer one.
+        saveButton.style.minWidth = `${saveButton.offsetWidth}px`;
+        saveButton.disabled = true;
+        saveButton.innerHTML = `${t.saving || 'Saving'}<span class="mpa-dots"></span>`;
+        const problem = await save(newInput.value);
+        saveButton.textContent = t.save || 'Save';
+        if (problem) {
+            refresh();
+            error.textContent = problem;
+            error.style.display = 'block';
+            return;
+        }
+        toggle(false);
+        showNotification(t.password_changed_successfully || 'Password changed successfully', 'success');
     });
-    
     return container;
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadConfiguration();
-    loadMemes();
-    // Reverted: No injected viewport meta, no centering or max-width styles
-
-    setupUpload();
-    setupModals();
-    // Always register and subscribe for block notifications if authenticated
-    registerPageForNotifications('config');
-    subscribeToBlockNotifications();
-    window.addEventListener('storage', function(e) {
-        if (e.key === 'mempaper_block_notification') {
-            try {
-                const notificationData = JSON.parse(e.newValue);
-                if (notificationData && notificationData.timestamp > Date.now() - 5000) {
-                    showBlockToast(notificationData.data);
-                }
-            } catch (error) {
-                console.warn('Error parsing cross-page notification:', error);
-            }
-        }
-    });
-    
     applyDarkModeFromStorage();
+    loadConfiguration();
 });
-
-function setupModals() {
-    const confirmDeleteBtn = document.getElementById('confirm-delete');
-    const cancelDeleteBtn = document.getElementById('cancel-delete');
-    
-    if (confirmDeleteBtn) {
-        confirmDeleteBtn.onclick = () => {
-            if (memeToDelete) {
-                // Close straight away rather than holding the dialog open for
-                // the round trip. deleteImage() hides the thumbnail at once and
-                // only speaks up if the delete fails.
-                const filename = memeToDelete;
-                hideDeleteModal();
-                deleteImage('memes', filename);
-            }
-        };
-    }
-    
-    if (cancelDeleteBtn) {
-        cancelDeleteBtn.onclick = () => {
-            hideDeleteModal();
-        };
-    }
-}
-
-function showDeleteModal(filename) {
-    memeToDelete = filename;
-    const deleteModal = document.getElementById('delete-modal');
-    if (deleteModal) {
-        deleteModal.style.display = 'flex';
-    } else if (isConfigPage) {
-        console.warn('Delete modal not found in DOM');
-    }
-}
-
-function hideDeleteModal() {
-    memeToDelete = null;
-    const deleteModal = document.getElementById('delete-modal');
-    if (deleteModal) {
-        deleteModal.style.display = 'none';
-    } else if (isConfigPage) {
-        console.warn('Delete modal not found');
-    }
-}
-
-function setupUpload() {
-    const uploadArea = document.getElementById('upload-area');
-    const fileInput = document.getElementById('file-input');
-    
-    if (!uploadArea || !fileInput) {
-        return;
-    }
-    
-    uploadArea.addEventListener('click', () => fileInput.click());
-    
-    uploadArea.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        uploadArea.classList.add('dragover');
-    });
-    
-    uploadArea.addEventListener('dragleave', () => {
-        uploadArea.classList.remove('dragover');
-    });
-    
-    uploadArea.addEventListener('drop', (e) => {
-        e.preventDefault();
-        uploadArea.classList.remove('dragover');
-        const files = Array.from(e.dataTransfer.files);
-        if (files.length > 0) {
-            uploadFiles(files).catch(err => reportUploadFailure('upload-status', err));
-        }
-    });
-    
-    fileInput.addEventListener('change', (e) => {
-        if (e.target.files.length > 0) {
-            uploadFiles(Array.from(e.target.files)).catch(err => reportUploadFailure('upload-status', err));
-        }
-        // Reset input to allow re-uploading the same file
-        e.target.value = '';
-    });
-}
-
-// Global set of existing meme filenames for client-side duplicate name checking
-window.memeFilenameSet = new Set();
-
-// Surface an upload failure in the UI. Without this, an exception thrown inside
-// an async upload becomes an unhandled rejection: the progress bar stays visible
-// and frozen on whatever status line was last written, which is indistinguishable
-// from an upload that is still working.
-function reportUploadFailure(statusElementId, error) {
-    console.error('Upload failed:', error);
-
-    const statusText = document.getElementById(statusElementId);
-    if (statusText) {
-        const label = window.translations?.upload_failed || 'Upload failed';
-        statusText.textContent = `${label}: ${error?.message || error}`;
-        statusText.style.color = '#e53e3e';
-    }
-    showNotification(window.translations?.upload_failed || 'Upload failed', 'error');
-}
 
 // Build a URL by appending a filename as a single path segment.
 // Filenames are server-supplied (and for synced memes ultimately external), and
@@ -610,7 +298,7 @@ function assetUrl(prefix, filename) {
 // brackets for IPv6) before it is interpolated into a URL, so a config value
 // cannot smuggle in a path, a query or a different scheme.
 function sanitizeHost(host) {
-    return String(host == null ? '' : host).replace(/[^A-Za-z0-9.\-:[\]]/g, '');
+    return String(host ?? '').replace(/[^A-Za-z0-9.\-:[\]]/g, '');
 }
 
 // Build a meme/OPSec action button (download, delete, ...).
@@ -637,1102 +325,30 @@ function buildActionButton(iconName, label, extraClass, onClick) {
 // Populate a meme thumbnail's action row and filename label.
 // Built as elements rather than markup, since the filename was chosen by whoever
 // named the file.
-function renderMemeThumbBody(memeDiv, meme) {
-    const actions = document.createElement('div');
-    actions.className = 'meme-actions';
-    actions.append(..._tileButtons('memes', meme.filename));
-
-    // Shown on hover rather than painted across the bottom of the picture:
-    // the thumbnail is 100px and the caption was covering the part of the meme
-    // that identifies it. title= is set as well, so the name is reachable
-    // without a pointer.
-    const name = document.createElement('div');
-    name.className = 'meme-filename';
-    name.textContent = meme.filename;
-    memeDiv.title = meme.filename;
-
-    memeDiv.replaceChildren(actions, name);
-}
-
-const MEDIA_UPLOAD = {
-    memes: {
-        uploadUrl: '/api/upload-meme',
-        deletePrefix: '/api/delete-meme/',
-        thumbPrefix: '/api/thumb/',
-        progressId: 'upload-progress',
-        barId: 'progress-bar',
-        statusId: 'upload-status',
-        countId: 'meme-image-count',
-        gridId: 'memes-list',
-        urlPrefix: '/static/memes/',
-        renameUrl: '/api/rename-meme',
-        texts: {
-            empty: ['no_memes_uploaded', 'No memes uploaded yet'],
-            deleteFailed: ['meme_delete_failed', 'Failed to delete meme'],
-            renamed: ['meme_renamed_successfully', 'Meme renamed successfully'],
-            renameFailed: ['meme_rename_failed', 'Failed to rename meme'],
-        },
-        download: name => downloadMeme(name),
-        askDelete: name => showDeleteModal(name),
-        open: (name, url) => openMemeModal(name, url, currentModalMeme?.tags || [], currentModalMeme?.apiTags || []),
-        onStored: name => window.memeFilenameSet.add(name),
-        onDeleted: name => { clearMemeCache(); window.memeFilenameSet.delete(name); },
-        refresh: () => { clearMemeCache(); loadMemes(); },
-    },
-    opsec: {
-        uploadUrl: '/api/upload-opsec',
-        deletePrefix: '/api/delete-opsec/',
-        thumbPrefix: '/api/opsec-thumb/',
-        progressId: 'opsec-upload-progress',
-        barId: 'opsec-progress-bar',
-        statusId: 'opsec-upload-status',
-        countId: 'opsec-image-count',
-        gridId: 'opsec-images-list',
-        urlPrefix: '/static/opsec/',
-        renameUrl: '/api/rename-opsec',
-        texts: {
-            empty: ['no_opsec_images', 'No OPSec images uploaded yet'],
-            deleteFailed: ['opsec_image_delete_failed', 'Failed to delete OPSec image'],
-            renamed: ['opsec_image_renamed_successfully', 'OPSec image renamed successfully'],
-            renameFailed: ['opsec_image_rename_failed', 'Failed to rename OPSec image'],
-        },
-        download: name => downloadOpsecImage(name),
-        askDelete: name => showOpsecDeleteModal(name),
-        open: (name, url) => openOpsecModal(name, url),
-        onStored: () => {},
-        onDeleted: () => {},
-        refresh: () => loadOpsecImages(),
-    },
-};
-
-function _mediaText(kind, name) {
-    const [key, fallback] = MEDIA_UPLOAD[kind].texts[name];
-    return window.translations?.[key] || fallback;
-}
-
-/** The grid's image for a stored file and the tile around it, if it is loaded. */
-function _findTile(kind, filename) {
-    const img = document.querySelector(
-        `#${MEDIA_UPLOAD[kind].gridId} img[data-filename="${CSS.escape(filename)}"]`);
-    return { img, tile: img?.closest('.meme-thumbnail') };
-}
-
-function _tileButtons(kind, filename) {
-    const cfg = MEDIA_UPLOAD[kind];
-    return [
-        buildActionButton('download', window.translations?.download_meme || 'Download', '',
-            () => cfg.download(filename)),
-        buildActionButton('delete', window.translations?.delete_meme || 'Delete', 'delete',
-            () => cfg.askDelete(filename)),
-    ];
-}
-
-async function fetchStoredFilenames(kind) {
-    const response = await fetch(`/api/media-filenames/${kind}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    return data.filenames || [];
-}
-
-async function findUploadedDuplicates(kind, filenames) {
-    const response = await fetch(`/api/media-duplicates/${kind}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filenames }),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    return data.duplicates || [];
-}
-
-function suggestFreeName(filename, taken) {
-    const dot = filename.lastIndexOf('.');
-    const base = dot > 0 ? filename.slice(0, dot) : filename;
-    const ext = dot > 0 ? filename.slice(dot) : '';
-    let counter = 1;
-    while (taken.has(`${base}_${counter}${ext}`)) counter++;
-    return `${base}_${counter}${ext}`;
-}
-
-const COMPARE_W = 160;
-const COMPARE_H = 120;
-
-// A picked file is decoded and painted rather than given a blob: URL, so
-// nothing derived from the file picker is ever assigned to an element URL.
-function drawFilePreview(canvas, file) {
-    const ratio = window.devicePixelRatio || 1;
-    canvas.width = COMPARE_W * ratio;
-    canvas.height = COMPARE_H * ratio;
-    createImageBitmap(file).then((bitmap) => {
-        const scale = Math.min(COMPARE_W / bitmap.width, COMPARE_H / bitmap.height);
-        const w = bitmap.width * scale;
-        const h = bitmap.height * scale;
-        const ctx = canvas.getContext('2d');
-        ctx.scale(ratio, ratio);
-        ctx.drawImage(bitmap, (COMPARE_W - w) / 2, (COMPARE_H - h) / 2, w, h);
-        bitmap.close();
-    }).catch((error) => console.warn('Could not preview', file.name, error));
-}
-
-// source is { url } for a stored image (a server-side name passed through
-// assetUrl), { file } for a picked file, or null when there is nothing to show.
-function buildComparePane(labelText, source, caption) {
-    const pane = document.createElement('figure');
-    pane.style.cssText = 'flex: 1; min-width: 0; margin: 0; text-align: center;';
-
-    const label = document.createElement('div');
-    label.style.cssText = 'font-size: 0.8rem; font-weight: 600; margin-bottom: 4px; color: var(--text-secondary, #6a6a78);';
-    label.textContent = labelText;
-
-    let visual;
-    if (source && source.url) {
-        visual = document.createElement('img');
-        visual.src = source.url;
-        visual.alt = caption || labelText;
-        visual.loading = 'lazy';
-        visual.style.objectFit = 'contain';
-    } else {
-        visual = document.createElement('canvas');
-        visual.setAttribute('role', 'img');
-        visual.setAttribute('aria-label', caption || labelText);
-        if (source && source.file) drawFilePreview(visual, source.file);
-    }
-    visual.style.cssText += `display: inline-block; width: 100%; max-width: ${COMPARE_W}px; aspect-ratio: ${COMPARE_W} / ${COMPARE_H}; height: auto; border-radius: 6px; border: 1px solid var(--border-color, #ddd); background: var(--bg-secondary, transparent);`;
-
-    pane.append(label, visual);
-    if (caption) {
-        const text = document.createElement('figcaption');
-        text.style.cssText = 'font-size: 0.75rem; margin-top: 4px; overflow-wrap: anywhere;';
-        text.textContent = caption;
-        pane.appendChild(text);
-    }
-    return pane;
-}
-
-function buildCompareRow(existingSource, existingCaption, newSource, newCaption) {
-    const t = window.translations || {};
-    const row = document.createElement('div');
-    row.style.cssText = 'display: flex; gap: 12px; align-items: flex-start;';
-    row.append(
-        buildComparePane(t.upload_compare_existing || 'Already stored', existingSource, existingCaption),
-        buildComparePane(t.upload_compare_new || 'New file', newSource, newCaption),
-    );
-    return row;
-}
-
-// Resolves to the name to upload the file under, or null to skip it.
-function showNameConflictDialog(file, existingSource, suggestedName, taken) {
-    const t = window.translations || {};
-    const dot = suggestedName.lastIndexOf('.');
-    const extension = dot > 0 ? suggestedName.slice(dot) : '';
-
-    return new Promise((resolve) => {
-        const modal = document.createElement('div');
-        modal.className = 'modal';
-        modal.style.display = 'flex';
-
-        const content = document.createElement('div');
-        content.className = 'modal-content';
-        content.style.maxWidth = '440px';
-
-        const heading = document.createElement('h3');
-        heading.textContent = t.upload_conflict_title || 'File name already exists';
-
-        const info = document.createElement('p');
-        info.style.cssText = 'margin-bottom: 12px; color: var(--text-secondary, #6a6a78); overflow-wrap: anywhere;';
-        const nameEl = document.createElement('strong');
-        nameEl.textContent = file.name;
-        info.append(
-            (t.rename_conflict_info || 'A file named') + ' ',
-            nameEl,
-            ' ' + (t.rename_conflict_exists || 'already exists.')
-        );
-
-        const compare = buildCompareRow(existingSource, null, { file }, null);
-        compare.style.marginBottom = '14px';
-
-        const label = document.createElement('label');
-        label.style.cssText = 'display: block; margin-bottom: 5px; font-weight: 600;';
-        label.textContent = t.rename_new_name || 'New name (without extension):';
-
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'form-input';
-        input.value = dot > 0 ? suggestedName.slice(0, dot) : suggestedName;
-        input.style.marginBottom = '5px';
-
-        const warning = document.createElement('p');
-        warning.style.cssText = 'font-size: 0.85rem; color: #e53e3e; margin-bottom: 5px; display: none;';
-        warning.textContent = t.rename_name_in_use || 'This name is already in use. Please choose a different name.';
-
-        const extNote = document.createElement('p');
-        extNote.style.cssText = 'font-size: 0.85rem; color: #F7931A; margin-bottom: 15px;';
-        extNote.textContent = (t.rename_extension_preserved || 'Extension {ext} will be preserved')
-            .replace('{ext}', extension);
-
-        const buttons = document.createElement('div');
-        buttons.className = 'confirm-modal-buttons';
-        const skipBtn = document.createElement('button');
-        skipBtn.className = 'confirm-modal-btn cancel';
-        skipBtn.textContent = t.upload_conflict_skip || 'Skip file';
-        const confirmBtn = document.createElement('button');
-        confirmBtn.className = 'confirm-modal-btn confirm';
-        confirmBtn.textContent = t.upload_conflict_upload || 'Upload with this name';
-        buttons.append(skipBtn, confirmBtn);
-
-        content.append(heading, info, compare, label, input, warning, extNote, buttons);
-        modal.appendChild(content);
-        document.body.appendChild(modal);
-
-        const candidate = () => input.value.trim() + extension;
-        const validate = () => {
-            const conflict = taken.has(candidate());
-            warning.style.display = conflict ? 'block' : 'none';
-            confirmBtn.disabled = conflict || !input.value.trim();
-            confirmBtn.style.opacity = confirmBtn.disabled ? '0.5' : '';
-            confirmBtn.style.cursor = confirmBtn.disabled ? 'not-allowed' : '';
-        };
-        const finish = (result) => {
-            modal.remove();
-            resolve(result);
-        };
-
-        input.addEventListener('input', validate);
-        input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') confirmBtn.click();
-            else if (e.key === 'Escape') skipBtn.click();
-        });
-        confirmBtn.addEventListener('click', () => { if (!confirmBtn.disabled) finish(candidate()); });
-        skipBtn.addEventListener('click', () => finish(null));
-
-        validate();
-        input.focus();
-        input.select();
-    });
-}
-
-// Lists each uploaded copy next to the image it duplicates and deletes the
-// ones left ticked. Resolves once the dialog is closed.
-function showDuplicateReview(kind, duplicates, localFiles) {
-    const cfg = MEDIA_UPLOAD[kind];
-    const t = window.translations || {};
-
-    return new Promise((resolve) => {
-        const modal = document.createElement('div');
-        modal.className = 'modal';
-        modal.style.display = 'flex';
-
-        const content = document.createElement('div');
-        content.className = 'modal-content';
-        content.style.maxWidth = '520px';
-
-        const heading = document.createElement('h3');
-        heading.textContent = t.upload_duplicates_title || 'Duplicates found';
-
-        const intro = document.createElement('p');
-        intro.style.cssText = 'margin-bottom: 10px; color: var(--text-secondary, #6a6a78);';
-        intro.textContent = t.upload_duplicates_intro
-            || 'These uploaded files are identical to images that were already stored. Select the copies to delete.';
-
-        const list = document.createElement('div');
-        list.style.cssText = 'max-height: 55vh; overflow-y: auto; margin-bottom: 14px;';
-
-        const rows = duplicates.map((dup) => {
-            const item = document.createElement('label');
-            item.style.cssText = 'display: flex; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border-color, #e2e2e8); cursor: pointer;';
-
-            const box = document.createElement('input');
-            box.type = 'checkbox';
-            box.checked = true;
-            box.style.flexShrink = '0';
-
-            const file = localFiles.get(dup.filename);
-            const original = dup.matches[0];
-            const extra = dup.matches.length - 1;
-            const compare = buildCompareRow(
-                { url: assetUrl(cfg.thumbPrefix, original) },
-                extra > 0 ? `${original} (+${extra})` : original,
-                file ? { file } : { url: assetUrl(cfg.thumbPrefix, dup.filename) },
-                dup.filename
-            );
-            compare.style.flex = '1';
-
-            item.append(box, compare);
-            list.appendChild(item);
-            return { box, filename: dup.filename };
-        });
-
-        const buttons = document.createElement('div');
-        buttons.className = 'confirm-modal-buttons';
-        const keepBtn = document.createElement('button');
-        keepBtn.className = 'confirm-modal-btn cancel';
-        keepBtn.textContent = t.upload_duplicates_keep || 'Keep all';
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'confirm-modal-btn danger';
-        buttons.append(keepBtn, deleteBtn);
-
-        content.append(heading, intro, list, buttons);
-        modal.appendChild(content);
-        document.body.appendChild(modal);
-
-        const selected = () => rows.filter(r => r.box.checked).map(r => r.filename);
-        const updateDeleteButton = () => {
-            const count = selected().length;
-            deleteBtn.textContent = (t.upload_duplicates_delete || 'Delete selected ({count})').replace('{count}', count);
-            deleteBtn.disabled = count === 0;
-        };
-        rows.forEach(r => r.box.addEventListener('change', updateDeleteButton));
-        updateDeleteButton();
-
-        const finish = () => {
-            modal.remove();
-            resolve();
-        };
-
-        keepBtn.addEventListener('click', finish);
-        deleteBtn.addEventListener('click', async () => {
-            keepBtn.disabled = true;
-            deleteBtn.disabled = true;
-            let deleted = 0;
-            let failed = 0;
-            for (const name of selected()) {
-                try {
-                    const response = await fetch(assetUrl(cfg.deletePrefix, name), { method: 'DELETE' });
-                    const result = await response.json();
-                    if (result.success) {
-                        deleted++;
-                        cfg.onDeleted(name);
-                        _adjustImageCount(cfg.countId, -1);
-                    } else {
-                        failed++;
-                        console.error(`Failed to delete ${name}:`, result.message);
-                    }
-                } catch (error) {
-                    failed++;
-                    console.error(`Error deleting ${name}:`, error);
-                }
-            }
-            if (deleted > 0) {
-                cfg.refresh();
-                showNotification((t.upload_duplicates_deleted || '{count} duplicate(s) deleted').replace('{count}', deleted), 'success');
-            }
-            if (failed > 0) {
-                showNotification((t.upload_duplicates_delete_failed || 'Could not delete {count} file(s)').replace('{count}', failed), 'error');
-            }
-            finish();
-        });
-    });
-}
-
-/** The files to upload under free names, asking about each name already taken. */
-async function _settleNames(files, storedNames, cfg) {
-    const taken = new Set(storedNames);
-    const queue = [];
-    for (const file of files) {
-        let name = file.name;
-        if (taken.has(name)) {
-            // The thumbnail URL is built from the server's own copy of the name;
-            // a clash with an earlier file of this batch has no thumbnail yet.
-            const storedMatch = storedNames.find(n => n === file.name);
-            const existingSource = storedMatch ? { url: assetUrl(cfg.thumbPrefix, storedMatch) } : null;
-            name = await showNameConflictDialog(
-                file, existingSource, suggestFreeName(file.name, taken), taken);
-            if (name === null) continue;
-        }
-        taken.add(name);
-        queue.push(name === file.name ? file : new File([file], name, { type: file.type }));
-    }
-    return { queue, skipped: files.length - queue.length };
-}
-
-/** Upload one file. Returns the name it was stored under, or null if it failed. */
-async function _uploadImage(url, file) {
-    const formData = new FormData();
-    formData.append('file', file);
-    try {
-        const result = await (await fetch(url, { method: 'POST', body: formData })).json();
-        if (result.success) return result.filename;
-        console.error(`Failed to upload ${file.name}:`, result.message);
-    } catch (error) {
-        console.error(`Error uploading ${file.name}:`, error);
-    }
-    return null;
-}
-
-// Name conflicts are settled before uploading, while the user still has the
-// file in hand. Content duplicates need a hash of every stored image, which is
-// slow on a Pi, so the files are uploaded first and duplicates are offered for
-// deletion afterwards.
-async function uploadImageBatch(kind, files) {
-    const cfg = MEDIA_UPLOAD[kind];
-    const t = window.translations || {};
-    const progressDiv = document.getElementById(cfg.progressId);
-    const progressBar = document.getElementById(cfg.barId);
-    const statusText = document.getElementById(cfg.statusId);
-    const setStatus = (text) => {
-        if (!statusText) return;
-        statusText.textContent = text;
-        statusText.style.color = '#F7931A';
-    };
-    const setProgress = (fraction) => {
-        if (progressBar) progressBar.style.transform = `scaleX(${fraction})`;
-    };
-
-    if (!files || files.length === 0) return;
-    const imageFiles = files.filter(f => f.type.startsWith('image/'));
-    if (imageFiles.length === 0) {
-        showNotification(t.upload_images_only || 'Please select image files only', 'error');
-        return;
-    }
-
-    if (progressDiv) progressDiv.style.display = 'block';
-    setProgress(0);
-    setStatus(t.upload_checking_names || 'Checking file names...');
-
-    const storedNames = await fetchStoredFilenames(kind).catch(error => {
-        // The server never overwrites a stored file, so uploading without the
-        // check only loses the chance to pick a name; clashes get a _1 suffix.
-        console.warn('Could not load stored file names:', error);
-        return [];
-    });
-    const { queue, skipped } = await _settleNames(imageFiles, storedNames, cfg);
-
-    // Keyed by the name the server stored each file under, which can differ
-    // from the requested one after sanitising.
-    const stored = new Map();
-    for (let i = 0; i < queue.length; i++) {
-        const file = queue[i];
-        setStatus((t.upload_uploading_progress || 'Uploading {current}/{total}: {filename}...')
-            .replace('{current}', i + 1).replace('{total}', queue.length).replace('{filename}', file.name));
-        setProgress(i / queue.length);
-
-        const storedName = await _uploadImage(cfg.uploadUrl, file);
-        if (storedName) {
-            stored.set(storedName, file);
-            cfg.onStored(storedName);
-            _adjustImageCount(cfg.countId, +1);
-        }
-    }
-    const failed = queue.length - stored.size;
-    setProgress(1);
-
-    let duplicates = [];
-    if (stored.size > 0) {
-        cfg.refresh();
-        setStatus(t.upload_checking_duplicates || 'Checking for duplicates...');
-        duplicates = await findUploadedDuplicates(kind, [...stored.keys()]).catch(error => {
-            console.warn('Duplicate check failed:', error);
-            return [];
-        });
-    }
-
-    if (statusText) _renderUploadSummary(statusText, stored.size, failed, skipped);
-    if (stored.size > 0) {
-        showNotification((t.upload_success_notification || 'Successfully uploaded {count} file(s)').replace('{count}', stored.size), 'success');
-    }
-    if (failed > 0) {
-        showNotification((t.upload_fail_notification || 'Failed to upload {count} file(s)').replace('{count}', failed), 'error');
-    }
-    setTimeout(() => { if (progressDiv) progressDiv.style.display = 'none'; }, 4000);
-
-    if (duplicates.length > 0) {
-        await showDuplicateReview(kind, duplicates, stored);
-    }
-}
-
-async function uploadFiles(files) {
-    await uploadImageBatch('memes', files);
-}
-
-async function downloadMeme(filename) {
-    try {
-        const response = await fetch(`/api/download-meme/${filename}`);
-        if (response.ok) {
-            const blob = await response.blob();
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            window.URL.revokeObjectURL(url);
-            document.body.removeChild(a);
-        } else {
-            showNotification(window.translations.download_failed, 'error');
-        }
-    } catch (error) {
-        showNotification(window.translations.download_failed + ': ' + error.message, 'error');
-    }
-}
-
-// Nudge the '(n)' beside a gallery heading. It is otherwise only written when
-// a page of results loads, so a change made in place has to move it by hand.
-function _adjustImageCount(labelId, delta) {
-    const label = document.getElementById(labelId);
-    const n = parseInt((label?.textContent || '').replace(/\D/g, ''), 10);
-    if (!label || !Number.isFinite(n)) return;
-    const next = Math.max(0, n + delta);
-    label.textContent = `(${typeof _fmtNum === 'function' ? _fmtNum(next) : next})`;
-}
-
-// The line under an upload's progress bar: one entry per outcome, each led by
-// its Material icon in the entry's own color. Shared by the meme and OPSec
-// uploads. The icons are masks filled with currentColor, so they follow the
-// text color in both themes instead of being whatever an emoji font draws.
-function _renderUploadSummary(statusEl, uploaded, failed, skipped) {
-    const t = window.translations || {};
-    const entries = [
-        [uploaded, 'check', '#38a169', t.upload_count_uploaded || '{count} uploaded'],
-        [failed,   'error', '#e53e3e', t.upload_count_failed || '{count} failed'],
-        [skipped,  'copy',  'var(--text-secondary)', t.upload_count_skipped || '{count} skipped'],
-    ];
-    statusEl.textContent = '';
-    statusEl.style.color = '';
-    entries.filter(([count]) => count > 0).forEach(([count, icon, color, text], i) => {
-        if (i > 0) statusEl.append(' | ');
-        const entry = document.createElement('span');
-        entry.style.cssText = `color:${color};white-space:nowrap;`;
-        const mark = document.createElement('span');
-        mark.setAttribute('aria-hidden', 'true');
-        mark.style.cssText = 'display:inline-block;width:1em;height:1em;margin-right:4px;vertical-align:-0.15em;'
-            + 'background-color:currentColor;'
-            + `-webkit-mask:url('/static/icons/${icon}.svg') center/contain no-repeat;`
-            + `mask:url('/static/icons/${icon}.svg') center/contain no-repeat;`;
-        entry.append(mark, text.replace('{count}', count));
-        statusEl.append(entry);
-    });
-}
-
-// The thumbnail disappears the moment the delete is confirmed - that is the
-// confirmation, so success raises no toast. It is hidden rather than removed
-// until the server answers, so a failed delete can put it back exactly where
-// it was, with an error toast saying why.
-async function deleteImage(kind, filename) {
-    const cfg = MEDIA_UPLOAD[kind];
-    const { tile } = _findTile(kind, filename);
-    if (tile) tile.style.display = 'none';
-    // The count beside the heading falls with the thumbnail, not after the
-    // round trip, and goes back up if the delete fails.
-    _adjustImageCount(cfg.countId, -1);
-
-    const error = await _mediaRequest(assetUrl(cfg.deletePrefix, filename), { method: 'DELETE' },
-                                      _mediaText(kind, 'deleteFailed'));
-    if (error) {
-        if (tile) tile.style.display = '';
-        _adjustImageCount(cfg.countId, +1);
-        showNotification(error, 'error');
-        return;
-    }
-
-    cfg.onDeleted(filename);
-    tile?.remove();
-    const grid = document.getElementById(cfg.gridId);
-    // A sentinel in the grid means that there are more pages to load.
-    if (grid && !grid.querySelector('.meme-thumbnail, .meme-scroll-sentinel')) {
-        const empty = document.createElement('p');
-        empty.style.cssText = 'grid-column: 1/-1; text-align: center; color: var(--text-secondary);';
-        empty.textContent = _mediaText(kind, 'empty');
-        grid.replaceChildren(empty);
-    }
-}
-
-/** Send a request that answers {success, message}. Returns the error text, or null. */
-async function _mediaRequest(url, options, failedText) {
-    try {
-        const result = await (await fetch(url, options)).json();
-        return result.success ? null : result.message || failedText;
-    } catch (error) {
-        return failedText + ': ' + error.message;
-    }
-}
-
-/** Rename a stored image and its tile in the grid. Returns whether it worked. */
-async function renameImage(kind, oldFilename, newFilename) {
-    const cfg = MEDIA_UPLOAD[kind];
-    const error = await _mediaRequest(cfg.renameUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ old_filename: oldFilename, new_filename: newFilename })
-    }, _mediaText(kind, 'renameFailed'));
-    if (error) {
-        showNotification(error, 'error');
-        return false;
-    }
-    showNotification(_mediaText(kind, 'renamed'), 'success');
-    cfg.onDeleted(oldFilename);
-    cfg.onStored(newFilename);
-
-    const { img, tile } = _findTile(kind, oldFilename);
-    if (!tile) return true;
-    const thumbUrl = assetUrl(cfg.thumbPrefix, newFilename);
-    const waiting = img.classList.contains('meme-lazy') && !img.classList.contains('loaded');
-    if (img.dataset.url) img.dataset.url = thumbUrl;
-    if (!waiting) img.src = thumbUrl;
-    img.dataset.filename = newFilename;
-    for (const el of [img, tile]) if (el.title === oldFilename) el.title = newFilename;
-    tile.querySelector('.meme-filename').textContent = newFilename;
-    tile.querySelector('.meme-actions').replaceChildren(..._tileButtons(kind, newFilename));
-    const open = cfg.open;
-    const url = assetUrl(cfg.urlPrefix, newFilename);
-    img.onclick = () => open(newFilename, url);
-    return true;
-}
-
-function startRenameInModal() {
-    if (!currentModalMeme) return;
-
-    const filenameDisplay = document.getElementById('meme-modal-filename-display');
-    const filenameInput = document.getElementById('meme-modal-filename-input');
-    const editBtn = document.getElementById('meme-modal-edit-btn');
-    const saveBtn = document.getElementById('meme-modal-save-btn');
-    const cancelBtn = document.getElementById('meme-modal-cancel-rename-btn');
-    const renameActions = document.getElementById('meme-rename-actions');
-    const warning = document.getElementById('meme-modal-rename-warning');
-
-    if (!filenameDisplay || !filenameInput || !editBtn || !saveBtn || !cancelBtn) return;
-
-    const filename = currentModalMeme.filename;
-    const extension = filename.substring(filename.lastIndexOf('.'));
-    const nameWithoutExt = filename.substring(0, filename.lastIndexOf('.'));
-
-    // Switch to edit mode
-    filenameDisplay.style.display = 'none';
-    editBtn.style.display = 'none';
-    filenameInput.style.display = 'inline-block';
-    if (renameActions) renameActions.style.display = 'flex';
-
-    filenameInput.value = nameWithoutExt;
-    filenameInput.focus();
-    filenameInput.select();
-
-    // Live validation: block saving if the chosen name is already in use by another file
-    const validateModalInput = () => {
-        const val = filenameInput.value.trim();
-        const candidate = val + extension;
-        const conflict = candidate !== filename && window.memeFilenameSet.has(candidate);
-        const unchanged = val === nameWithoutExt.trim();
-        if (warning) {
-            warning.textContent = conflict
-                ? (window.translations?.rename_name_in_use || 'This name is already in use. Please choose a different name.')
-                : '';
-            warning.style.display = conflict ? 'block' : 'none';
-        }
-        if (!val || conflict || unchanged) {
-            saveBtn.disabled = true;
-            saveBtn.classList.remove('rename-dirty');
-            saveBtn.classList.add('rename-clean');
-        } else {
-            saveBtn.disabled = false;
-            saveBtn.classList.remove('rename-clean');
-            saveBtn.classList.add('rename-dirty');
-        }
-    };
-
-    filenameInput._modalValidate && filenameInput.removeEventListener('input', filenameInput._modalValidate);
-    filenameInput._modalValidate = validateModalInput;
-    filenameInput.addEventListener('input', validateModalInput);
-    validateModalInput();
-
-    filenameInput.onkeydown = (e) => {
-        if (e.key === 'Enter') {
-            saveRenameInModal();
-        } else if (e.key === 'Escape') {
-            cancelRenameInModal();
-        }
-    };
-}
-
-async function saveRenameInModal() {
-    if (!currentModalMeme) return;
-
-    const filenameInput = document.getElementById('meme-modal-filename-input');
-    const saveBtn = document.getElementById('meme-modal-save-btn');
-    if (!filenameInput) return;
-
-    // Guard: respect disabled state set by live validation
-    if (saveBtn && saveBtn.disabled) return;
-
-    const oldFilename = currentModalMeme.filename;
-    const extension = oldFilename.substring(oldFilename.lastIndexOf('.'));
-    const nameWithoutExt = oldFilename.substring(0, oldFilename.lastIndexOf('.'));
-    const newName = filenameInput.value.trim();
-
-    if (!newName) {
-        showNotification(window.translations?.please_enter_valid_name || 'Please enter a valid name', 'error');
-        return;
-    }
-
-    if (newName === nameWithoutExt) {
-        // No change, just cancel
-        cancelRenameInModal();
-        return;
-    }
-
-    const newFilename = newName + extension;
-
-    // Final guard: check the set once more before the API call
-    if (window.memeFilenameSet.has(newFilename)) {
-        showNotification(window.translations?.rename_name_in_use || 'This name is already in use. Please choose a different name.', 'error');
-        return;
-    }
-
-    if (!await renameImage('memes', oldFilename, newFilename)) return;
-
-    currentModalMeme.filename = newFilename;
-    currentModalMeme.url = assetUrl('/static/memes/', newFilename);
-
-    const filenameDisplay = document.getElementById('meme-modal-filename-display');
-    const modalTitle = document.getElementById('meme-modal-title');
-    if (filenameDisplay) {
-        filenameDisplay.textContent = newFilename;
-    }
-    if (modalTitle) {
-        const previewText = window.translations?.meme_preview || 'Meme Preview';
-        modalTitle.textContent = `${previewText} - ${newFilename}`;
-    }
-
-    // Exit edit mode
-    cancelRenameInModal();
-}
-
-function cancelRenameInModal() {
-    const filenameDisplay = document.getElementById('meme-modal-filename-display');
-    const filenameInput = document.getElementById('meme-modal-filename-input');
-    const editBtn = document.getElementById('meme-modal-edit-btn');
-    const saveBtn = document.getElementById('meme-modal-save-btn');
-    const cancelBtn = document.getElementById('meme-modal-cancel-rename-btn');
-    const renameActions = document.getElementById('meme-rename-actions');
-    const warning = document.getElementById('meme-modal-rename-warning');
-
-    if (!filenameDisplay || !filenameInput || !editBtn || !saveBtn || !cancelBtn) return;
-
-    // Switch back to display mode
-    filenameDisplay.style.display = 'inline';
-    editBtn.style.display = 'inline-block';
-    filenameInput.style.display = 'none';
-    if (renameActions) renameActions.style.display = 'none';
-    saveBtn.disabled = false;
-    saveBtn.classList.remove('rename-dirty', 'rename-clean');
-    if (warning) { warning.style.display = 'none'; warning.textContent = ''; }
-}
-
-// Load memes function
-// Meme cache management
-class MemeCache {
-    constructor() {
-        this.cache = new Map();
-        this.loadFromStorage();
-    }
-    
-    loadFromStorage() {
-        try {
-            const stored = localStorage.getItem('meme_cache');
-            if (stored) {
-                const data = JSON.parse(stored);
-                // Only use cache if it's less than 1 hour old
-                if (Date.now() - data.timestamp < 3600000) {
-                    this.cache = new Map(data.memes);
-                }
-            }
-        } catch (e) {
-            console.warn('Failed to load meme cache:', e);
-        }
-    }
-    
-    saveToStorage() {
-        try {
-            const data = {
-                timestamp: Date.now(),
-                memes: Array.from(this.cache.entries())
-            };
-            localStorage.setItem('meme_cache', JSON.stringify(data));
-        } catch (e) {
-            console.warn('Failed to save meme cache:', e);
-        }
-    }
-    
-    get(filename) {
-        return this.cache.get(filename);
-    }
-    
-    set(filename, data) {
-        this.cache.set(filename, data);
-        this.saveToStorage();
-    }
-    
-    clear() {
-        this.cache.clear();
-        localStorage.removeItem('meme_cache');
-    }
-}
-
-const memeCache = new MemeCache();
-
-// Lazy loading implementation
-class MemeLoader {
-    constructor() {
-        this.isLoading = false;
-        this.perPage = 50;
-        this.observer = null;
-        this.setupIntersectionObserver();
-    }
-    
-    setupIntersectionObserver() {
-        this.observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    this.loadImageForElement(entry.target);
-                }
-            });
-        }, {
-            rootMargin: '400px'
-        });
-    }
-    
-    async loadImageForElement(imgElement) {
-        if (imgElement.classList.contains('loaded')) {
-            return; // Already loaded
-        }
-
-        const filename = imgElement.dataset.filename;
-        const url = imgElement.dataset.url;
-
-        if (!filename || !url) return;
-
-        this.observer.unobserve(imgElement);
-
-        const cached = memeCache.get(filename);
-        const actualUrl = (cached && cached.url) ? cached.url : url;
-
-        imgElement.onload = () => {
-            imgElement.style.transition = 'none';
-            imgElement.classList.add('loaded');
-            imgElement.onload = null;
-            imgElement.onerror = null;
-            if (!cached) memeCache.set(filename, { url: actualUrl, loaded: Date.now() });
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-                imgElement.style.transition = '';
-            }));
-        };
-        imgElement.onerror = () => {
-            imgElement.classList.add('error');
-            imgElement.onload = null;
-            imgElement.onerror = null;
-        };
-        imgElement.src = actualUrl;
-    }
-    
-    async loadMemePage(page = 1, search = '', untagged = false) {
-        // Only block if currently loading this page
-        if (this.isLoading) {
-            return null;
-        }
-        this.isLoading = true;
-        try {
-            let url = `/api/memes?page=${page}&per_page=${this.perPage}`;
-            if (search) url += `&search=${encodeURIComponent(search)}`;
-            if (untagged) url += '&untagged=1';
-            const response = await fetch(url);
-            const data = await response.json();
-            return data;
-        } catch (error) {
-            console.error('Failed to load memes page:', page, error);
-            return null;
-        } finally {
-            this.isLoading = false;
-        }
-    }
-}
-
-const memeLoader = new MemeLoader();
-
-// The filter the grid is currently showing, held for as long as it is shown.
-// Every page the scroll appends has to be cut from the same list as the first
-// one: a later page taken from the unfiltered list repeats memes already on
-// screen, because the filtered page 1 skipped past them.
-let currentMemeSearch = '';
-let currentMemeUntagged = false;
-let memeLoadGeneration = 0;
-
-async function loadMemes(search = '') {
-    currentMemeSearch = search;
-    currentMemeUntagged = window.memeUntaggedOnly === true;
-    const thisGen = ++memeLoadGeneration;
-    // Cancel any in-flight scroll load so it doesn't block or corrupt the new search
-    memeLoader.isLoading = false;
-    memeScrollLoading = false;
-    if (memeScrollObserver) { memeScrollObserver.disconnect(); memeScrollObserver = null; }
-    try {
-        const memesList = document.getElementById('memes-list');
-        if (!memesList) {
-            return;
-        }
-        // Show loading indicator
-        memesList.innerHTML = '<div style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">Loading memes...</div>';
-        const data = await memeLoader.loadMemePage(1, search, currentMemeUntagged);
-        // Bail out if a newer search superseded this one while we were waiting
-        if (thisGen !== memeLoadGeneration) return;
-        if (!data) {
-            memesList.innerHTML = '<div style="grid-column: 1/-1; text-align: center; color: var(--danger);">Failed to load memes</div>';
-            return;
-        }
-        memesList.innerHTML = '';
-
-        const memeCountLabel = document.getElementById('meme-image-count');
-        if (memeCountLabel) memeCountLabel.textContent = `(${_fmtNum(data.total || 0)})`;
-
-        // Rebuild filename set from loaded page
-        window.memeFilenameSet = new Set();
-        if (data.memes && data.memes.length > 0) {
-            data.memes.forEach(meme => {
-                window.memeFilenameSet.add(meme.filename);
-                const memeDiv = document.createElement('div');
-                memeDiv.className = 'meme-thumbnail';
-                // Create placeholder image with lazy loading
-                const img = document.createElement('img');
-                img.dataset.filename = meme.filename;
-                img.dataset.url = meme.thumb_url || meme.url;
-                img.alt = meme.filename;
-                img.style.cursor = 'pointer';
-                img.title = 'Click to inspect';
-                img.onclick = () => openMemeModal(meme.filename, meme.url, meme.tags || [], meme.api_tags || []);
-                img.src = '/static/icons/image.svg';
-                img.classList.add('meme-lazy');
-                // Set up lazy loading observer
-                memeLoader.observer.observe(img);
-                renderMemeThumbBody(memeDiv, meme);
-                // Insert the image at the beginning
-                memeDiv.insertBefore(img, memeDiv.firstChild);
-                memesList.appendChild(memeDiv);
-            });
-            // Add infinite scroll sentinel if there are more pages
-            if (data.has_next) {
-                const sentinel = document.createElement('div');
-                sentinel.className = 'meme-scroll-sentinel';
-                sentinel.dataset.nextPage = data.page + 1;
-                memesList.appendChild(sentinel);
-                setupMemeInfiniteScroll(sentinel);
-            }
-            
-        } else {
-            memesList.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: var(--text-secondary);">${window.translations.no_memes_uploaded}</p>`;
-        }
-
-    } catch (error) {
-        if (thisGen !== memeLoadGeneration) return;
-        console.error('Failed to load memes:', error);
-        const memesList = document.getElementById('memes-list');
-        memesList.innerHTML = '<div style="grid-column: 1/-1; text-align: center; color: var(--danger);">Failed to load memes</div>';
-    }
-}
-
-let memeScrollObserver = null;
-let memeScrollLoading = false;
-
-function setupMemeInfiniteScroll(sentinel) {
-    // Clean up previous observer if any
-    if (memeScrollObserver) {
-        memeScrollObserver.disconnect();
-    }
-    const scrollContainer = document.querySelector('.memes-scroll-container');
-    memeScrollObserver = new IntersectionObserver((entries) => {
-        const entry = entries[0];
-        if (entry.isIntersecting && !memeScrollLoading) {
-            const nextPage = parseInt(sentinel.dataset.nextPage, 10);
-            if (nextPage) {
-                loadMoreMemes(nextPage, sentinel);
-            }
-        }
-    }, { root: scrollContainer, rootMargin: '600px' });
-    memeScrollObserver.observe(sentinel);
-}
-
-async function loadMoreMemes(page, sentinel) {
-    if (memeScrollLoading) return;
-    memeScrollLoading = true;
-    try {
-        const data = await memeLoader.loadMemePage(page, currentMemeSearch,
-                                                   currentMemeUntagged);
-        if (!data || !data.memes.length) {
-            sentinel.remove();
-            memeScrollLoading = false;
-            return;
-        }
-        
-        const memesList = document.getElementById('memes-list');
-        
-        // Add new memes before the sentinel
-        data.memes.forEach(meme => {
-            const memeDiv = document.createElement('div');
-            memeDiv.className = 'meme-thumbnail';
-            
-            const img = document.createElement('img');
-            img.dataset.filename = meme.filename;
-            img.dataset.url = meme.thumb_url || meme.url;
-            img.alt = meme.filename;
-            img.style.cursor = 'pointer';
-            img.title = 'Click to inspect';
-            img.onclick = () => openMemeModal(meme.filename, meme.url, meme.tags || [], meme.api_tags || []);
-            img.src = '/static/icons/image.svg';
-            img.classList.add('meme-lazy');
-
-            memeLoader.observer.observe(img);
-            
-            renderMemeThumbBody(memeDiv, meme);
-            
-            memeDiv.insertBefore(img, memeDiv.firstChild);
-            memesList.insertBefore(memeDiv, sentinel);
-        });
-        
-        if (data.has_next) {
-            sentinel.dataset.nextPage = page + 1;
-        } else {
-            if (memeScrollObserver) memeScrollObserver.disconnect();
-            sentinel.remove();
-        }
-        
-    } catch (error) {
-        console.error('Failed to load more memes:', error);
-    }
-    memeScrollLoading = false;
-}
-
-function clearMemeCache() {
-    memeCache.clear();
-}
-
-const logoutButton = document.getElementById('logout-button');
-if (logoutButton) {
-    logoutButton.addEventListener('click', () => {
-        window.location.href = '/api/logout-redirect';
-    });
-}
-
 async function loadConfiguration() {
     try {
         const response = await fetch('/api/config');
-        
+
         if (response.status === 429) {
             const errorData = await response.json();
             const retryAfter = errorData.retry_after || 60;
             throw new Error(`Rate limit exceeded. Please wait ${retryAfter} seconds.`);
         }
-        
+
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
-        
+
         const data = await response.json();
-        
+
         if (data.error) {
             throw new Error(`Server error: ${data.error}`);
         }
-        
+
         currentConfig = data.config;
         window.currentConfig = data.config; // Make available globally for wallet loading
         configSchema = data.schema;
         categories = data.categories;
-        colorOptions = data.color_options || [];
         window.btcHolidays = data.btc_holidays || {};
         // Fee-side colors for the block-height preview, one set per scale, so
         // switching the scale dropdown does not need another request.
@@ -1740,9 +356,7 @@ async function loadConfiguration() {
         window.mempoolOnionPresets = data.mempool_onion_presets || [];
         window._rebootWindow = data.reboot_window || null;
         configCurrentUser = data.current_user || '';
-        
-        colorOptions = data.color_options || [];
-        
+
         if (currentConfig.color_mode_dark !== undefined) {
             applyDarkMode(currentConfig.color_mode_dark);
         }
@@ -1753,8 +367,8 @@ async function loadConfiguration() {
         // Privacy: monitor mempool_host changes and reset mempool_is_private when host changes
         setTimeout(_initMempoolPrivacyWatch, 400);
         setTimeout(_enhanceDisplaySelect, 150);
-    setTimeout(_initTorToggleWatch, 160);
-    setTimeout(_initTangToggleWatch, 160);
+        setTimeout(_initTorToggleWatch, 160);
+        setTimeout(_initTangToggleWatch, 160);
     } catch (error) {
         const failedMessage = window.translations?.failed_to_load_configuration || 'Failed to load configuration';
         showNotification(`${failedMessage}: ${error.message}`, 'error');

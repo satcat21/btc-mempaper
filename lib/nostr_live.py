@@ -87,7 +87,7 @@ class NostrLive:
         """{'connected': n, 'total': m, 'relays': {relay: connected}} for the
         settings page."""
         with self._lock:
-            return {'connected': sum(1 for s in self._state.values() if s['connected']),
+            return {'connected': sum(bool(s['connected']) for s in self._state.values()),
                     'total': len(self._state),
                     'relays': {relay: s['connected'] for relay, s in self._state.items()}}
 
@@ -175,10 +175,8 @@ class NostrLive:
         finally:
             self._set(relay, generation, connected=False)
             if ws is not None:
-                try:
+                with contextlib.suppress(Exception):
                     ws.close()
-                except Exception:
-                    pass
 
     def _listen(self, ws, sub, relay, config, generation, stop):
         """Take posts until the relay ends the subscription. Raises if the connection dies."""

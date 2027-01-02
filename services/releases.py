@@ -19,6 +19,7 @@ MAX_AGE_SECONDS = 3600
 # one would leave the user no way back without SSH.
 MIN_VERSION = (2, 0, 0)
 
+
 def _parse_git_remote(remote_url):
     """Split a git remote into (host, owner/repo), or (None, None) if unparsable.
 
@@ -110,7 +111,7 @@ def _platform_label(kind, remote_url, remote_host):
 _RESOLVED_API_KINDS = {}
 
 
-def _release_api_request(kind, remote_url, remote_host, remote_path, api_token):
+def _release_api_request(kind, remote_url, remote_path, api_token):
     """(url, headers) to ask `kind` for its release list, or (None, {}).
 
     Gitea and Forgejo copy GitHub's API deliberately, down to the field names
@@ -169,6 +170,22 @@ def _origin_url():
     return url.removesuffix('.git').rstrip('/')
 
 
+def _ask_release_api(url, headers, etag):
+    """(releases, etag) from one API. The releases are None if it still has what
+    the ETag stands for. Raises if the answer is not a list of releases."""
+    if etag:
+        headers = {**headers, 'If-None-Match': etag}
+    resp = requests.get(url, headers=headers, timeout=15)
+    if resp.status_code == 304:
+        return None, etag
+    resp.raise_for_status()
+    payload = resp.json()
+    # A login page and an error object can both be perfectly good JSON.
+    if not isinstance(payload, list):
+        raise ValueError('not a list of releases')
+    return payload, resp.headers.get('ETag')
+
+
 def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token, cached):
     """(kind, entries, etag) from the hosting platform's API.
 
@@ -176,35 +193,25 @@ def _fetch_api_releases(kind, remote_url, remote_host, remote_path, api_token, c
     list. Entries is None when none does; the kind is then 'git' for an
     unresolved host. That is not remembered, so a host that was merely
     unreachable is asked again next time.
-
-    The ETag of the cached list goes along, and a server that answers "not
-    modified" to it has nothing to send.
     """
     if kind == 'auto':
         kind = _RESOLVED_API_KINDS.get(remote_host, 'auto')
     for candidate in (['gitlab', 'gitea'] if kind == 'auto' else [kind]):
         api_url, headers = _release_api_request(
-            candidate, remote_url, remote_host, remote_path, api_token)
+            candidate, remote_url, remote_path, api_token)
         if not api_url:
             continue
-        if cached and cached['etag'] and cached['kind'] == candidate:
-            headers['If-None-Match'] = cached['etag']
+        known_etag = cached['etag'] if cached and cached['kind'] == candidate else None
         try:
-            resp = requests.get(api_url, headers=headers, timeout=15)
-            if resp.status_code == 304:
-                _RESOLVED_API_KINDS[remote_host] = candidate
-                return candidate, _cached_entries(cached), cached['etag']
-            resp.raise_for_status()
-            payload = resp.json()
+            releases, etag = _ask_release_api(api_url, headers, known_etag)
         except (requests.RequestException, ValueError):
             continue
-        # A list, specifically: a login page and an error object are both
-        # perfectly good JSON and neither is a set of releases.
-        if isinstance(payload, list):
-            _RESOLVED_API_KINDS[remote_host] = candidate
-            entries = [_release_entry(rel, candidate) for rel in payload
-                       if rel.get('tag_name') and not _too_old(rel['tag_name'])]
-            return candidate, entries, resp.headers.get('ETag')
+        _RESOLVED_API_KINDS[remote_host] = candidate
+        if releases is None:
+            return candidate, _cached_entries(cached), etag
+        entries = [_release_entry(rel, candidate) for rel in releases
+                   if rel.get('tag_name') and not _too_old(rel['tag_name'])]
+        return candidate, entries, etag
     return ('git' if kind == 'auto' else kind), None, None
 
 
@@ -333,6 +340,28 @@ def available_releases(refresh=False):
     return {**_check_remote(cached), 'stale': False}
 
 
+# Where a host lists its releases. One that keeps no release objects has no such
+# page, so there the link goes to the repository.
+_RELEASES_PAGES = {'gitlab': '/-/releases', 'github': '/releases', 'gitea': '/releases'}
+
+
+def _bare_tag_entries(tags, cached):
+    """Entries for tags without a release. The local dates are only looked up if
+    the last check did not already have them all."""
+    dates = {r['tag']: r['published_at'] for r in cached['result']['releases']} if cached else {}
+    if not all(dates.get(tag) for tag in tags):
+        dates = _local_tag_dates()
+    return [{
+        'tag': tag,
+        'name': tag,
+        # A tag only the remote has yet shows without a date.
+        'published_at': dates.get(tag, ''),
+        'body': '',
+        'prerelease': False,
+        'draft': False
+    } for tag in tags]
+
+
 def _check_remote(cached):
     """Ask the remote for its releases and tags, and store what it says.
 
@@ -365,32 +394,15 @@ def _check_remote(cached):
     # a read-only token (https://user:token@host/...), which must not end up in
     # an href on the settings page.
     repo_url = re.sub(r'^(https?://)[^@/]+@', r'\1', remote_url)
-    # A host that keeps no release objects has no page for them, so there the
-    # link goes to the repository.
-    releases_page = {'gitlab': '/-/releases', 'github': '/releases', 'gitea': '/releases'}
-
     releases = list(entries or [])
     api_tags = {r['tag'] for r in releases}
-    bare_tags = [tag for tag in dict.fromkeys(tags or _local_tags())
-                 if tag not in api_tags and not _too_old(tag)]
-    if bare_tags:
-        dates = {r['tag']: r['published_at'] for r in cached['result']['releases']} if cached else {}
-        if not all(dates.get(tag) for tag in bare_tags):
-            dates = _local_tag_dates()
-        releases += [{
-            'tag': tag,
-            'name': tag,
-            # A tag only the remote has yet shows without a date.
-            'published_at': dates.get(tag, ''),
-            'body': '',
-            'prerelease': False,
-            'draft': False
-        } for tag in bare_tags]
+    releases += _bare_tag_entries([tag for tag in dict.fromkeys(tags or _local_tags())
+                                   if tag not in api_tags and not _too_old(tag)], cached)
     # The page marks the first entry as the latest release.
     releases.sort(key=_newest_first, reverse=True)
 
     result = {'releases': releases, 'repo_url': repo_url,
-              'releases_url': repo_url + releases_page.get(kind, ''),
+              'releases_url': repo_url + _RELEASES_PAGES.get(kind, ''),
               'platform': _platform_label(kind, remote_url, remote_host)}
     if complete and tags is not None:
         _store(cached, {'remote_state': _remote_state(), 'kind': kind, 'etag': etag,

@@ -1,12 +1,10 @@
 """What each fee tier has normally cost, over a rolling window of days.
 
 The block-height color asks "is this fee cheap right now", which only has an
-answer relative to what that *same* fee has been doing lately. The earlier
-baseline answered it with a median of mined-block medians, which is a different
-quantity from the tier being colored: fastestFee sits above a block median by
-construction and minimumFee below it, so every reading carried a constant offset
-set by the chosen tier rather than by the market. A minimumFee device read blue
-more or less permanently.
+answer relative to what that *same* fee has been doing lately. A median of
+mined-block medians would not do: fastestFee sits above it by construction and
+minimumFee below it, so the color would depend on the chosen tier rather than
+on the market.
 
 There is no way to fetch that history. mempool exposes past block medians, but
 the fee tiers are point-in-time only - no endpoint returns what fastestFee was
@@ -36,6 +34,7 @@ it, a device that never reaches 00:00 would never contribute a tuple at all,
 and would fail silently while looking fine.
 """
 
+import contextlib
 import json
 import os
 import threading
@@ -81,6 +80,15 @@ def _day_key(ts=None):
     return datetime.fromtimestamp(ts or time.time()).strftime('%Y-%m-%d')
 
 
+def _read_json(path):
+    """The object in a JSON file, empty if there is no file yet."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
 class FeeTierBaseline:
     """Rolling per-tier daily medians, persisted across restarts."""
 
@@ -120,33 +128,24 @@ class FeeTierBaseline:
 
     def _load(self):
         try:
-            if os.path.exists(self.cache_path):
-                with open(self.cache_path, 'r', encoding='utf-8') as f:
-                    raw = json.load(f)
-                for entry in (raw.get('days') or []):
-                    day = self._clean_day(entry)
-                    if day:
-                        self._days.append(day)
-                self._prune_locked()
+            raw = _read_json(self.cache_path)
+            self._days += filter(None, map(self._clean_day, raw.get('days') or []))
+            self._prune_locked()
         except (OSError, ValueError, AttributeError) as e:
             print(f"⚠️ Fee tier window unreadable, starting empty: {e}")
 
-        # Today's partial, if the process restarted inside the same day. A file
-        # from an earlier date is a day that ended while we were off - close it
-        # rather than throw it away.
         try:
-            if os.path.exists(self.day_path):
-                with open(self.day_path, 'r', encoding='utf-8') as f:
-                    raw = json.load(f)
-                stored_day = raw.get('date')
-                samples = [s for s in (self._clean_samples(raw.get('samples')))]
-                if stored_day == _day_key():
-                    self._day = stored_day
-                    self._samples = samples
-                elif stored_day and samples:
-                    self._promote_locked(stored_day, samples)
-                    self._save_window_locked()
-                    self._clear_day_file()
+            raw = _read_json(self.day_path)
+            stored_day = raw.get('date')
+            samples = self._clean_samples(raw.get('samples'))
+            if stored_day == _day_key():
+                self._day = stored_day
+                self._samples = samples
+            elif stored_day and samples:
+                # That day ended while the app was not running.
+                self._promote_locked(stored_day, samples)
+                self._save_window_locked()
+                self._clear_day_file()
         except (OSError, ValueError, AttributeError) as e:
             print(f"⚠️ Fee tier day file unreadable, ignoring: {e}")
 
@@ -168,24 +167,19 @@ class FeeTierBaseline:
         return {'date': date, 'n': int(entry.get('n') or 0), 'medians': medians}
 
     @staticmethod
-    def _clean_samples(rows):
-        out = []
-        for row in (rows or []):
-            if not isinstance(row, dict):
-                continue
-            vals = {}
-            for tier, v in row.items():
-                if tier not in TIERS:
-                    continue
-                try:
-                    v = float(v)
-                except (TypeError, ValueError):
-                    continue
-                if v >= 0:
-                    vals[tier] = v
-            if vals:
-                out.append(vals)
-        return out
+    def _clean_reading(row):
+        """The usable fees of one reading, by tier."""
+        fees = {}
+        for tier in TIERS:
+            with contextlib.suppress(TypeError, ValueError, KeyError):
+                fee = float(row[tier])
+                if fee >= 0:
+                    fees[tier] = fee
+        return fees
+
+    @classmethod
+    def _clean_samples(cls, rows):
+        return [fees for fees in map(cls._clean_reading, rows or []) if fees]
 
     def _save_window_locked(self):
         try:
@@ -210,11 +204,8 @@ class FeeTierBaseline:
             print(f"⚠️ Could not save today's fee samples: {e}")
 
     def _clear_day_file(self):
-        try:
-            if os.path.exists(self.day_path):
-                os.remove(self.day_path)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            os.remove(self.day_path)
 
     # ── recording ─────────────────────────────────────────────────────────
 

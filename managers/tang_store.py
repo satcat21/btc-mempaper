@@ -27,6 +27,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from managers.tang_manager import TangManager, TangError
 from utils.paths import PROJECT_ROOT
+import contextlib
 
 # Holds the Tang-sealed data key. Not secret in itself - without the Tang
 # server it cannot be opened - but there is no reason to leave it world
@@ -229,10 +230,9 @@ class TangStore:
             key = Fernet.generate_key()
             jwe = self.tang.seal(key)
 
-            directory = os.path.dirname(self.key_file)
-            if directory:
+            if directory := os.path.dirname(self.key_file):
                 os.makedirs(directory, exist_ok=True)
-            tmp = self.key_file + '.tmp'
+            tmp = f'{self.key_file}.tmp'
             with open(tmp, 'wb') as f:
                 f.write(jwe)
                 f.flush()
@@ -250,10 +250,8 @@ class TangStore:
         has been rewritten in the clear, and by the recovery path for a Tang
         server that is never coming back."""
         with self._lock:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 os.remove(self.key_file)
-            except FileNotFoundError:
-                pass
             self._fernet = None
             self._state = self.DISABLED
             self._reason = ''
@@ -450,40 +448,32 @@ class TangStore:
         leaving them would only strand unreadable data on the card. Callers
         must confirm that with the operator first.
         """
-        result = {'unsealed': [], 'deleted': [], 'discarded_key': False}
-
+        result = {'unsealed': [], 'deleted': [], 'discarded_key': True}
+        paths = [path for path, _ in sealed_targets(root)]
         if self.is_ready() or self.unlock():
-            for path, _ in sealed_targets(root):
-                if self.unmigrate_path(path) == 'unsealed':
-                    result['unsealed'].append(path)
-            self.discard_key()
-            result['discarded_key'] = True
-            return result
-
-        if not discard:
+            result['unsealed'] = [path for path in paths if self.unmigrate_path(path) == 'unsealed']
+        elif discard:
+            result['deleted'] = [path for path in paths if self._remove_if_sealed(path)]
+        else:
             raise TangLocked(self._reason
                              or 'Tang server unreachable; cannot unseal to disable')
-
-        # Unreachable and the operator accepted the loss. Only remove files
-        # that are actually sealed: a clear-text donations.json written before
-        # Tang was switched on is still perfectly readable and must survive.
-        for path, _ in sealed_targets(root):
-            try:
-                with open(path, 'rb') as f:
-                    head = f.read(len(self.SEALED_PREFIX))
-            except OSError:
-                continue
-            if not self.looks_sealed(head):
-                continue
-            try:
-                os.remove(path)
-                result['deleted'].append(path)
-            except OSError:
-                pass
-
         self.discard_key()
-        result['discarded_key'] = True
         return result
+
+    def _remove_if_sealed(self, path):
+        """Delete a file that is sealed. Returns whether it was deleted.
+
+        One in the clear, written before Tang was switched on, is still readable.
+        """
+        try:
+            with open(path, 'rb') as f:
+                head = f.read(len(self.SEALED_PREFIX))
+            if not self.looks_sealed(head):
+                return False
+            os.remove(path)
+            return True
+        except OSError:
+            return False
 
     def status(self):
         """Summary for the dashboard and the config page."""

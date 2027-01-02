@@ -11,12 +11,13 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+
 class SecurityConfig:
     """
     Hardcoded security configuration following industry best practices.
     These values are not user-configurable to prevent security misconfiguration.
     """
-    
+
     # Rate limiting settings (balanced for usability vs security)
     RATE_LIMIT_REQUESTS = 10  # Max failed login attempts per window
     RATE_LIMIT_WINDOW = 300   # 5 minutes window (300 seconds)
@@ -46,32 +47,32 @@ class SecurityConfig:
     # boot id it was written under, so a real reboot clears the lockout and a
     # service restart does not.
     LOGIN_STATE_PATH = os.path.join('cache', '.login_state.json')
-    
+
     # Session timeout (balanced for usability vs security)
     SESSION_TIMEOUT = 1800  # 30 minutes (1800 seconds)
-    
+
     # Secret key length (industry standard)
     SECRET_KEY_LENGTH = 64  # 64 bytes = 512 bits
-    
+
     _cached_secret_key = None
-    
+
     @staticmethod
     def generate_secret_key():
         """
         Generate a cryptographically secure secret key.
-        
+
         Returns:
             str: A secure random secret key
         """
         return secrets.token_hex(SecurityConfig.SECRET_KEY_LENGTH)
-    
+
     @staticmethod
     def _get_secret_key_file_path():
         """Get the path to the secret key file."""
         # Get project root (parent of utils/) and use config/ directory
         project_root = Path(__file__).parent.parent
         return project_root / 'config' / '.secret_key'
-    
+
     @staticmethod
     def _load_secret_key_from_file():
         """Load secret key from file if it exists."""
@@ -85,7 +86,7 @@ class SecurityConfig:
         except Exception as e:
             logger.warning(f"Could not load secret key from file: {e}")
         return None
-    
+
     @staticmethod
     def _save_secret_key_to_file(key):
         """Save secret key to file for persistence."""
@@ -103,31 +104,31 @@ class SecurityConfig:
             logger.info("Saved secret key to file for persistence")
         except Exception as e:
             logger.warning(f"Could not save secret key to file: {e}")
-    
+
     @staticmethod
     def get_secret_key_from_env_or_generate():
         """
         Get secret key from environment variable, file, or generate a persistent one.
         This ensures sessions persist across app restarts.
-        
+
         Returns:
             str: Secret key that persists across restarts
         """
         if SecurityConfig._cached_secret_key:
             return SecurityConfig._cached_secret_key
-        
+
         # Check environment variable first (highest priority)
         env_key = os.environ.get('MEMPAPER_SECRET_KEY')
         if env_key and len(env_key) >= 32:  # Minimum 32 characters
             logger.info("Using secret key from environment variable")
             SecurityConfig._cached_secret_key = env_key
             return env_key
-        
+
         file_key = SecurityConfig._load_secret_key_from_file()
         if file_key:
             SecurityConfig._cached_secret_key = file_key
             return file_key
-        
+
         secret_key = SecurityConfig.generate_secret_key()
         SecurityConfig._save_secret_key_to_file(secret_key)
         SecurityConfig._cached_secret_key = secret_key

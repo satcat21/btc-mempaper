@@ -33,6 +33,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
             errorDiv.style.display = 'block';
         }
     } catch (error) {
+        console.error('Login request failed:', error);
         errorDiv.textContent = 'Network error. Please try again.';
         errorDiv.style.display = 'block';
     } finally {

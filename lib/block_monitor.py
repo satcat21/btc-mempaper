@@ -12,7 +12,7 @@ import ssl
 import threading
 import time
 import traceback
-from typing import Any, Dict, List
+from typing import Any
 from urllib.parse import quote
 
 from lib.block_reward_cache import BlockRewardCache
@@ -32,7 +32,7 @@ except ImportError:
 
 class BlockRewardMonitor:
     """Monitors BTC addresses for block rewards and tracks valid blocks count."""
-    
+
     def __init__(self, config_manager, image_generation_callback=None, new_block_notification_callback=None):
         """
         Args:
@@ -71,7 +71,7 @@ class BlockRewardMonitor:
         self._load_valid_blocks()
         self._update_monitored_addresses()
 
-    def _config(self) -> Dict[str, Any]:
+    def _config(self) -> dict[str, Any]:
         return self.config_manager.get_current_config()
 
     def _load_valid_blocks(self):
@@ -79,7 +79,7 @@ class BlockRewardMonitor:
         if not os.path.exists(self.valid_blocks_file):
             return
         try:
-            with open(self.valid_blocks_file, 'r') as f:
+            with open(self.valid_blocks_file) as f:
                 data = json.load(f)
             self.valid_blocks_count = data.get("valid_blocks", 0)
             self.blocks_by_address = data.get("blocks_by_address", {})
@@ -138,20 +138,20 @@ class BlockRewardMonitor:
     def get_valid_blocks_count(self) -> int:
         """Blocks found since monitoring began, for the Bitaxe block."""
         return self.valid_blocks_count
-    
+
     def get_coinbase_count(self, address: str) -> int:
         """
         Get coinbase transaction count for a specific address using the cache system.
-        
+
         Args:
             address: Bitcoin address to check
-            
+
         Returns:
             Number of coinbase transactions found for this address
         """
         return self.cache.get_coinbase_count(address)
-    
-    def _count_valid_block(self, block_hash: str, payout: Dict[str, Any]):
+
+    def _count_valid_block(self, block_hash: str, payout: dict[str, Any]):
         """Add one reward to the count, and log it."""
         address = payout['address']
         self.valid_blocks_count += 1
@@ -168,13 +168,13 @@ class BlockRewardMonitor:
         """
         Sync all monitored addresses in cache to current blockchain height.
         This should be called on startup to catch up on any missed blocks.
-        
+
         Returns:
             True if sync completed successfully
         """
         return self.cache.sync_all_addresses()
-    
-    def _monitored_payouts(self, tx: Dict[str, Any]) -> List[Dict[str, Any]]:
+
+    def _monitored_payouts(self, tx: dict[str, Any]) -> list[dict[str, Any]]:
         """The outputs of a coinbase transaction that pay a monitored address."""
         return [{'address': vout['scriptpubkey_address'], 'value_sats': vout.get('value', 0)}
                 for vout in tx.get('vout', [])
@@ -388,7 +388,7 @@ class BlockRewardMonitor:
             callback()
         except Exception as e:
             print(f"⚠️ Reconnect catch-up failed: {e}")
-    
+
     # Fields a tracked-address subscription arrives under. The single-address
     # and multi-address subscriptions report under different names, and the
     # server decides which it sends, so all of them are accepted.
@@ -487,7 +487,7 @@ class BlockRewardMonitor:
         except Exception as e:
             print(f"⚠️ Error checking block rewards in background: {e}")
 
-    def _fetch_coinbase_with_retry(self, block_hash: str, max_retries: int = 3) -> Dict[str, Any]:
+    def _fetch_coinbase_with_retry(self, block_hash: str, max_retries: int = 3) -> dict[str, Any]:
         """Fetch a coinbase transaction. A new block can take a moment to be indexed."""
         mempool = MempoolAPI.from_config(self._config())
         for attempt in range(1, max_retries + 1):
@@ -502,7 +502,7 @@ class BlockRewardMonitor:
     def _on_error(self, ws, error):
         """Handle WebSocket error."""
         print(f"⚠️ WebSocket error: {error}")
-    
+
     def _on_close(self, ws, close_status_code, close_msg):
         """Handle WebSocket close."""
         print("📶 WebSocket connection closed")
@@ -512,11 +512,13 @@ class BlockRewardMonitor:
 
 block_monitor = None
 
+
 def initialize_block_monitor(config_manager, image_generation_callback=None, new_block_notification_callback=None):
     """Initialize the global block monitor instance."""
     global block_monitor
     block_monitor = BlockRewardMonitor(config_manager, image_generation_callback, new_block_notification_callback)
     return block_monitor
+
 
 def get_block_monitor():
     """Get the global block monitor instance."""

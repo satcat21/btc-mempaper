@@ -17,120 +17,106 @@ from managers.config_manager import ConfigManager
 from utils.technical_config import build_mempool_api_url
 
 
-def test_mempool_endpoints():
-    """Test which endpoints are available on the configured mempool instance."""
+# (name, path, needed by the dashboard)
+_ENDPOINTS = (
+    ("Block height", "/blocks/tip/height", True),
+    ("Block hash", "/blocks/tip/hash", True),
+    ("Price data", "/v1/prices", True),
+    ("Fee recommendations", "/v1/fees/recommended", True),
+    ("Precise fees (sub-1 sat/vB)", "/v1/fees/precise", False),
+    ("Network hashrate", "/v1/mining/hashrate/1m", True),
+    ("Difficulty adjust", "/v1/difficulty-adjustment", False),
+    ("Mempool info", "/mempool", False),
+    ("Address stats (wallet monitoring)", "/address/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", False),
+)
 
-    print("🔍 Mempool API Diagnostics Tool")
-    print("=" * 60)
+_WALLET_HELP = """
+❌ WALLET MONITORING NOT SUPPORTED
+   Your mempool instance does not provide the /api/address/ endpoint.
 
-    config_manager = ConfigManager()
-    config = config_manager.get_current_config()
+🔧 COMMON FIXES:
 
-    mempool_host    = config.get("mempool_host", "127.0.0.1")
-    mempool_port    = config.get("mempool_rest_port", 4081)
-    mempool_use_https = config.get("mempool_use_https", False)
-    mempool_verify_ssl = config.get("mempool_verify_ssl", True)
-    username        = config.get("mempool_username", "")
-    password        = config.get("mempool_password", "")
-    auth = HTTPBasicAuth(username, password) if username and password else None
+1. Check Mempool backend Electrum connection:
+   sudo nano /home/mempool/mempool/backend/mempool-config.json
+   Ensure "ELECTRUM": { "HOST": "127.0.0.1", "PORT": 50001, "TLS_ENABLED": false }
+   Then restart: sudo systemctl restart mempool
 
-    base_url = build_mempool_api_url(mempool_host, mempool_port, mempool_use_https)
+2. Use public Mempool.space API temporarily:
+   mempool_host: mempool.space  |  mempool_use_https: true  |  mempool_rest_port: 443
+   (Public API has rate limits.)
 
-    print(f"\n📡 Testing mempool instance: {base_url}")
-    print(f"   Host: {mempool_host}  Port: {mempool_port}  HTTPS: {mempool_use_https}")
-    if auth:
-        print(f"   Auth: user '{username}'")
-    print()
+3. Disable wallet monitoring: set show_wallet_balances_block: false in config"""
 
-    endpoints = [
-        ("Block height",        "/blocks/tip/height",               True),
-        ("Block hash",          "/blocks/tip/hash",                 True),
-        ("Price data",          "/v1/prices",                       True),
-        ("Fee recommendations", "/v1/fees/recommended",             True),
-        ("Precise fees (sub-1 sat/vB)", "/v1/fees/precise",         False),
-        ("Network hashrate",    "/v1/mining/hashrate/1m",           True),
-        ("Difficulty adjust",   "/v1/difficulty-adjustment",        False),
-        ("Mempool info",        "/mempool",                         False),
-        ("Address stats",       "/address/1A1zP1eP5QGefi2DMPTfTL5SLmv7Divf Na", False),
-    ]
-    # Fix up the address (split above to avoid line length)
-    endpoints[-1] = ("Address stats (wallet monitoring)", "/address/1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", False)
 
-    results = {}
-    col = 38
+def _probe(url, **kwargs):
+    """Request an endpoint. Returns (whether it works, what to print)."""
+    started = time.time()
+    try:
+        status = requests.get(url, timeout=10, **kwargs).status_code
+    except requests.exceptions.Timeout:
+        return False, "⏱️  Timeout"
+    except requests.exceptions.ConnectionError:
+        return False, "🔌 Connection failed"
+    except Exception as e:
+        return False, f"❌ {type(e).__name__}"
+    if status == 200:
+        return True, f"✅ OK  ({round((time.time() - started) * 1000)} ms)"
+    return False, {401: "🔑 Unauthorized (check credentials)",
+                   404: "❌ Not found (404)"}.get(status, f"⚠️  HTTP {status}")
 
-    print("📊 Endpoint Test Results:")
-    print("-" * 60)
 
-    for name, path, required in endpoints:
-        url = base_url + path
-        t0 = time.time()
-        try:
-            r = requests.get(url, timeout=10, verify=mempool_verify_ssl, auth=auth)
-            latency = round((time.time() - t0) * 1000)
-            if r.status_code == 200:
-                status = f"✅ OK  ({latency} ms)"
-                results[name] = True
-            elif r.status_code == 401:
-                status = "🔑 Unauthorized (check credentials)"
-                results[name] = False
-            elif r.status_code == 404:
-                status = "❌ Not found (404)"
-                results[name] = False
-            else:
-                status = f"⚠️  HTTP {r.status_code}"
-                results[name] = False
-        except requests.exceptions.Timeout:
-            status = "⏱️  Timeout"
-            results[name] = False
-        except requests.exceptions.ConnectionError:
-            status = "🔌 Connection failed"
-            results[name] = False
-        except Exception as e:
-            status = f"❌ {type(e).__name__}"
-            results[name] = False
-
-        req_tag = " [required]" if required else ""
-        label = f"{name}{req_tag}"
-        print(f"  {label:<{col}} {status}")
-
+def _print_analysis(results):
+    """What the results mean for the dashboard."""
     print()
     print("=" * 60)
     print("🔎 ANALYSIS:")
     print("=" * 60)
 
-    core_ok = results.get("Block height") and results.get("Price data") and results.get("Fee recommendations")
-    if core_ok:
-        print("✅ Core endpoints (block, price, fees) are working.")
-    else:
-        missing = [n for n in ("Block height", "Price data", "Fee recommendations") if not results.get(n)]
+    missing = [name for name in ("Block height", "Price data", "Fee recommendations") if not results[name]]
+    if missing:
         print(f"❌ Core endpoints failing: {', '.join(missing)}")
         print("   Check that mempool is running and the host/port config is correct.")
+    else:
+        print("✅ Core endpoints (block, price, fees) are working.")
 
-    if results.get("Address stats (wallet monitoring)"):
+    if results["Address stats (wallet monitoring)"]:
         print("✅ Address endpoint available — wallet monitoring will work.")
     else:
-        print("\n❌ WALLET MONITORING NOT SUPPORTED")
-        print("   Your mempool instance does not provide the /api/address/ endpoint.")
-        print()
-        print("🔧 COMMON FIXES:")
-        print()
-        print("1. Check Mempool backend Electrum connection:")
-        print("   sudo nano /home/mempool/mempool/backend/mempool-config.json")
-        print('   Ensure "ELECTRUM": { "HOST": "127.0.0.1", "PORT": 50001, "TLS_ENABLED": false }')
-        print("   Then restart: sudo systemctl restart mempool")
-        print()
-        print("2. Use public Mempool.space API temporarily:")
-        print("   mempool_host: mempool.space  |  mempool_use_https: true  |  mempool_rest_port: 443")
-        print("   (Public API has rate limits.)")
-        print()
-        print("3. Disable wallet monitoring: set show_wallet_balances_block: false in config")
+        print(_WALLET_HELP)
 
-    if not results.get("Network hashrate"):
+    if not results["Network hashrate"]:
         print("\n⚠️  Network hashrate endpoint unavailable — network stats block may show '…'.")
-
     print()
 
 
+def main():
+    """Test which endpoints are available on the configured mempool instance."""
+    print("🔍 Mempool API Diagnostics Tool")
+    print("=" * 60)
+
+    config = ConfigManager().get_current_config()
+    host = config.get("mempool_host", "127.0.0.1")
+    port = config.get("mempool_rest_port", 4081)
+    use_https = config.get("mempool_use_https", False)
+    username = config.get("mempool_username", "")
+    password = config.get("mempool_password", "")
+    auth = HTTPBasicAuth(username, password) if username and password else None
+    base_url = build_mempool_api_url(host, port, use_https)
+
+    print(f"\n📡 Testing mempool instance: {base_url}")
+    print(f"   Host: {host}  Port: {port}  HTTPS: {use_https}")
+    if auth:
+        print(f"   Auth: user '{username}'")
+
+    print("\n📊 Endpoint Test Results:")
+    print("-" * 60)
+    results = {}
+    for name, path, required in _ENDPOINTS:
+        results[name], status = _probe(base_url + path, auth=auth,
+                                       verify=config.get("mempool_verify_ssl", True))
+        print(f"  {name + (' [required]' if required else ''):<38} {status}")
+    _print_analysis(results)
+
+
 if __name__ == "__main__":
-    test_mempool_endpoints()
+    main()

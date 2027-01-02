@@ -1,6 +1,6 @@
 // The section navigation bar and its scroll-spy behaviour.
-// Part 4 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Part 4 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 // ── Section Navigation Bar ──────────────────────────────────────────
 let _sectionNavObserver = null;
@@ -386,7 +386,7 @@ function _addSectionPreview(categoryId, section) {
     };
     // Published so a setting in *another* section can refresh this one:
     // number_format lives under General but repunctuates every figure.
-    (window._previewRefreshers ||= {})[categoryId] = update;
+    window._previewRefreshers = { ...window._previewRefreshers, [categoryId]: update };
     update();
     _watchPreviewFields(section, update);
 }
@@ -441,7 +441,7 @@ async function _fetchPreviewCurrencies() {
         const data = resp.ok ? await resp.json() : null;
         if (data?.price) window._previewData.price = data.price;
         if (data?.wallet) window._previewData.wallet = data.wallet;
-    } catch (_) { /* the cards keep what they show */ }
+    } catch { /* the cards keep what they show */ }
 }
 
 // Settings whose effect is not confined to their own section.
@@ -470,14 +470,14 @@ function _installGlobalPreviewListener() {
         // block height reads is nobody else's business.
         if (key === 'number_format') {
             Object.values(window._previewRefreshers || {}).forEach(fn => {
-                try { fn(); } catch (err) { /* one bad card must not stop the rest */ }
+                try { fn(); } catch { /* one bad card must not stop the rest */ }
             });
         }
         if (typeof window._refreshBlockHeightPreview === 'function') {
             // A new tier brings a new median and a new fee, so the panel re-seats
             // its slider rather than merely regrouping the digits it already has.
             try { window._refreshBlockHeightPreview({ reseat: key === 'fee_parameter' }); }
-            catch (err) { /* as above */ }
+            catch { /* as above */ }
         }
     }, true);
 }
@@ -495,13 +495,13 @@ function renderConfigurationForm() {
         container.innerHTML = '<p style="color: red;">Error: No configuration categories found</p>';
         return;
     }
-    
+
     if (!configSchema || Object.keys(configSchema).length === 0) {
         console.error('No schema found!');
         container.innerHTML = '<p style="color: red;">Error: No configuration schema found</p>';
         return;
     }
-    
+
     // Phase 1: create lightweight skeleton sections (just empty divs with correct IDs)
     // so scroll anchoring and nav pills work before sections are populated.
     window._lazySectionRenderMap = new Map();
@@ -625,7 +625,7 @@ function _refreshBlockHeightScale(minHeight, attemptArg) {
                 // reseat: the fee on the slider belonged to the previous block.
                 window._refreshBlockHeightPreview({ reseat: true });
             }
-            if (minHeight && !(d.block_height >= minHeight)) again();
+            if (minHeight && (d.block_height || 0) < minHeight) again();
         })
         .catch(again);
 }
@@ -730,7 +730,7 @@ function _mpaShowLogModal(checks, heading) {
 
         const header = document.createElement('div');
         header.style.cssText = `display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:${c.ok ? '#22c55e' : '#ef4444'};`;
-        const detailText = [c.detail, c.latency_ms != null ? `${c.latency_ms} ms` : null].filter(Boolean).join(' · ');
+        const detailText = [c.detail, Number.isFinite(c.latency_ms) ? `${c.latency_ms} ms` : null].filter(Boolean).join(' · ');
         const icon = c.ok ? _mpaIcon('check', '#22c55e', 14) : _mpaIcon('error', '#ef4444', 14);
         if (icon) header.appendChild(icon);
         header.appendChild(document.createTextNode(c.name));
@@ -901,7 +901,7 @@ function _withRelayTest(wsInput) {
         const finish = (ok, msg) => {
             if (done) return;
             done = true;
-            try { if (ws) ws.close(); } catch (_) {}
+            ws?.close();
             clearTimeout(timer);
             testBtn.disabled = false;
             testBtn.textContent = origLabel;
@@ -929,8 +929,12 @@ function _withRelayTest(wsInput) {
 
 function _createPasswordField(key, field, value) {
     if (key === 'mempool_password') {
-        // Dedicated change-password workflow (button + new/confirm validation).
-        return createPasswordChangeInterface(key, field);
+        // Saved by its own form, so it has no value for the page's save button.
+        const form = createPasswordForm(async password => (
+            await saveConfiguration({ [key]: password })
+                ? null : window.translations?.password_change_failed || 'Failed to change password'));
+        form.getValue = () => undefined;
+        return form;
     }
     const input = _createInput('password', value, field.placeholder || '');
     input.autocomplete = 'new-password';
@@ -975,7 +979,7 @@ function _createSelectField(key, field, value) {
             } else {
                 optionEl.textContent = option.label;
             }
-            
+
             if (value === option.value) optionEl.selected = true;
             input.appendChild(optionEl);
         });
@@ -1227,13 +1231,6 @@ function _createMultiselect(field, value) {
     return msContainer;
 }
 
-function _createHiddenInput(value) {
-    const input = document.createElement('input');
-    input.type = 'hidden';
-    input.value = _shown(value);
-    return input;
-}
-
 // Field type -> what builds its control.
 const FIELD_BUILDERS = {
     text: _createTextField,
@@ -1244,28 +1241,24 @@ const FIELD_BUILDERS = {
     select: _createSelectField,
     boolean: _createSwitchField,
     toggle: _createToggleField,
-    color_select: (key, field, value) => createColorSelect(value),
     color: (key, field, value) => createColorInput(value),
     date_color_group: () => createDateColorGroup(),
     holiday_color_group: () => createHolidayColorGroup(),
     block_height_color_group: () => createBlockHeightColorGroup(),
     tags: (key, field, value) => createTagsInput(value || [], field.placeholder),
-    wallet_table: (key, field, value) => createWalletTableInput(value || [], field),
-    bitaxe_table: (key, field, value) => createBitaxeTableInput(value || [], field),
-    block_reward_table: (key, field, value) => createBlockRewardTableInput(value || [], field),
-    meme_management: (key, field) => createMemeManagementInterface(field),
-    opsec_management: (key, field) => createOpsecManagementInterface(field),
+    wallet_table: (key, field, value) => createWalletTableInput(value || []),
+    bitaxe_table: (key, field, value) => createBitaxeTableInput(value || []),
+    block_reward_table: (key, field, value) => createBlockRewardTableInput(value || []),
+    meme_management: () => createMemeManagementInterface(),
+    opsec_management: () => createImageManager('opsec'),
     duration_slider: (key, field, value) => createDurationSliderInput(field, value),
-    nostr_accounts: (key, field, value) => createNostrAccountsInput(value || [], field),
-    nostr_management: (key, field) => createNostrManagementInterface(field),
+    nostr_accounts: (key, field, value) => createNostrAccountsInput(value || []),
+    nostr_management: () => createNostrManagementInterface(),
     donation_history: () => createDonationHistoryInterface(),
     tang_check: (key, field) => _createTangCheck(field),
     mempool_actions: (key, field) => _createMempoolActions(field),
-    connection_check: (key, field) => _createMempoolActions(field),
-    open_url_button: (key, field) => _createMempoolActions(field),
     info_text: (key, field) => _createInfoBox(field),
     multiselect: (key, field, value) => _createMultiselect(field, value),
-    hidden: (key, field, value) => _createHiddenInput(value),
     // Rendered inline by another field (e.g. mempool_is_private inside mempool_host)
     hidden_boolean: () => document.createElement('span'),
 };
@@ -1273,13 +1266,13 @@ const FIELD_BUILDERS = {
 // These bring their own headings, or need none.
 const FIELDS_WITHOUT_LABEL = new Set([
     'meme_management', 'nostr_management', 'donation_history', 'info_text',
-    'open_url_button', 'connection_check', 'mempool_actions', 'tang_check', 'hidden',
+    'mempool_actions', 'tang_check',
 ]);
 
 // Composite widgets, and fields that another one manages: not collected by key.
 const WIDGETS_WITHOUT_KEY = new Set([
     'date_color_group', 'holiday_color_group', 'block_height_color_group', 'hidden_boolean',
-    'open_url_button', 'info_text', 'connection_check', 'mempool_actions', 'tang_check',
+    'info_text', 'mempool_actions', 'tang_check',
 ]);
 
 function createFormField(key, field, value) {
@@ -1288,11 +1281,11 @@ function createFormField(key, field, value) {
     const fieldId = 'cfg-' + key;
 
     // Add special class for color fields to allow side-by-side layout
-    if (field.type === 'color' || field.type === 'color_select') {
+    if (field.type === 'color') {
         formGroup.classList.add('form-group-color');
     }
     // No empty label or description gap for what is not shown
-    if (field.type === 'hidden' || field.type === 'hidden_boolean') {
+    if (field.type === 'hidden_boolean') {
         formGroup.style.display = 'none';
     }
 
@@ -1385,7 +1378,7 @@ function createColorInput(value) {
 
     container.appendChild(colorInput);
     container.appendChild(textWrapper);
-    
+
     // Config collector uses getValue() if available
     container.getValue = function() {
         return textInput.value;
@@ -1406,7 +1399,7 @@ function _formatSpecificDate(date, lang) {
         const localeMap = { de: 'de', es: 'es', fr: 'fr', it: 'it' };
         const locale = localeMap[lang] || 'en';
         return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
-    } catch (e) {
+    } catch {
         return date.toISOString().slice(0, 10);
     }
 }

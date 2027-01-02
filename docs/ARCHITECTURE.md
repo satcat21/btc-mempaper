@@ -338,8 +338,9 @@ btc-mempaper/
 |   |-- wallet.py                On-chain balances and block-reward lookups
 |   |-- bitaxe.py                Miner telemetry (best difficulty per device)
 |   |-- system.py                Health, saved Wi-Fi, power control, SSH keys
-|   |-- packages.py              System update, full upgrade, dependency status
+|   |-- packages.py              Full system upgrade, dependency status
 |   |-- updates.py               Current version, release list, software update
+|   |-- nostr.py                 Nostr posts, avatars and accounts
 |   |-- display.py               Display driver installation and status
 |   |-- wheels.py                Progress and control of wheel rebuilds
 |   +-- sockets.py               SocketIO event handlers
@@ -351,14 +352,22 @@ btc-mempaper/
 |   |-- donations.py             Lightning donation state and webhook listener
 |   |-- recovery.py              Power-cycle detection and factory reset
 |   |-- display_worker.py        The persistent e-ink worker subprocess
-|   |-- caching.py               Cached images, precache loop, prerendering
+|   |-- startup.py               Steps of a start, loading screen, first image
+|   |-- caching.py               Cached images and the precache loop
+|   |-- prerender.py             Rendering the next block's image ahead of time
+|   |-- image_store.py           Writing and reading the rendered images
+|   |-- live_events.py           Socket events that keep open pages up to date
+|   |-- config_changes.py        What a saved setting sets off
+|   |-- nostr.py                 Fetching posts and following the relays
+|   |-- sealing.py               Unlocking the Tang-sealed files at startup
+|   |-- dependency_health.py     Installed against declared packages (no mixin)
 |   |-- rebuild_queue.py         Packages waiting for a rebuild (no mixin)
 |   |-- updates.py               Scheduled updates, deferred Pillow rebuild
 |   |-- wheel_rebuild.py         Rebuilding packages for this CPU (no mixin)
 |   |-- mempool_check.py         The mempool connection test (no mixin)
 |   |-- config_preview.py        Live figures for the config page cards (no mixin)
 |   |-- software_update.py       Installing a release, step by step (no mixin)
-|   |-- system_upgrade.py        The apt runs behind the settings page (no mixin)
+|   |-- system_upgrade.py        The full system upgrade and its preview (no mixin)
 |   |-- installed_version.py     The checked-out release, kept in cache/ (no mixin)
 |   +-- releases.py              Installable releases, last check in cache/ (no mixin)
 |
@@ -370,7 +379,11 @@ btc-mempaper/
 |   |-- block_monitor.py         Block height monitoring
 |   |-- block_reward_cache.py    Persistent block reward storage
 |   |-- image_renderer.py        Layout orchestration and the info blocks
-|   |-- display_subprocess.py    Display refresh handler
+|   |-- onboarding_renderer.py   Setup, connected and delivery screens
+|   |-- display_worker.py        The process that drives the e-ink panel
+|   |-- nostr_images.py          Posts with images from followed accounts
+|   |-- nostr_live.py            Open relay connections for new posts
+|   |-- nostr_card.py            The card a Nostr post is shown as
 |   |-- address_derivation.py    HD wallet address derivation
 |   +-- btc_holidays.py          Bitcoin historical events
 |
@@ -388,9 +401,12 @@ btc-mempaper/
 |   |-- config_validation.py     Validation, incl. the mempool transport slots
 |   |-- config_observer.py       Cache of the addresses derived from xpubs
 |   |-- auth_manager.py          Authentication & rate limiting
-|   |-- secure_config_manager.py Encrypted configuration storage
+|   |-- fee_tier_baseline.py     What each fee tier normally costs
+|   |-- tang_manager.py          Sealing against a Tang server
+|   |-- tang_store.py            The files that are sealed, and their key
+|   |-- secure_config_manager.py Storage of the sensitive settings
 |   |-- secure_password_manager.py   Argon2id password hashing
-|   |-- secure_cache_manager.py  Encrypted cache files
+|   |-- secure_cache_manager.py  Cache of derived addresses on disk
 |   +-- unified_secure_cache.py  Unified sensitive-data cache
 |
 |-- utils/                       Utilities & Helpers
@@ -399,7 +415,8 @@ btc-mempaper/
 |   |-- epd_color_fix.py         Waveshare 7-color optimizations
 |   |-- privacy_utils.py         Bitcoin address masking for logs
 |   |-- security_config.py       Security constants & settings
-|   |-- technical_config.py      Technical constants & defaults
+|   |-- address_tables.py        Reading the address tables of the config
+|   |-- technical_config.py      Mempool addresses, proxies, panel sizes
 |   |-- apt_run.py               Running apt steps and the root-owned helpers
 |   |-- route_group.py           Declaring route handlers and their guards
 |   |-- retired_cron.py          Removing crontab entries of dropped features
@@ -435,9 +452,11 @@ btc-mempaper/
 |       +-- epdconfig.py         Shared SPI/GPIO config
 |
 |-- static/                      Web assets, memes, OPSec images
-|   +-- js/config/               The config page, split by section. Classic
-|                                scripts sharing one scope, so load order in
-|                                templates/config.html is the original order
+|   |-- js/page-sync.js          Socket, restart and live news shared by the
+|   |                            dashboard and the config page
+|   +-- js/config/               The config page, one script per area. Classic
+|                                scripts sharing one global scope, loaded in
+|                                the order templates/config.html lists them
 |
 |-- config/                      User configuration
 |-- cache/                       Runtime cache storage

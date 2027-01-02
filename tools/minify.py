@@ -73,65 +73,65 @@ def minify_css(source: str) -> str:
 
 # ── Runner ───────────────────────────────────────────────────────────────────
 
-def process_dir(src_dir, out_dir_name, ext, skip_set, minify_fn, label, do_gzip=False):
-    src_dir = os.path.realpath(src_dir)
-    if out_dir_name == src_dir:
-        out_dir = src_dir
-    else:
-        out_dir = os.path.join(src_dir, "dist")
-        os.makedirs(out_dir, exist_ok=True)
-
-    # Walk subdirectories so grouped sources (static/js/config/*.js) are
-    # minified too, mirroring their relative path under dist/. The serving
-    # route uses a <path:> converter, so nested output is reachable as-is.
+def _source_files(src_dir, ext, skip_set):
+    """Relative paths of the files to minify, including those in subfolders
+    (static/js/config/*.js) but not earlier output."""
     files = []
     for root, dirs, names in os.walk(src_dir):
-        dirs[:] = [d for d in dirs if d != "dist"]      # never recurse into output
-        for n in names:
-            if n.endswith(ext) and n not in skip_set:
-                files.append(os.path.relpath(os.path.join(root, n), src_dir))
+        dirs[:] = [d for d in dirs if d != "dist"]
+        files += [os.path.relpath(os.path.join(root, n), src_dir)
+                  for n in names if n.endswith(ext) and n not in skip_set]
+    return sorted(files)
+
+
+def _percent_saved(before, after):
+    return 100 * (before - after) / before if before else 0
+
+
+def _process_file(src_path, out_path, minify_fn, do_gzip):
+    """Minify one file. Returns its size before, after, and zipped (None if not)."""
+    with open(src_path, encoding="utf-8") as f:
+        source = f.read()
+    minified = minify_fn(source)
+    encoded = minified.encode("utf-8")
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(minified)
+    zipped = None
+    if do_gzip:
+        data = _gzip.compress(encoded, compresslevel=9)
+        with open(out_path + ".gz", "wb") as f:
+            f.write(data)
+        zipped = len(data)
+    return len(source.encode("utf-8")), len(encoded), zipped
+
+
+def process_dir(src_dir, out_dir_name, ext, skip_set, minify_fn, label, do_gzip=False):
+    src_dir = os.path.realpath(src_dir)
+    out_dir = src_dir if out_dir_name == src_dir else os.path.join(src_dir, "dist")
+
+    files = _source_files(src_dir, ext, skip_set)
     if not files:
         print(f"  No {label} files found in {src_dir}")
         return
 
     print(f"\n  {label} ({src_dir})")
     total_before = total_after = 0
-
-    for filename in sorted(files):
-        src_path = os.path.join(src_dir, filename)
-        out_path = os.path.join(out_dir, filename)
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
-
-        with open(src_path, "r", encoding="utf-8") as f:
-            source = f.read()
-
-        minified = minify_fn(source)
-
-        before  = len(source.encode("utf-8"))
-        encoded = minified.encode("utf-8")
-        after   = len(encoded)
-        saving  = before - after
-        pct     = 100 * saving / before if before else 0
-
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(minified)
-
-        if do_gzip:
-            gz_data  = _gzip.compress(encoded, compresslevel=9)
-            gz_after = len(gz_data)
-            gz_pct   = 100 * (1 - gz_after / before) if before else 0
-            with open(out_path + ".gz", "wb") as f:
-                f.write(gz_data)
-            print(f"  {filename:<32} {before:>8} B -> {after:>8} B (-{pct:.0f}%)  gz: {gz_after:>7} B ({gz_pct:.0f}% total)")
+    for filename in files:
+        before, after, zipped = _process_file(
+            os.path.join(src_dir, filename), os.path.join(out_dir, filename), minify_fn, do_gzip)
+        line = f"  {filename:<32} {before:>8} B -> {after:>8} B"
+        pct = _percent_saved(before, after)
+        if zipped is None:
+            print(f"{line}  (-{before - after:>7} B, {pct:.0f}%)")
         else:
-            print(f"  {filename:<32} {before:>8} B -> {after:>8} B  (-{saving:>7} B, {pct:.0f}%)")
-
+            print(f"{line} (-{pct:.0f}%)  gz: {zipped:>7} B ({_percent_saved(before, zipped):.0f}% total)")
         total_before += before
-        total_after  += after
+        total_after += after
 
-    total_saving = total_before - total_after
-    total_pct    = 100 * total_saving / total_before if total_before else 0
-    print(f"  {'Total':<32} {total_before:>8} B -> {total_after:>8} B  (-{total_saving:>7} B, {total_pct:.0f}%)")
+    print(f"  {'Total':<32} {total_before:>8} B -> {total_after:>8} B  "
+          f"(-{total_before - total_after:>7} B, {_percent_saved(total_before, total_after):.0f}%)")
 
 
 def main():

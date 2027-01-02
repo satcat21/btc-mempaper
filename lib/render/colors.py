@@ -17,6 +17,19 @@ _NAMED_INKS = {
 }
 
 
+# Black, white, green, blue, red, yellow and orange. The unused entries repeat
+# black, so no other color can be picked.
+_E_INK_PALETTE = [
+    0, 0, 0,
+    255, 255, 255,
+    0, 255, 0,
+    0, 0, 255,
+    255, 0, 0,
+    255, 255, 0,
+    255, 128, 0,
+] + [0, 0, 0] * (256 - 7)
+
+
 class ColorMixin:
     """Theme color lookup and e-paper quantisation."""
 
@@ -69,7 +82,7 @@ class ColorMixin:
             PIL.Image: RGB image using only the palette's colors
         """
         palette_img = Image.new("P", (1, 1))
-        palette_img.putpalette(self.palette)
+        palette_img.putpalette(_E_INK_PALETTE)
         # The ink set is duller than a screen; a little contrast makes up for it.
         boosted = ImageEnhance.Contrast(img).enhance(1.2)
         return boosted.convert("RGB").quantize(

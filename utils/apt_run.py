@@ -242,6 +242,7 @@ def _follow_apt_step(step, unit, say):
                 return 1
         time.sleep(1)
 
+
 # Packages a source-built Pillow links against. Pillow is compiled on this
 # device rather than installed as a wheel - that is what the .pillow-rebuild-
 # needed mechanism exists for - so when one of these moves underneath it the
@@ -384,6 +385,7 @@ def installed_versions(names):
         if len(parts) >= 5 and parts[3] == 'installed':
             out[parts[0]] = parts[4]
     return out
+
 
 # The update log is a browser element, not a terminal. Helper scripts color
 # their output for the SSH case - postinstall.sh sets a blue step marker and a

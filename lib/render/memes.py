@@ -14,6 +14,7 @@ import random
 import re
 import threading
 import time
+import contextlib
 
 
 # Roughly how many blocks Bitcoin produces per day -- the number of memes the
@@ -65,6 +66,12 @@ _HOLIDAY_STOPWORDS = {
     'nicht', 'oder', 'auch', 'noch', 'nur', 'wie',
 }
 
+_RECENT_MEMES_MAX = 50
+
+# When the folder is scanned again without a reason to. Changes made by the app
+# itself invalidate the cache at once.
+_MEME_CACHE_TTL_SECONDS = 24 * 3600
+
 _MEME_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
 
 # One JSON record per line; the first one of a meme counts.
@@ -76,10 +83,10 @@ _SEARCHABLE_FIELDS = ('description_en', 'description_de', 'ocr_text',
 
 
 # _user_tags.json, _renames.json and the two index files are each rewritten
-# whole by whoever changes them. A meme deletion now cleans them up in the
-# background, after the request has returned, so it can overlap a rename or a
-# tag edit - and two read-modify-write passes over one file lose whichever
-# write lands first. Every writer takes this lock. Re-entrant, because the
+# whole by whoever changes them. A deleted meme is cleaned out of them in the
+# background, which can overlap a rename or a tag edit - and of two
+# read-modify-write passes over one file, the first write is lost. So every
+# writer takes this lock. Re-entrant, because the
 # rename route holds it around record_rename().
 META_LOCK = threading.RLock()
 
@@ -119,17 +126,15 @@ def _drop_index_entries(path, ids):
     # records and are the only description of the library there is; truncating
     # one in place would lose all of it if the write is cut short, and a Pi
     # loses power more often than it is shut down.
-    tmp = path + '.tmp'
+    tmp = f'{path}.tmp'
     try:
         with open(tmp, 'w', encoding='utf-8') as fh:
-            fh.writelines(line + '\n' for line in kept)
+            fh.writelines(f'{line}\n' for line in kept)
         os.replace(tmp, path)
     except OSError:
         if os.path.exists(tmp):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(tmp)
-            except OSError:
-                pass
         return 0
     return len(lines) - len(kept)
 
@@ -184,17 +189,14 @@ class MemeMixin:
             keywords = list(dict.fromkeys(
                 self._holiday_keywords(en_title) + self._holiday_keywords(de_title)
             ))
-            if keywords:
-                result = self._pick_local_meme_by_keywords(keywords)
-                if result:
-                    return result
+            if keywords and (result := self._pick_local_meme_by_keywords(keywords)):
+                return result
         return self._pick_local_meme()
 
     def _track_recent_meme(self, path: str) -> None:
         """Record a meme path in the recent history ring buffer."""
         self._recent_memes.append(path)
-        if len(self._recent_memes) > self._RECENT_MEMES_MAX:
-            self._recent_memes = self._recent_memes[-self._RECENT_MEMES_MAX:]
+        del self._recent_memes[:-_RECENT_MEMES_MAX]
 
     @staticmethod
     def _tag_stem(word: str, stopwords: set):
@@ -268,7 +270,7 @@ class MemeMixin:
             dir_mtime = os.stat(self.meme_dir).st_mtime_ns
         except OSError:
             dir_mtime = None
-        if (not force and (now - self._meme_cache_ts) < self._MEME_CACHE_TTL
+        if (not force and (now - self._meme_cache_ts) < _MEME_CACHE_TTL_SECONDS
                 and dir_mtime == self._meme_cache_dir_mtime and self._meme_cache_files):
             return  # cache still fresh
 
@@ -428,6 +430,12 @@ class MemeMixin:
 
         return matches
 
+    def _memes_matching(self, keywords: list) -> list:
+        """Ids of the memes on disk whose metadata carries any of the keywords."""
+        is_match = self._keyword_matcher(keywords)
+        return [mid for mid, searchable in self._meme_cache_meta.items()
+                if mid in self._meme_cache_stems and any(map(is_match, searchable))]
+
     def _pick_local_meme_by_keywords(self, keywords: list) -> str | None:
         """Return a random local meme whose metadata carries any of the keywords.
 
@@ -441,15 +449,7 @@ class MemeMixin:
         if not self._meme_cache_meta:
             return None
         try:
-            on_disk = self._meme_cache_stems
-            is_match = self._keyword_matcher(keywords)
-            matches = []
-            for mid, searchable in self._meme_cache_meta.items():
-                if mid not in on_disk:
-                    continue
-                if any(is_match(s) for s in searchable):
-                    matches.append(mid)
-
+            matches = self._memes_matching(keywords)
             if not matches:
                 print(f"No local memes matched keywords {keywords}, using random")
                 return None
@@ -474,7 +474,7 @@ class MemeMixin:
             s2f = self._meme_cache_stem_to_file
             unseen = [m for m in unused
                       if os.path.join(self.meme_dir, s2f.get(m, f"{m}.webp")) not in recent_set]
-            pool = unseen if unseen else unused
+            pool = unseen or unused
 
             chosen = random.choice(pool)
             cycle_seen.add(chosen)
@@ -511,7 +511,7 @@ class MemeMixin:
             recent_set = set(self._recent_memes)
             unseen = [f for f in unused
                       if os.path.join(self.meme_dir, f) not in recent_set]
-            pool = unseen if unseen else unused
+            pool = unseen or unused
             selected = random.choice(pool)
             self._meme_cycle_seen.add(selected)
             return os.path.join(self.meme_dir, selected)

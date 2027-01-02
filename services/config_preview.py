@@ -68,7 +68,7 @@ def _price(price_data, prices, wanted):
 def _bitaxe(app, config):
     stats = app._precache.get('bitaxe_data')
     all_offline = bool(stats) and stats.get('miners_total', 0) > 0 and stats.get('miners_online', 0) == 0
-    if (not stats or all_offline) and hasattr(app.image_renderer, 'bitaxe_api'):
+    if not stats or all_offline:
         fresh = _quietly(app.image_renderer.bitaxe_api.fetch_bitaxe_stats)
         if fresh and not fresh.get('error'):
             stats = fresh

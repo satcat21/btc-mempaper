@@ -1,6 +1,6 @@
 // Section preview cards.
-// Part 5 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Part 5 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 // ── Section preview cards ──────────────────────────────────────────────────
 // Cached preview data fetched from /api/config/preview-data after page load.
@@ -188,7 +188,7 @@ const _PREVIEW_CARDS = {
     halving(cfg, t) {
         const lang = window._pendingLanguage || cfg.language || 'en';
         const date = iso => {
-            try { return iso ? _formatSpecificDate(new Date(iso), lang) : '…'; } catch (e) { return '…'; }
+            try { return iso ? _formatSpecificDate(new Date(iso), lang) : '…'; } catch { return '…'; }
         };
         const left = d => {
             if (!d) return '…';
@@ -215,12 +215,13 @@ const _PREVIEW_CARDS = {
     },
 
     difficulty(cfg, t) {
+        const signed = percent => `${percent >= 0 ? '+' : ''}${_fmtFixed(percent, 2)}%`;
         return {
             labels: [t.difficulty_retarget || 'Retarget In', t.difficulty_change || 'Difficulty Change'],
             values: d => [
                 d?.remaining_blocks == null ? '…' : `${_fmtNum(d.remaining_blocks)} ${t.blocks_unit || 'blocks'}`,
                 // Signed, as on the panel: a retarget downwards must not read as one up.
-                d?.change_percent == null ? '…' : `${d.change_percent >= 0 ? '+' : ''}${_fmtFixed(d.change_percent, 2)}%`,
+                d?.change_percent == null ? '…' : signed(d.change_percent),
             ],
         };
     },
@@ -293,254 +294,128 @@ function _fitHashSpan(span, fullHash) {
         : ellipsis;
 }
 
-function createDateColorGroup() {
+// Genesis block, shown until the hash of a newer block is known.
+const _SAMPLE_HASH = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f';
+const _GRADIENT_TEXT = '-webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text;';
+
+function _latestHash() {
+    return window._previewData?.latestBlockHash || _SAMPLE_HASH;
+}
+
+function _gradientSpan(style, colors) {
+    const span = document.createElement('span');
+    span.style.cssText = `${style} background:linear-gradient(90deg,${colors.join(',')}); ${_GRADIENT_TEXT}`;
+    return span;
+}
+
+/** A block hash, cut in the middle to the width there is. */
+function _hashSpan(colors) {
+    const span = _gradientSpan("font-family:'IBMPlexMono',monospace; font-size:0.58em; letter-spacing:0.02em; "
+        + 'margin-top:6px; display:block; white-space:nowrap; overflow:hidden;', colors);
+    requestAnimationFrame(() => {
+        _fitHashSpan(span, _latestHash());
+        if (typeof ResizeObserver !== 'undefined' && span.parentElement) {
+            new ResizeObserver(() => _fitHashSpan(span, span._fullHash || _latestHash()))
+                .observe(span.parentElement);
+        }
+    });
+    return span;
+}
+
+function _labelledColorInput(label, key, value) {
+    const group = document.createElement('div');
+    group.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
+    const caption = document.createElement('span');
+    caption.style.cssText = 'font-size:0.8em; color:var(--text-secondary)';
+    caption.textContent = label;
+    const input = createColorInput(value);
+    input.dataset.configKey = key;
+    group.append(caption, input);
+    return { group, input };
+}
+
+/** The start and end color of a gradient, and a sample text and hash drawn in it. */
+function _gradientRow({ label, keys, colors, rowBackground, background, previewClass }, text, fontSize) {
+    const t = window.translations || {};
+    const row = document.createElement('div');
+    row.className = 'date-color-row';
+    row.style.background = rowBackground;
+
+    const heading = document.createElement('div');
+    heading.style.cssText = 'width:100%; font-weight:600; font-size:0.95em; margin-bottom:4px; color:var(--text-primary)';
+    heading.textContent = label;
+
+    const start = _labelledColorInput(t.holiday_color_start || 'Start Color', keys[0], colors[0]);
+    const end = _labelledColorInput(t.holiday_color_end || 'End Color', keys[1], colors[1]);
+
+    const preview = document.createElement('div');
+    preview.className = `date-color-preview ${previewClass}`;
+    preview.style.cssText = `flex:1; min-width:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px 16px; border-radius:6px; background:${background};`;
+    const textSpan = _gradientSpan(`font-size:${fontSize}; font-weight:700;`, colors);
+    textSpan.textContent = text;
+    const hashSpan = _hashSpan(colors);
+    preview.append(textSpan, hashSpan);
+    row.append(heading, start.group, end.group, preview);
+
+    const recolor = () => {
+        for (const span of [textSpan, hashSpan]) {
+            Object.assign(span.style, {
+                background: `linear-gradient(90deg,${start.input.getValue()},${end.input.getValue()})`,
+                webkitBackgroundClip: 'text',
+                backgroundClip: 'text',
+            });
+        }
+    };
+    start.input.addEventListener('input', recolor);
+    end.input.addEventListener('input', recolor);
+    return { row, textSpan, hashSpan };
+}
+
+/** One gradient row per theme for the settings color_<name>_{start,end}_{light,dark}. */
+function _createGradientGroup(name, defaults, text, fontSize) {
     const t = window.translations || {};
     const cfg = window.currentConfig || {};
-    const lang = cfg['language'] || 'en';
-
-    const lightStart = cfg['color_date_start_light'] || '#1c82c0';
-    const lightEnd   = cfg['color_date_end_light']   || '#c040a8';
-    const darkStart  = cfg['color_date_start_dark']  || '#4FC3F7';
-    const darkEnd    = cfg['color_date_end_dark']    || '#BA68C8';
-
-    const previewText = _formatDateForPreview(lang);
-
+    const themes = [
+        { theme: 'light', label: t.holiday_color_light_theme || 'Light Theme',
+          rowBackground: 'rgba(255,255,255,.04)', background: '#ffffff', previewClass: 'preview-card-light' },
+        { theme: 'dark', label: t.holiday_color_dark_theme || 'Dark Theme',
+          rowBackground: 'rgba(0,0,0,.04)', background: '#1a1a2e', previewClass: 'preview-card-dark' },
+    ];
+    const rows = themes.map(theme => {
+        const keys = [`color_${name}_start_${theme.theme}`, `color_${name}_end_${theme.theme}`];
+        const colors = keys.map((key, i) => cfg[key] || defaults[theme.theme][i]);
+        return _gradientRow({ ...theme, keys, colors }, text, fontSize);
+    });
     const wrapper = document.createElement('div');
     wrapper.style.width = '100%';
-
-    // Genesis block hash — fallback when no live block hash is available yet
-    const SAMPLE_HASH = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f';
-
-    function getDateHashChars() {
-        return window._previewData?.latestBlockHash || SAMPLE_HASH;
-    }
-
-    function buildHashPreview(startVal, endVal) {
-        const span = document.createElement('span');
-        span.style.cssText = `font-family:'IBMPlexMono',monospace; font-size:0.58em; letter-spacing:0.02em; background:linear-gradient(90deg,${startVal},${endVal}); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text; margin-top:6px; display:block; white-space:nowrap; overflow:hidden;`;
-        requestAnimationFrame(() => _fitHashSpan(span, getDateHashChars()));
-        if (typeof ResizeObserver !== 'undefined') {
-            const ro = new ResizeObserver(() => _fitHashSpan(span, span._fullHash || getDateHashChars()));
-            requestAnimationFrame(() => { if (span.parentElement) ro.observe(span.parentElement); });
-        }
-        return span;
-    }
-
-    function buildRow(themeLabel, startKey, endKey, startVal, endVal, bgColor, previewBg, previewShadow) {
-        const row = document.createElement('div');
-        row.className = 'date-color-row';
-        row.style.background = bgColor;
-
-        const label = document.createElement('div');
-        label.style.cssText = 'width:100%; font-weight:600; font-size:0.95em; margin-bottom:4px; color:var(--text-primary)';
-        label.textContent = themeLabel;
-        row.appendChild(label);
-
-        const startGroup = document.createElement('div');
-        startGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
-        const startLabel = document.createElement('span');
-        startLabel.style.cssText = 'font-size:0.8em; color:var(--text-secondary)';
-        startLabel.textContent = t.holiday_color_start || 'Start Color';
-        startGroup.appendChild(startLabel);
-        const startInput = createColorInput(startVal);
-        startInput.dataset.configKey = startKey;
-        startGroup.appendChild(startInput);
-        row.appendChild(startGroup);
-
-        const endGroup = document.createElement('div');
-        endGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
-        const endLabel = document.createElement('span');
-        endLabel.style.cssText = 'font-size:0.8em; color:var(--text-secondary)';
-        endLabel.textContent = t.holiday_color_end || 'End Color';
-        endGroup.appendChild(endLabel);
-        const endInput = createColorInput(endVal);
-        endInput.dataset.configKey = endKey;
-        endGroup.appendChild(endInput);
-        row.appendChild(endGroup);
-
-        const preview = document.createElement('div');
-        preview.className = 'date-color-preview';
-        preview.style.cssText = `flex:1; min-width:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px 16px; border-radius:6px; background:${previewBg};`;
-        if (previewShadow) preview.classList.add(previewShadow);
-        const previewSpan = document.createElement('span');
-        previewSpan.style.cssText = 'font-size:1.05em; font-weight:700; background:linear-gradient(90deg,' + startVal + ',' + endVal + '); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text;';
-        previewSpan.textContent = previewText;
-        preview.appendChild(previewSpan);
-        const hashSpan = buildHashPreview(startVal, endVal);
-        preview.appendChild(hashSpan);
-        row.appendChild(preview);
-
-        function updatePreview() {
-            const s = startInput.getValue ? startInput.getValue() : startVal;
-            const e = endInput.getValue ? endInput.getValue() : endVal;
-            const grad = `linear-gradient(90deg,${s},${e})`;
-            previewSpan.style.background = grad;
-            previewSpan.style.webkitBackgroundClip = 'text';
-            previewSpan.style.backgroundClip = 'text';
-            hashSpan.style.background = grad;
-            hashSpan.style.webkitBackgroundClip = 'text';
-            hashSpan.style.backgroundClip = 'text';
-        }
-        startInput.addEventListener('input', updatePreview);
-        endInput.addEventListener('input', updatePreview);
-
-        return { row, hashSpan };
-    }
-
-    const { row: lightRow, hashSpan: lightDateHashSpan } = buildRow(
-        t.holiday_color_light_theme || 'Light Theme',
-        'color_date_start_light', 'color_date_end_light',
-        lightStart, lightEnd,
-        'rgba(255,255,255,.04)', '#ffffff', 'preview-card-light'
-    );
-    wrapper.appendChild(lightRow);
-
-    const { row: darkRow, hashSpan: darkDateHashSpan } = buildRow(
-        t.holiday_color_dark_theme || 'Dark Theme',
-        'color_date_start_dark', 'color_date_end_dark',
-        darkStart, darkEnd,
-        'rgba(0,0,0,.04)', '#1a1a2e', 'preview-card-dark'
-    );
-    wrapper.appendChild(darkRow);
-
-    window._refreshDateHashPreview = (blockHash) => {
-        const chars = blockHash || getDateHashChars();
-        _fitHashSpan(lightDateHashSpan, chars);
-        _fitHashSpan(darkDateHashSpan,  chars);
+    wrapper.append(...rows.map(r => r.row));
+    return {
+        wrapper,
+        showText: newText => rows.forEach(r => { r.textSpan.textContent = newText; }),
+        showHash: hash => rows.forEach(r => _fitHashSpan(r.hashSpan, hash || _latestHash())),
     };
+}
 
-    return wrapper;
+function createDateColorGroup() {
+    const text = _formatDateForPreview(window.currentConfig?.language || 'en');
+    const group = _createGradientGroup('date',
+        { light: ['#1c82c0', '#c040a8'], dark: ['#4FC3F7', '#BA68C8'] }, text, '1.05em');
+    window._refreshDateHashPreview = group.showHash;
+    return group.wrapper;
 }
 
 function createHolidayColorGroup() {
-    const t = window.translations || {};
-    const wrapper = document.createElement('div');
-    wrapper.style.width = '100%';
-
-    // Read current values from the already-loaded config
-    const cfg = window.currentConfig || {};
-    const lightStart = cfg['color_holiday_start_light'] || '#D17300';
-    const lightEnd   = cfg['color_holiday_end_light'] || '#C62828';
-    const darkStart  = cfg['color_holiday_start_dark'] || '#F7931A';
-    const darkEnd    = cfg['color_holiday_end_dark'] || '#FF6F6F';
-
-    const _hLang = (window.currentConfig || {})['language'] || 'en';
-    const { dateStr: _hDateStr, title: _hTitle } = _getHolidayPreview(_hLang);
-    const previewText = `${_hDateStr}  ${_hTitle}`;
-
-    // Genesis block hash — fallback when no live block hash is available yet
-    const GENESIS_HASH = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f';
-
-    function getHashChars() {
-        return window._previewData?.latestBlockHash || GENESIS_HASH;
-    }
-
-    function buildHashPreviewH(startVal, endVal) {
-        const span = document.createElement('span');
-        span.style.cssText = `font-family:'IBMPlexMono',monospace; font-size:0.58em; letter-spacing:0.02em; background:linear-gradient(90deg,${startVal},${endVal}); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text; margin-top:6px; display:block; white-space:nowrap; overflow:hidden;`;
-        requestAnimationFrame(() => _fitHashSpan(span, getHashChars()));
-        if (typeof ResizeObserver !== 'undefined') {
-            const ro = new ResizeObserver(() => _fitHashSpan(span, span._fullHash || getHashChars()));
-            requestAnimationFrame(() => { if (span.parentElement) ro.observe(span.parentElement); });
-        }
-        return span;
-    }
-
-    function buildRow(themeLabel, startKey, endKey, startVal, endVal, bgColor, previewBg, previewShadow) {
-        const row = document.createElement('div');
-        row.className = 'date-color-row';
-        row.style.background = bgColor;
-
-        const label = document.createElement('div');
-        label.style.cssText = 'width:100%; font-weight:600; font-size:0.95em; margin-bottom:4px; color:var(--text-primary)';
-        label.textContent = themeLabel;
-        row.appendChild(label);
-
-        const startGroup = document.createElement('div');
-        startGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
-        const startLabel = document.createElement('span');
-        startLabel.style.cssText = 'font-size:0.8em; color:var(--text-secondary)';
-        startLabel.textContent = t.holiday_color_start || 'Start Color';
-        startGroup.appendChild(startLabel);
-        const startInput = createColorInput(startVal);
-        startInput.dataset.configKey = startKey;
-        startGroup.appendChild(startInput);
-        row.appendChild(startGroup);
-
-        const endGroup = document.createElement('div');
-        endGroup.style.cssText = 'display:flex; flex-direction:column; gap:4px;';
-        const endLabel = document.createElement('span');
-        endLabel.style.cssText = 'font-size:0.8em; color:var(--text-secondary)';
-        endLabel.textContent = t.holiday_color_end || 'End Color';
-        endGroup.appendChild(endLabel);
-        const endInput = createColorInput(endVal);
-        endInput.dataset.configKey = endKey;
-        endGroup.appendChild(endInput);
-        row.appendChild(endGroup);
-
-        // Gradient preview (date/holiday text + hash sample line)
-        const preview = document.createElement('div');
-        preview.className = 'date-color-preview';
-        preview.style.cssText = `flex:1; min-width:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px 16px; border-radius:6px; background:${previewBg};`;
-        if (previewShadow) preview.classList.add(previewShadow);
-        const previewSpan = document.createElement('span');
-        previewSpan.style.cssText = 'font-size:1.1em; font-weight:700; background:linear-gradient(90deg,' + startVal + ',' + endVal + '); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text;';
-        previewSpan.textContent = previewText;
-        preview.appendChild(previewSpan);
-        const hashSpan = buildHashPreviewH(startVal, endVal);
-        preview.appendChild(hashSpan);
-        row.appendChild(preview);
-
-        // Live-update the gradient preview when colors change
-        function updatePreview() {
-            const s = startInput.getValue ? startInput.getValue() : startVal;
-            const e = endInput.getValue ? endInput.getValue() : endVal;
-            const grad = `linear-gradient(90deg,${s},${e})`;
-            previewSpan.style.background = grad;
-            previewSpan.style.webkitBackgroundClip = 'text';
-            previewSpan.style.backgroundClip = 'text';
-            hashSpan.style.background = grad;
-            hashSpan.style.webkitBackgroundClip = 'text';
-            hashSpan.style.backgroundClip = 'text';
-        }
-        startInput.addEventListener('input', updatePreview);
-        endInput.addEventListener('input', updatePreview);
-
-        return { row, previewSpan, hashSpan };
-    }
-
-    const { row: lightRow, previewSpan: lightSpan, hashSpan: lightHashSpan } = buildRow(
-        t.holiday_color_light_theme || 'Light Theme',
-        'color_holiday_start_light', 'color_holiday_end_light',
-        lightStart, lightEnd,
-        'rgba(255,255,255,.04)', '#ffffff', 'preview-card-light'
-    );
-    wrapper.appendChild(lightRow);
-
-    const { row: darkRow, previewSpan: darkSpan, hashSpan: darkHashSpan } = buildRow(
-        t.holiday_color_dark_theme || 'Dark Theme',
-        'color_holiday_start_dark', 'color_holiday_end_dark',
-        darkStart, darkEnd,
-        'rgba(0,0,0,.04)', '#1a1a2e', 'preview-card-dark'
-    );
-    wrapper.appendChild(darkRow);
-
-    // Hook language-change refresh so preview text stays in sync
-    window._refreshHolidayPreview = (overrideLang) => {
-        const l = overrideLang || window._pendingLanguage || (window.currentConfig || {})['language'] || 'en';
-        const { dateStr, title } = _getHolidayPreview(l);
-        const text = `${dateStr}  ${title}`;
-        lightSpan.textContent = text;
-        darkSpan.textContent  = text;
+    const textFor = (lang) => {
+        const { dateStr, title } = _getHolidayPreview(lang);
+        return `${dateStr}  ${title}`;
     };
-
-    window._refreshHolidayHashPreview = (blockHash) => {
-        const chars = blockHash || getHashChars();
-        _fitHashSpan(lightHashSpan, chars);
-        _fitHashSpan(darkHashSpan,  chars);
-    };
-
-    return wrapper;
+    const savedLanguage = () => window.currentConfig?.language || 'en';
+    const group = _createGradientGroup('holiday',
+        { light: ['#D17300', '#C62828'], dark: ['#F7931A', '#FF6F6F'] }, textFor(savedLanguage()), '1.1em');
+    window._refreshHolidayPreview = lang => group.showText(
+        textFor(lang || window._pendingLanguage || savedLanguage()));
+    window._refreshHolidayHashPreview = group.showHash;
+    return group.wrapper;
 }
 
 function createBlockHeightColorGroup() {
@@ -753,7 +628,7 @@ function createBlockHeightColorGroup() {
     // travel spent up there could only show the same color again.
     const manualSliderRange = () => {
         const top = manualStops().reduce((a, s) => Math.max(a, s.pos), 0);
-        if (!(top > 0)) return null;
+        if (top <= 0) return null;
         const max = top * MANUAL_HEADROOM;
         return { min: 0, anchor: max / 2, max };
     };
@@ -867,7 +742,8 @@ function createBlockHeightColorGroup() {
             ? 'dark' : 'light';
         const input = baseInputs[key] || baseInputs.light || baseInputs.dark;
         const picked = input && input.getValue ? input.getValue() : null;
-        return parseHex(picked) ? picked : (key === 'dark' ? '#919191' : '#545454');
+        if (parseHex(picked)) return picked;
+        return key === 'dark' ? '#919191' : '#545454';
     }
 
     // Enough samples that the piecewise ramps read as continuous; both scales
@@ -1075,12 +951,10 @@ function createBlockHeightColorGroup() {
             const isDark = themeKey === 'dark';
             const topRaw = feeColorFor(prevFee, mode);
             const botRaw = feeColorFor(currFee, mode);
-            const top = topRaw === null
-                ? (isDark ? base : lighten(base))
-                : (isDark ? topRaw : lighten(topRaw));
-            const bottom = botRaw === null
-                ? (isDark ? lighten(base) : base)
-                : (isDark ? lighten(botRaw) : deepen(botRaw));
+            const topColor = topRaw ?? base;
+            const top = isDark ? topColor : lighten(topColor);
+            let bottom = lighten(botRaw ?? base);
+            if (!isDark) bottom = botRaw === null ? base : deepen(botRaw);
 
             digits.textContent = sampleHeight();
             digits.style.background = `linear-gradient(180deg,${top},${bottom})`;
@@ -1307,191 +1181,6 @@ function createBlockHeightColorGroup() {
     return wrapper;
 }
 
-function createColorSelect(value) {
-    const container = document.createElement('div');
-    container.className = 'color-select-container';
-    
-    const selectButton = document.createElement('div');
-    selectButton.className = 'form-select color-select-trigger';
-    selectButton.style.cursor = 'pointer';
-    selectButton.style.userSelect = 'none';
-    selectButton.style.display = 'flex';
-    selectButton.style.alignItems = 'center';
-    selectButton.style.gap = '8px';
-    
-    const dropdownList = document.createElement('div');
-    dropdownList.className = 'color-select-options';
-    dropdownList.style.display = 'none';
-    dropdownList.style.position = 'absolute';
-    dropdownList.style.top = '100%';
-    dropdownList.style.left = '0';
-    dropdownList.style.right = '0';
-    dropdownList.style.backgroundColor = '#fff';
-    dropdownList.style.border = '1px solid #ddd';
-    dropdownList.style.borderRadius = '4px';
-    dropdownList.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)';
-    dropdownList.style.zIndex = '1000';
-    dropdownList.style.maxHeight = '300px';
-    dropdownList.style.overflowY = 'auto';
-    
-    container.style.position = 'relative';
-    
-    let currentOption = colorOptions.find(opt => opt.value === value) || colorOptions[0];
-    
-    // Set initial button content
-    function updateButtonDisplay(option) {
-        if (option) {
-            const colorDot = document.createElement('div');
-            colorDot.style.width = '16px';
-            colorDot.style.height = '16px';
-            colorDot.style.borderRadius = '50%';
-            colorDot.style.backgroundColor = option.preview_color;
-            colorDot.style.border = '1px solid #ccc';
-            colorDot.style.flexShrink = '0';
-            
-            const label = document.createElement('span');
-            label.textContent = option.label;
-            
-            selectButton.innerHTML = '';
-            selectButton.appendChild(colorDot);
-            selectButton.appendChild(label);
-        }
-    }
-    
-    updateButtonDisplay(currentOption);
-    
-    const colorsByCategory = {};
-    colorOptions.forEach(option => {
-        if (!colorsByCategory[option.category]) {
-            colorsByCategory[option.category] = [];
-        }
-        colorsByCategory[option.category].push(option);
-    });
-    
-    Object.keys(colorsByCategory).forEach(category => {
-        const categoryHeader = document.createElement('div');
-        categoryHeader.className = 'color-category-header';
-        categoryHeader.textContent = category;
-        categoryHeader.style.padding = '8px 12px';
-        categoryHeader.style.fontWeight = 'bold';
-        categoryHeader.style.fontSize = '0.9em';
-        categoryHeader.style.color = '#666';
-        categoryHeader.style.backgroundColor = '#f5f5f5';
-        categoryHeader.style.borderBottom = '1px solid #eee';
-        dropdownList.appendChild(categoryHeader);
-        
-        colorsByCategory[category].forEach(option => {
-            const optionDiv = document.createElement('div');
-            optionDiv.className = 'color-select-option';
-            optionDiv.style.cursor = 'pointer';
-            optionDiv.style.padding = '8px 12px';
-            optionDiv.style.display = 'flex';
-            optionDiv.style.alignItems = 'center';
-            optionDiv.style.gap = '8px';
-            optionDiv.style.borderBottom = '1px solid var(--border-color)';
-            optionDiv.setAttribute('data-value', option.value);
-            
-            const colorDot = document.createElement('div');
-            colorDot.style.width = '16px';
-            colorDot.style.height = '16px';
-            colorDot.style.borderRadius = '50%';
-            colorDot.style.backgroundColor = option.preview_color;
-            colorDot.style.border = '1px solid #ccc';
-            colorDot.style.flexShrink = '0';
-            
-            const label = document.createElement('span');
-            label.textContent = option.label;
-            
-            optionDiv.appendChild(colorDot);
-            optionDiv.appendChild(label);
-            
-            if (option.value === value) {
-                optionDiv.classList.add('selected');
-                optionDiv.style.backgroundColor = '#e3f2fd';
-            }
-            
-            // Add hover effect
-            optionDiv.addEventListener('mouseenter', function() {
-                if (!this.classList.contains('selected')) {
-                    this.style.backgroundColor = '#f5f5f5';
-                }
-            });
-            
-            optionDiv.addEventListener('mouseleave', function() {
-                if (!this.classList.contains('selected')) {
-                    this.style.backgroundColor = '';
-                }
-            });
-            
-            optionDiv.addEventListener('click', function(e) {
-                e.stopPropagation();
-                
-                dropdownList.querySelectorAll('.color-select-option').forEach(opt => {
-                    opt.classList.remove('selected');
-                    opt.style.backgroundColor = '';
-                });
-                
-                optionDiv.classList.add('selected');
-                optionDiv.style.backgroundColor = '#e3f2fd';
-                
-                updateButtonDisplay(option);
-                
-                hiddenInput.value = option.value;
-                currentOption = option;
-                
-                dropdownList.style.display = 'none';
-                container.classList.remove('open');
-                
-                // Trigger change event
-                const event = new Event('change', { bubbles: true });
-                hiddenInput.dispatchEvent(event);
-            });
-            
-            dropdownList.appendChild(optionDiv);
-        });
-    });
-    
-    const hiddenInput = document.createElement('input');
-    hiddenInput.type = 'hidden';
-    hiddenInput.value = value || (colorOptions[0] ? colorOptions[0].value : '');
-    
-    selectButton.addEventListener('click', function(e) {
-        e.stopPropagation();
-        
-        const isOpen = dropdownList.style.display === 'block';
-        
-        // Close all other dropdowns
-        document.querySelectorAll('.color-select-options').forEach(dropdown => {
-            if (dropdown !== dropdownList) {
-                dropdown.style.display = 'none';
-                dropdown.parentNode.classList.remove('open');
-            }
-        });
-        
-        if (isOpen) {
-            dropdownList.style.display = 'none';
-            container.classList.remove('open');
-        } else {
-            dropdownList.style.display = 'block';
-            container.classList.add('open');
-        }
-    });
-    
-    document.addEventListener('click', function() {
-        dropdownList.style.display = 'none';
-        container.classList.remove('open');
-    });
-    
-    container.appendChild(selectButton);
-    container.appendChild(dropdownList);
-    container.appendChild(hiddenInput);
-    
-    // Add getValue method for form collection
-    container.getValue = () => hiddenInput.value;
-    
-    return container;
-}
-
 function _checkRebootWindowConflict(input) {
     const rw = window._rebootWindow;
     const existing = input.parentNode?.querySelector('.reboot-window-warning');
@@ -1538,32 +1227,32 @@ function _checkRebootWindowConflict(input) {
 function createBooleanSwitch(value) {
     const container = document.createElement('div');
     container.className = 'boolean-switch';
-    
+
     // Ensure value is properly converted to boolean
     const boolValue = typeof value === 'string' ? (value.toLowerCase() === 'true' || value === '1') : Boolean(value);
-    
+
     const switchEl = document.createElement('div');
     switchEl.className = `switch ${boolValue ? 'active' : ''}`;
-    
+
     const thumb = document.createElement('div');
     thumb.className = 'switch-thumb';
     switchEl.appendChild(thumb);
-    
+
     const label = document.createElement('span');
     label.textContent = boolValue ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
-    
+
     switchEl.addEventListener('click', () => {
         const isActive = switchEl.classList.toggle('active');
         label.textContent = isActive ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
     });
-    
+
     container.appendChild(switchEl);
     container.appendChild(label);
-    
+
     container.getValue = () => {
         return switchEl.classList.contains('active');
     };
-    
+
     // Add setter for value (useful for programmatic updates)
     container.setValue = (newValue) => {
         const boolValue = Boolean(newValue);
@@ -1574,7 +1263,7 @@ function createBooleanSwitch(value) {
         }
         label.textContent = boolValue ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
     };
-    
+
     return container;
 }
 
@@ -1601,16 +1290,16 @@ function createToggleGroup(options, value) {
         } else {
             button.textContent = option.label;
         }
-        
+
         button.addEventListener('click', () => {
-            container.querySelectorAll('.toggle-option').forEach(btn => 
+            container.querySelectorAll('.toggle-option').forEach(btn =>
                 btn.classList.remove('active'));
             button.classList.add('active');
         });
-        
+
         container.appendChild(button);
     });
-    
+
     // Add getter for value
     container.getValue = () => {
         const active = container.querySelector('.toggle-option.active');
@@ -1635,100 +1324,73 @@ function createToggleGroup(options, value) {
 function createTagsInput(values, placeholder) {
     const container = document.createElement('div');
     container.className = 'tags-input';
-    
+
     values.forEach(value => addTag(container, value));
-    
+
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'tag-input';
     input.placeholder = placeholder || 'Add item...';
-    
-    // Handle keyboard events
+
+    const changed = () => container.dispatchEvent(new Event('change', { bubbles: true }));
+    const addTyped = () => {
+        const value = input.value.trim();
+        if (!value) return;
+        addTag(container, value);
+        input.value = '';
+        changed();
+    };
+
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
-            const value = input.value.trim();
-            if (value) {
-                addTag(container, value);
-                input.value = '';
-                // Trigger change event to notify form system
-                container.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-        }
-        // Handle backspace to remove last tag when input is empty
-        else if (e.key === 'Backspace' && input.value === '') {
+            addTyped();
+        } else if (e.key === 'Backspace' && input.value === '') {
             const tags = container.querySelectorAll('.tag');
-            if (tags.length > 0) {
+            if (tags.length) {
                 tags[tags.length - 1].remove();
-                container.dispatchEvent(new Event('change', { bubbles: true }));
+                changed();
             }
         }
     });
-    
-    // Handle mobile keyboard events - different approach for mobile "Go", "Done", "Next" buttons
+    // The "Go", "Done" and "Next" keys of some mobile keyboards only arrive here.
     input.addEventListener('keyup', (e) => {
-        // Mobile keyboards might use different key codes
         if (e.key === 'Enter' || e.keyCode === 13) {
             e.preventDefault();
-            const value = input.value.trim();
-            if (value) {
-                addTag(container, value);
-                input.value = '';
-                container.dispatchEvent(new Event('change', { bubbles: true }));
-            }
+            addTyped();
         }
     });
-    
-    // Auto-add tag when user types comma or semicolon (good for mobile)
-    input.addEventListener('input', (e) => {
-        const {value} = input;
-        if (value.includes(',') || value.includes(';')) {
-            const parts = value.split(/[,;]+/);
-            const lastPart = parts.pop(); // Keep the last part in input
-            
-            parts.forEach(part => {
-                const trimmed = part.trim();
-                if (trimmed) {
-                    addTag(container, trimmed);
-                }
-            });
-            
-            input.value = lastPart.trim();
-            if (parts.length > 0) {
-                container.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-        }
+
+    // A comma or semicolon ends a tag, which is quicker than Enter on a phone.
+    input.addEventListener('input', () => {
+        const parts = input.value.split(/[,;]+/);
+        if (parts.length < 2) return;
+        input.value = parts.pop().trim();
+        parts.map(part => part.trim()).filter(Boolean).forEach(part => addTag(container, part));
+        changed();
     });
-    
-    // Handle blur event (when user clicks outside)
-    input.addEventListener('blur', (e) => {
-        const value = input.value.trim();
-        if (value) {
-            addTag(container, value);
-            input.value = '';
-            container.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-    });
-    
+
+    input.addEventListener('blur', addTyped);
+
     // Handle paste events
     input.addEventListener('paste', (e) => {
         e.preventDefault();
         const pastedText = (e.clipboardData || window.clipboardData).getData('text');
         const items = pastedText.split(/[,\n\r]+/).map(item => item.trim()).filter(item => item);
-        
+
         items.forEach(item => {
             if (item) {
                 addTag(container, item);
             }
         });
-        
+
         if (items.length > 0) {
             container.dispatchEvent(new Event('change', { bubbles: true }));
         }
     });
-    
+
     container.appendChild(input);
-    
+
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.className = 'tag-add-button';
@@ -1755,16 +1417,16 @@ function createTagsInput(values, placeholder) {
             input.focus(); // Keep focus on input for continuous adding
         }
     });
-    
+
     container.appendChild(addButton);
-    
+
     // Add getter for value (used by form system)
     container.getValue = () => {
         return Array.from(container.querySelectorAll('.tag'))
             .map(tag => tag.textContent.replace('×', '').trim())
             .filter(tag => tag); // Remove empty strings
     };
-    
+
     Object.defineProperty(container, 'value', {
         get: () => container.getValue(),
         set: (newValues) => {
@@ -1775,11 +1437,7 @@ function createTagsInput(values, placeholder) {
             }
         }
     });
-    
-    container.addEventListener = function(event, handler) {
-        container.addEventListener(event, handler);
-    };
-    
+
     return container;
 }
 
@@ -1800,9 +1458,9 @@ function addTag(container, value) {
             if (apiTags.some(t => t.toLowerCase() === valueLower)) {
                 return; // Already exists as an API tag
             }
-        } catch (e) { /* ignore */ }
+        } catch { /* ignore */ }
     }
-    
+
     const tag = document.createElement('div');
     tag.className = 'tag';
     // `value` is user-entered. append() with a string creates a text node, so
@@ -1813,7 +1471,7 @@ function addTag(container, value) {
     tagRemoveBtn.className = 'tag-remove';
     tagRemoveBtn.textContent = '×';
     tag.appendChild(tagRemoveBtn);
-    
+
     tag.querySelector('.tag-remove').addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1821,7 +1479,7 @@ function addTag(container, value) {
         // Trigger change event when tag is removed
         container.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    
+
     const input = container.querySelector('.tag-input');
     container.insertBefore(tag, input);
 }
@@ -1911,249 +1569,227 @@ function _bindAddressRows(container, read) {
     Object.defineProperty(container, 'value', { get: read });
 }
 
-function createWalletTableInput(values, field) {
+/**
+ * An empty address table and the buttons below it. `headers` are the column
+ * headings: {text or node, width, centered, className}. The table hides while it
+ * has no rows.
+ */
+function _addressTable(className, headers) {
     const container = document.createElement('div');
-    container.className = 'wallet-table-container';
-    
+    container.className = className;
     const table = document.createElement('table');
     table.className = 'wallet-table';
-    table.style.width = '100%';
-    table.style.borderCollapse = 'collapse';
-    table.style.marginBottom = '15px';
-    
-    const thead = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    
-    const addressHeader = document.createElement('th');
-    addressHeader.textContent = window.translations?.wallet_table_address || 'Address/XPUB/ZPUB';
-    addressHeader.style.padding = '10px';
-    addressHeader.style.border = '1px solid var(--border-subtle)';
-    addressHeader.style.backgroundColor = '#2a2d3e';
-    addressHeader.style.color = '#ffffff';
-    addressHeader.style.width = '35%';
-    
-    const commentHeader = document.createElement('th');
-    commentHeader.innerHTML = (window.translations?.wallet_table_comment || 'Comment/Label').replace('/', '/<br>');
-    commentHeader.style.padding = '10px';
-    commentHeader.style.border = '1px solid var(--border-subtle)';
-    commentHeader.style.backgroundColor = '#2a2d3e';
-    commentHeader.style.color = '#ffffff';
-    commentHeader.style.width = '35%';
-    
-    const balanceHeader = document.createElement('th');
-    balanceHeader.style.padding = '10px';
-    balanceHeader.style.border = '1px solid var(--border-subtle)';
-    balanceHeader.style.backgroundColor = '#2a2d3e';
-    balanceHeader.style.color = '#ffffff';
-    balanceHeader.style.width = '20%';
-    balanceHeader.style.textAlign = 'center';
+    table.style.cssText = 'width: 100%; border-collapse: collapse; margin-bottom: 15px;';
+    const headerRow = table.createTHead().insertRow();
+    for (const { text = '', node, width, centered, className: headerClass } of headers) {
+        const th = document.createElement('th');
+        th.append(node || text);
+        th.style.cssText = `padding: 10px; border: 1px solid var(--border-subtle); background-color: #2a2d3e; color: #ffffff; width: ${width};`;
+        if (centered) th.style.textAlign = 'center';
+        if (headerClass) th.className = headerClass;
+        headerRow.append(th);
+    }
+    const tbody = table.createTBody();
+    const buttons = document.createElement('div');
+    buttons.style.cssText = 'display: flex; gap: 10px;';
+    container.append(table, buttons);
 
-    const balanceHeaderInner = document.createElement('div');
-    balanceHeaderInner.style.cssText = 'display:flex; align-items:center; justify-content:center; gap:6px;';
+    const update = () => { table.style.display = tbody.rows.length ? 'table' : 'none'; };
+    // Called when a row removes itself.
+    container._updateTableVisibility = update;
+    return { container, tbody, buttons, update };
+}
 
-    const balanceHeaderLabel = document.createElement('span');
-    balanceHeaderLabel.textContent = window.translations?.wallet_table_balance || 'Balance (BTC)';
+/** A heading that may break after its slash, as in "Comment/Label". */
+function _breakableHeading(text) {
+    const [before, ...after] = text.split('/');
+    const node = document.createDocumentFragment();
+    node.append(before);
+    if (after.length) node.append('/', document.createElement('br'), after.join('/'));
+    return node;
+}
 
-    const balanceVisibilityBtn = document.createElement('button');
-    balanceVisibilityBtn.type = 'button';
-    balanceVisibilityBtn.className = 'wallet-balance-visibility-toggle';
-    balanceVisibilityBtn.style.cssText = 'background:none; border:none; padding:2px; margin:0; cursor:pointer; display:flex; align-items:center; border-radius:4px;';
-    const balanceVisibilityIcon = _createMaskIcon(
+function _tableButton(className, text, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `btn btn-outline-primary ${className}`;
+    button.textContent = text;
+    button.addEventListener('click', (e) => {
+        e.preventDefault();
+        onClick(button);
+    });
+    return button;
+}
+
+/** Ask before addresses are looked up on a Mempool instance of someone else. */
+async function _mayAddAddress() {
+    return !_isPublicMempool() || await _showPrivacyWarning();
+}
+
+/** The balance heading with the button that hides the figures. */
+function _balanceHeading() {
+    const node = document.createElement('div');
+    node.style.cssText = 'display:flex; align-items:center; justify-content:center; gap:6px;';
+
+    const label = document.createElement('span');
+    label.textContent = window.translations?.wallet_table_balance || 'Balance (BTC)';
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'wallet-balance-visibility-toggle';
+    button.style.cssText = 'background:none; border:none; padding:2px; margin:0; cursor:pointer; display:flex; align-items:center; border-radius:4px;';
+    const icon = _createMaskIcon(
         window._walletBalancesHidden ? '/static/icons/visibility_off.svg' : '/static/icons/visibility.svg'
     );
-    balanceVisibilityIcon.title = window._walletBalancesHidden
+    icon.title = window._walletBalancesHidden
         ? (window.translations?.show_balances || 'Show balances')
         : (window.translations?.hide_balances || 'Hide balances');
-    balanceVisibilityBtn.appendChild(balanceVisibilityIcon);
-    balanceVisibilityBtn.addEventListener('click', () => _toggleWalletBalanceVisibility(balanceVisibilityIcon));
+    button.appendChild(icon);
+    button.addEventListener('click', () => _toggleWalletBalanceVisibility(icon));
 
-    balanceHeaderInner.appendChild(balanceHeaderLabel);
-    balanceHeaderInner.appendChild(balanceVisibilityBtn);
-    balanceHeader.appendChild(balanceHeaderInner);
+    node.appendChild(label);
+    node.appendChild(button);
+    return node;
+}
 
-    const actionsHeader = document.createElement('th');
-    actionsHeader.textContent = '';
-    actionsHeader.style.padding = '10px';
-    actionsHeader.style.border = '1px solid var(--border-subtle)';
-    actionsHeader.style.backgroundColor = '#2a2d3e';
-    actionsHeader.style.color = '#ffffff';
-    actionsHeader.style.width = '10%';
-    
-    headerRow.appendChild(addressHeader);
-    headerRow.appendChild(commentHeader);
-    headerRow.appendChild(balanceHeader);
-    headerRow.appendChild(actionsHeader);
-    thead.appendChild(headerRow);
-    table.appendChild(thead);
-    
-    const tbody = document.createElement('tbody');
-    table.appendChild(tbody);
-    
+function createWalletTableInput(values) {
+    const t = window.translations || {};
+    const { container, tbody, buttons, update } = _addressTable('wallet-table-container', [
+        { text: t.wallet_table_address || 'Address/XPUB/ZPUB', width: '35%' },
+        { node: _breakableHeading(t.wallet_table_comment || 'Comment/Label'), width: '35%' },
+        { node: _balanceHeading(), width: '20%', centered: true },
+        { width: '10%' },
+    ]);
     values.forEach(entry => addWalletTableRow(tbody, entry));
-    
-    function updateTableVisibility() {
-        const hasRows = tbody.querySelectorAll('tr').length > 0;
-        table.style.display = hasRows ? 'table' : 'none';
-    }
-    
-    // Store reference for row removal callback
-    container._updateTableVisibility = updateTableVisibility;
-    
-    updateTableVisibility();
-    
-    container.appendChild(table);
-    
-    const addButton = document.createElement('button');
-    addButton.type = 'button';
-    addButton.className = 'btn btn-outline-primary wallet-add-btn';
-    addButton.textContent = window.translations?.wallet_table_add || 'Add Wallet';
-    
-    addButton.addEventListener('click', async (e) => {
-        e.preventDefault();
-        // Privacy gate: warn when adding wallet addresses with public mempool
-        if (_isPublicMempool()) {
-            const accepted = await _showPrivacyWarning();
-            if (!accepted) return;
-        }
-        addWalletTableRow(tbody, { address: '', comment: '', balance: 0 });
-        updateTableVisibility();
-        container.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    update();
 
-    // Force a fresh scan, keeping the configured keys
-    const rescanButton = document.createElement('button');
-    rescanButton.type = 'button';
-    rescanButton.className = 'btn btn-outline-primary wallet-rescan-btn';
-    rescanButton.textContent = window.translations?.wallet_rescan || 'Re-scan Wallets';
-    rescanButton.title = window.translations?.wallet_rescan_hint
+    const rescan = _tableButton('wallet-rescan-btn', t.wallet_rescan || 'Re-scan Wallets',
+        button => _rescanWallets(tbody, button));
+    rescan.title = t.wallet_rescan_hint
         || 'Ask the network again for every watched address, ignoring what was cached.';
+    buttons.append(
+        _tableButton('wallet-add-btn', t.wallet_table_add || 'Add Wallet', async () => {
+            if (!await _mayAddAddress()) return;
+            addWalletTableRow(tbody, { address: '', comment: '', balance: 0 });
+            update();
+            container.dispatchEvent(new Event('change', { bubbles: true }));
+        }),
+        rescan,
+        _tableButton('wallet-clear-cache-btn', t.clear_wallet_cache || 'Clear Wallet Data',
+            () => _clearWallets(tbody, update)),
+    );
 
-    rescanButton.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const t = window.translations || {};
-        // Only rows holding a key get scanned, so only those get an indicator.
-        const rows = Array.from(tbody.querySelectorAll('tr')).filter(row => {
-            const input = row.querySelector('.wallet-address-input');
-            return input && input.value.trim();
-        });
-        if (!rows.length) return;
-
-        // A scan against an instance that is not the user's own is paced, so
-        // it runs for minutes rather than seconds. Saying so before it starts
-        // is the difference between a slow control and a broken-looking one.
-        if (_isPublicMempool()) {
-            const ok = await showConfirmModal({
-                title: t.wallet_rescan || 'Re-scan Wallets',
-                message: t.wallet_rescan_public_confirm
-                    || 'This Mempool instance is not marked as your own, so every address is '
-                     + 'looked up slowly and spaced apart to keep the set from being read as '
-                     + 'one wallet. A full re-scan will take several minutes. Continue?',
-                confirmText: t.wallet_rescan_start || 'Re-scan',
-                cancelText: t.cancel || 'Cancel'
-            });
-            if (!ok) return;
-        }
-
-        rescanButton.disabled = true;
-        try {
-            const resp = await fetch('/api/wallet/rescan', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            const result = await resp.json().catch(() => ({}));
-            if (resp.ok && result.started) {
-                // The scan reports its own progress per key over the socket.
-                // Marking the rows here covers the gap before the first event,
-                // which against a paced instance is not a short one.
-                rows.forEach(row => {
-                    if (typeof _beginWalletRowScan === 'function') {
-                        _beginWalletRowScan(row);
-                    }
-                });
-                showNotification(t.wallet_rescan_started || 'Re-scan started', 'success');
-            } else if (resp.status === 409) {
-                showNotification(t.wallet_rescan_busy || 'A wallet scan is already running', 'info');
-            } else {
-                showNotification(result.message || t.wallet_rescan_failed || 'Could not start re-scan', 'error');
-            }
-        } catch (err) {
-            showNotification(t.wallet_rescan_failed || 'Could not start re-scan', 'error');
-        } finally {
-            // Re-enabled straight away rather than on completion: the button
-            // only starts a scan, and the backend refuses a second one while
-            // the first is running, so it cannot be used to pile them up.
-            rescanButton.disabled = false;
-        }
-    });
-
-    const clearCacheButton = document.createElement('button');
-    clearCacheButton.type = 'button';
-    clearCacheButton.className = 'btn btn-outline-primary wallet-clear-cache-btn';
-    clearCacheButton.textContent = window.translations?.clear_wallet_cache || 'Clear Wallet Data';
-    clearCacheButton.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const t = window.translations || {};
-        const ok = await showConfirmModal({
-            title: t.clear_wallet_cache || 'Clear Wallet Data',
-            message: t.clear_wallet_cache_confirm || 'This will permanently delete all cached wallet data and remove all configured wallet addresses. Continue?',
-            confirmText: t.delete || 'Delete',
-            cancelText: t.cancel || 'Cancel',
-            danger: true
-        });
-        if (!ok) return;
-        try {
-            const resp = await fetch('/api/clear_wallet_cache', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-            const result = await resp.json();
-            if (result.success) {
-                // Suppress incoming wallet socket updates while clearing
-                window._suppressWalletUpdates = true;
-                try {
-                    tbody.innerHTML = '';
-                    updateTableVisibility();
-                    if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
-                    if (!await postConfig({ wallet_balance_addresses_with_comments: [] })) return;
-                    // Clear again in case a socket event repopulated rows during save
-                    tbody.innerHTML = '';
-                    updateTableVisibility();
-                    // Drop the cached balance too. Removing a single row already
-                    // does this; without it here, clearing *everything* leaves the
-                    // preview showing the last fetched total and its fiat value,
-                    // and nothing corrects it — wallet socket updates are
-                    // suppressed for the next few seconds precisely so they cannot
-                    // repopulate the table.
-                    window._previewData.wallet = null;
-                    if (window._refreshWalletPreview) window._refreshWalletPreview(null);
-                    showNotification(t.clear_wallet_cache_success || 'Wallet data cleared successfully', 'success');
-                    _markClean();
-                } finally {
-                    // Re-enable wallet updates once the backend has settled.
-                    // Released in a finally because the flag silences every
-                    // wallet update there is: a throw above would otherwise
-                    // leave the table and the preview frozen until a reload.
-                    setTimeout(() => { window._suppressWalletUpdates = false; }, 3000);
-                }
-            } else {
-                showNotification(result.message || 'Failed to clear wallet data', 'error');
-            }
-        } catch (err) {
-            showNotification('Failed to clear wallet data', 'error');
-        }
-    });
-
-    const buttonContainer = document.createElement('div');
-    buttonContainer.style.display = 'flex';
-    buttonContainer.style.gap = '10px';
-    buttonContainer.appendChild(addButton);
-    buttonContainer.appendChild(rescanButton);
-    buttonContainer.appendChild(clearCacheButton);
-    container.appendChild(buttonContainer);
-    
     _bindAddressRows(container, () => _readAddressRows(tbody, 'wallet').map(
         entry => ({ ...entry, type: detectAddressType(entry.address) })));
-
     _appendPublicInstanceNote(container);
-
     return container;
+}
+
+/** Scan again, keeping the configured keys. */
+async function _rescanWallets(tbody, rescanButton) {
+    const t = window.translations || {};
+    // Only rows holding a key get scanned, so only those get an indicator.
+    const rows = Array.from(tbody.querySelectorAll('tr')).filter(row => {
+        const input = row.querySelector('.wallet-address-input');
+        return input && input.value.trim();
+    });
+    if (!rows.length) return;
+
+    // A scan against an instance that is not the user's own is paced, so
+    // it runs for minutes rather than seconds. Saying so before it starts
+    // is the difference between a slow control and a broken-looking one.
+    if (_isPublicMempool()) {
+        const ok = await showConfirmModal({
+            title: t.wallet_rescan || 'Re-scan Wallets',
+            message: t.wallet_rescan_public_confirm
+                || 'This Mempool instance is not marked as your own, so every address is '
+                 + 'looked up slowly and spaced apart to keep the set from being read as '
+                 + 'one wallet. A full re-scan will take several minutes. Continue?',
+            confirmText: t.wallet_rescan_start || 'Re-scan',
+            cancelText: t.cancel || 'Cancel'
+        });
+        if (!ok) return;
+    }
+
+    rescanButton.disabled = true;
+    try {
+        const resp = await fetch('/api/wallet/rescan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const result = await resp.json().catch(() => ({}));
+        if (resp.ok && result.started) {
+            // The scan reports its own progress per key over the socket.
+            // Marking the rows here covers the gap before the first event,
+            // which against a paced instance is not a short one.
+            rows.forEach(row => {
+                if (typeof _beginWalletRowScan === 'function') {
+                    _beginWalletRowScan(row);
+                }
+            });
+            showNotification(t.wallet_rescan_started || 'Re-scan started', 'success');
+        } else if (resp.status === 409) {
+            showNotification(t.wallet_rescan_busy || 'A wallet scan is already running', 'info');
+        } else {
+            showNotification(result.message || t.wallet_rescan_failed || 'Could not start re-scan', 'error');
+        }
+    } catch {
+        showNotification(t.wallet_rescan_failed || 'Could not start re-scan', 'error');
+    } finally {
+        // Re-enabled straight away rather than on completion: the button
+        // only starts a scan, and the backend refuses a second one while
+        // the first is running, so it cannot be used to pile them up.
+        rescanButton.disabled = false;
+    }
+}
+
+async function _clearWallets(tbody, updateTableVisibility) {
+    const t = window.translations || {};
+    const ok = await showConfirmModal({
+        title: t.clear_wallet_cache || 'Clear Wallet Data',
+        message: t.clear_wallet_cache_confirm || 'This will permanently delete all cached wallet data and remove all configured wallet addresses. Continue?',
+        confirmText: t.delete || 'Delete',
+        cancelText: t.cancel || 'Cancel',
+        danger: true
+    });
+    if (!ok) return;
+    try {
+        const resp = await fetch('/api/clear_wallet_cache', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+        const result = await resp.json();
+        if (result.success) {
+            // Suppress incoming wallet socket updates while clearing
+            window._suppressWalletUpdates = true;
+            try {
+                tbody.innerHTML = '';
+                updateTableVisibility();
+                if (currentConfig) currentConfig.wallet_balance_addresses_with_comments = [];
+                if (!await postConfig({ wallet_balance_addresses_with_comments: [] })) return;
+                // Clear again in case a socket event repopulated rows during save
+                tbody.innerHTML = '';
+                updateTableVisibility();
+                // Drop the cached balance too. Removing a single row already
+                // does this; without it here, clearing *everything* leaves the
+                // preview showing the last fetched total and its fiat value,
+                // and nothing corrects it — wallet socket updates are
+                // suppressed for the next few seconds precisely so they cannot
+                // repopulate the table.
+                window._previewData.wallet = null;
+                if (window._refreshWalletPreview) window._refreshWalletPreview(null);
+                showNotification(t.clear_wallet_cache_success || 'Wallet data cleared successfully', 'success');
+                _markClean();
+            } finally {
+                // Re-enable wallet updates once the backend has settled.
+                // Released in a finally because the flag silences every
+                // wallet update there is: a throw above would otherwise
+                // leave the table and the preview frozen until a reload.
+                setTimeout(() => { window._suppressWalletUpdates = false; }, 3000);
+            }
+        } else {
+            showNotification(result.message || 'Failed to clear wallet data', 'error');
+        }
+    } catch {
+        showNotification('Failed to clear wallet data', 'error');
+    }
 }
 
 function addWalletTableRow(tbody, entry) {
@@ -2192,7 +1828,7 @@ function addWalletTableRow(tbody, entry) {
 
 function detectAddressType(address) {
     if (!address) return 'address';
-    
+
     const trimmed = address.trim();
     if (trimmed.startsWith('xpub')) return 'xpub';
     if (trimmed.startsWith('zpub')) return 'zpub';
@@ -2200,113 +1836,25 @@ function detectAddressType(address) {
     return 'address';
 }
 
-function createBitaxeTableInput(values, field) {
-    const container = document.createElement('div');
-    container.className = 'bitaxe-table-container';
-    
-    const table = document.createElement('table');
-    table.className = 'wallet-table'; // Reuse wallet table styling
-    table.style.width = '100%';
-    table.style.borderCollapse = 'collapse';
-    table.style.marginBottom = '15px';
-    
-    const thead = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    
-    const addressHeader = document.createElement('th');
-    addressHeader.textContent = window.translations?.bitaxe_table_address || 'IP Address';
-    addressHeader.style.padding = '10px';
-    addressHeader.style.border = '1px solid var(--border-subtle)';
-    addressHeader.style.backgroundColor = '#2a2d3e';
-    addressHeader.style.color = '#ffffff';
-    addressHeader.style.width = '28%';
-
-    const linkHeader = document.createElement('th');
-    linkHeader.textContent = '';
-    linkHeader.style.padding = '10px';
-    linkHeader.style.border = '1px solid var(--border-subtle)';
-    linkHeader.style.backgroundColor = '#2a2d3e';
-    linkHeader.style.width = '4%';
-
-    const commentHeader = document.createElement('th');
-    commentHeader.innerHTML = (window.translations?.bitaxe_table_comment || 'Comment/Label').replace('/', '/<br>');
-    commentHeader.style.padding = '10px';
-    commentHeader.style.border = '1px solid var(--border-subtle)';
-    commentHeader.style.backgroundColor = '#2a2d3e';
-    commentHeader.style.color = '#ffffff';
-    commentHeader.style.width = '22%';
-
-    const hashrateHeader = document.createElement('th');
-    hashrateHeader.className = 'bitaxe-hashrate-header';
-    hashrateHeader.textContent = window.translations?.bitaxe_table_hashrate || 'Hashrate';
-    hashrateHeader.style.padding = '10px';
-    hashrateHeader.style.border = '1px solid var(--border-subtle)';
-    hashrateHeader.style.backgroundColor = '#2a2d3e';
-    hashrateHeader.style.color = '#ffffff';
-    hashrateHeader.style.width = '20%';
-    hashrateHeader.style.textAlign = 'center';
-
-    const bestDiffHeader = document.createElement('th');
-    bestDiffHeader.textContent = window.translations?.bitaxe_table_best_diff || 'Best Difficulty';
-    bestDiffHeader.style.padding = '10px';
-    bestDiffHeader.style.border = '1px solid var(--border-subtle)';
-    bestDiffHeader.style.backgroundColor = '#2a2d3e';
-    bestDiffHeader.style.color = '#ffffff';
-    bestDiffHeader.style.width = '18%';
-    bestDiffHeader.style.textAlign = 'center';
-
-    const actionsHeader = document.createElement('th');
-    actionsHeader.textContent = '';
-    actionsHeader.style.padding = '10px';
-    actionsHeader.style.border = '1px solid var(--border-subtle)';
-    actionsHeader.style.backgroundColor = '#2a2d3e';
-    actionsHeader.style.color = '#ffffff';
-    actionsHeader.style.width = '8%';
-
-    headerRow.appendChild(addressHeader);
-    headerRow.appendChild(linkHeader);
-    headerRow.appendChild(commentHeader);
-    headerRow.appendChild(hashrateHeader);
-    headerRow.appendChild(bestDiffHeader);
-    headerRow.appendChild(actionsHeader);
-    thead.appendChild(headerRow);
-    table.appendChild(thead);
-    
-    const tbody = document.createElement('tbody');
-    table.appendChild(tbody);
-    
+function createBitaxeTableInput(values) {
+    const t = window.translations || {};
+    const { container, tbody, buttons, update } = _addressTable('bitaxe-table-container', [
+        { text: t.bitaxe_table_address || 'IP Address', width: '28%' },
+        { width: '4%' },
+        { node: _breakableHeading(t.bitaxe_table_comment || 'Comment/Label'), width: '22%' },
+        { text: t.bitaxe_table_hashrate || 'Hashrate', width: '20%', centered: true,
+          className: 'bitaxe-hashrate-header' },
+        { text: t.bitaxe_table_best_diff || 'Best Difficulty', width: '18%', centered: true },
+        { width: '8%' },
+    ]);
     values.forEach(entry => addBitaxeTableRow(tbody, entry));
-    
-    function updateTableVisibility() {
-        const hasRows = tbody.querySelectorAll('tr').length > 0;
-        table.style.display = hasRows ? 'table' : 'none';
-    }
-    
-    // Store reference for row removal callback
-    container._updateTableVisibility = updateTableVisibility;
-    
-    updateTableVisibility();
-    
-    container.appendChild(table);
-    
-    const addButton = document.createElement('button');
-    addButton.type = 'button';
-    addButton.className = 'btn btn-outline-primary bitaxe-add-btn';
-    addButton.textContent = window.translations?.bitaxe_table_add || 'Add Miner';
-    
-    addButton.addEventListener('click', (e) => {
-        e.preventDefault();
+    update();
+    buttons.append(_tableButton('bitaxe-add-btn', t.bitaxe_table_add || 'Add Miner', () => {
         addBitaxeTableRow(tbody, { address: '', comment: '' });
-        updateTableVisibility();
+        update();
         container.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    
-    const buttonContainer = document.createElement('div');
-    buttonContainer.appendChild(addButton);
-    container.appendChild(buttonContainer);
-    
+    }));
     _bindAddressRows(container, () => _readAddressRows(tbody, 'bitaxe'));
-
     return container;
 }
 
@@ -2375,128 +1923,46 @@ function addBitaxeTableRow(tbody, entry) {
     tbody.appendChild(row);
 }
 
-function createBlockRewardTableInput(values, field) {
-    const container = document.createElement('div');
-    container.className = 'block-reward-table-container';
-    
-    const table = document.createElement('table');
-    table.className = 'wallet-table'; // Reuse wallet table styling
-    table.style.width = '100%';
-    table.style.borderCollapse = 'collapse';
-    table.style.marginBottom = '15px';
-    
-    const thead = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    
-    const addressHeader = document.createElement('th');
-    addressHeader.textContent = window.translations?.block_reward_table_address || 'BTC Address';
-    addressHeader.style.padding = '10px';
-    addressHeader.style.border = '1px solid var(--border-subtle)';
-    addressHeader.style.backgroundColor = '#2a2d3e';
-    addressHeader.style.color = '#ffffff';
-    addressHeader.style.width = '40%';
-    
-    const commentHeader = document.createElement('th');
-    commentHeader.innerHTML = (window.translations?.block_reward_table_comment || 'Comment/Label').replace('/', '/<br>');
-    commentHeader.style.padding = '10px';
-    commentHeader.style.border = '1px solid var(--border-subtle)';
-    commentHeader.style.backgroundColor = '#2a2d3e';
-    commentHeader.style.color = '#ffffff';
-    commentHeader.style.width = '30%';
-    
-    const foundBlocksHeader = document.createElement('th');
-    foundBlocksHeader.textContent = window.translations?.block_reward_table_found_blocks || 'Found Blocks';
-    foundBlocksHeader.style.padding = '10px';
-    foundBlocksHeader.style.border = '1px solid var(--border-subtle)';
-    foundBlocksHeader.style.backgroundColor = '#2a2d3e';
-    foundBlocksHeader.style.color = '#ffffff';
-    foundBlocksHeader.style.width = '20%';
-    foundBlocksHeader.style.textAlign = 'center';
-    
-    const actionsHeader = document.createElement('th');
-    actionsHeader.textContent = '';
-    actionsHeader.style.padding = '10px';
-    actionsHeader.style.border = '1px solid var(--border-subtle)';
-    actionsHeader.style.backgroundColor = '#2a2d3e';
-    actionsHeader.style.color = '#ffffff';
-    actionsHeader.style.width = '10%';
-    
-    headerRow.appendChild(addressHeader);
-    headerRow.appendChild(commentHeader);
-    headerRow.appendChild(foundBlocksHeader);
-    headerRow.appendChild(actionsHeader);
-    thead.appendChild(headerRow);
-    
-    const tbody = document.createElement('tbody');
-    
-    values.forEach(entry => {
-        addBlockRewardTableRow(tbody, entry);
-    });
-    
-    function updateTableVisibility() {
-        const hasRows = tbody.querySelectorAll('tr').length > 0;
-        table.style.display = hasRows ? 'table' : 'none';
-    }
-    
-    // Store reference for row removal callback
-    container._updateTableVisibility = updateTableVisibility;
-    
-    updateTableVisibility();
-    
-    table.appendChild(thead);
-    table.appendChild(tbody);
-    
-    const addButton = document.createElement('button');
-    addButton.type = 'button';
-    addButton.className = 'btn btn-outline-success block-reward-add-btn';
-    addButton.textContent = window.translations?.block_reward_table_add || 'Add Address';
-    addButton.style.marginRight = '10px';
-
-    addButton.addEventListener('click', async () => {
-        // Privacy gate: warn when adding addresses with public mempool
-        if (_isPublicMempool()) {
-            const accepted = await _showPrivacyWarning();
-            if (!accepted) return;
-        }
-        addBlockRewardTableRow(tbody, { address: '', comment: '' });
-        updateTableVisibility();
-    });
-    
-    const clearRewardButton = document.createElement('button');
-    clearRewardButton.type = 'button';
-    clearRewardButton.className = 'btn btn-outline-primary wallet-clear-cache-btn';
-    clearRewardButton.textContent = window.translations?.clear_block_reward_data || 'Clear Block Reward Data';
-    clearRewardButton.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const t = window.translations || {};
-        const ok = await showConfirmModal({
-            title: t.clear_block_reward_data || 'Clear Block Reward Data',
-            message: t.clear_block_reward_data_confirm || 'This will remove all configured block reward monitoring addresses. Continue?',
-            confirmText: t.delete || 'Delete',
-            cancelText: t.cancel || 'Cancel',
-            danger: true
-        });
-        if (!ok) return;
-        tbody.innerHTML = '';
-        updateTableVisibility();
-        if (currentConfig) currentConfig.block_reward_addresses_table = [];
-        if (!await postConfig({ block_reward_addresses_table: [] })) return;
-        showNotification(t.clear_block_reward_data_success || 'Block reward data cleared successfully', 'success');
-        _markClean();
-    });
-
-    container.appendChild(table);
-    const buttonContainer = document.createElement('div');
-    buttonContainer.style.display = 'flex';
-    buttonContainer.style.gap = '10px';
-    buttonContainer.appendChild(addButton);
-    buttonContainer.appendChild(clearRewardButton);
-    container.appendChild(buttonContainer);
-
+function createBlockRewardTableInput(values) {
+    const t = window.translations || {};
+    const { container, tbody, buttons, update } = _addressTable('block-reward-table-container', [
+        { text: t.block_reward_table_address || 'BTC Address', width: '40%' },
+        { node: _breakableHeading(t.block_reward_table_comment || 'Comment/Label'), width: '30%' },
+        { text: t.block_reward_table_found_blocks || 'Found Blocks', width: '20%', centered: true },
+        { width: '10%' },
+    ]);
+    values.forEach(entry => addBlockRewardTableRow(tbody, entry));
+    update();
+    buttons.append(
+        _tableButton('block-reward-add-btn', t.block_reward_table_add || 'Add Address', async () => {
+            if (!await _mayAddAddress()) return;
+            addBlockRewardTableRow(tbody, { address: '', comment: '' });
+            update();
+        }),
+        _tableButton('wallet-clear-cache-btn', t.clear_block_reward_data || 'Clear Block Reward Data',
+            () => _clearBlockRewards(tbody, update)),
+    );
     _bindAddressRows(container, () => _readAddressRows(tbody, 'block-reward').map(
         ({ address, comment }) => ({ address, comment: comment || 'Block Reward Address' })));
-
     return container;
+}
+
+async function _clearBlockRewards(tbody, updateTableVisibility) {
+    const t = window.translations || {};
+    const ok = await showConfirmModal({
+        title: t.clear_block_reward_data || 'Clear Block Reward Data',
+        message: t.clear_block_reward_data_confirm || 'This will remove all configured block reward monitoring addresses. Continue?',
+        confirmText: t.delete || 'Delete',
+        cancelText: t.cancel || 'Cancel',
+        danger: true
+    });
+    if (!ok) return;
+    tbody.replaceChildren();
+    updateTableVisibility();
+    currentConfig.block_reward_addresses_table = [];
+    if (!await postConfig({ block_reward_addresses_table: [] })) return;
+    showNotification(t.clear_block_reward_data_success || 'Block reward data cleared successfully', 'success');
+    _markClean();
 }
 
 function addBlockRewardTableRow(tbody, entry) {
@@ -2591,118 +2057,3 @@ async function fetchBitaxeMinerInfo(ip, bestDiffCell, hashrateCell) {
         show('Error', 'Error', '#ff6b6b');
     }
 }
-
-function createMemeManagementInterface(field) {
-    const container = document.createElement('div');
-    container.className = 'meme-management-container';
-    
-    const uploadSection = document.createElement('div');
-    uploadSection.className = 'form-group';
-    uploadSection.style.marginBottom = '30px';
-    
-    const uploadLabel = document.createElement('label');
-    uploadLabel.className = 'form-label';
-    uploadLabel.textContent = window.translations?.upload_new_meme || 'Upload New Meme';
-    uploadSection.appendChild(uploadLabel);
-    
-    const uploadArea = document.createElement('div');
-    uploadArea.className = 'upload-area';
-    uploadArea.id = 'upload-area';
-    uploadArea.innerHTML = `
-        <input type="file" id="file-input" accept="image/*" multiple style="display: none;">
-        <div class="upload-placeholder">
-            <img src="/static/icons/add_meme.svg" alt="Add Meme" class="upload-icon" style="width: 2rem; height: 2rem; margin-bottom: 10px;" />
-            <p>${window.translations?.upload_placeholder || 'Click to select image(s) or drag & drop'}</p>
-            <p style="font-size: 0.8rem; color: var(--accent);">${window.translations?.upload_formats || 'Supported: PNG, JPG, JPEG, GIF, WebP (Multiple files allowed)'}</p>
-        </div>
-    `;
-    
-    const uploadProgress = document.createElement('div');
-    uploadProgress.id = 'upload-progress';
-    uploadProgress.style.display = 'none';
-    uploadProgress.style.marginTop = '10px';
-    uploadProgress.innerHTML = `
-        <div style="background: var(--bg-input); border-radius: 10px; overflow: hidden;">
-            <div id="progress-bar" style="height: 8px; background: #F7931A; width: 100%; transform: scaleX(0); transform-origin: left; transition: transform 0.3s;"></div>
-        </div>
-        <p id="upload-status" style="margin-top: 5px; font-size: 0.9rem;"></p>
-    `;
-    
-    uploadSection.appendChild(uploadArea);
-    uploadSection.appendChild(uploadProgress);
-    
-    const memesSection = document.createElement('div');
-    memesSection.className = 'form-group';
-    
-    const memesLabel = document.createElement('label');
-    memesLabel.className = 'form-label';
-    memesLabel.innerHTML = `${window.translations?.current_memes || 'Current Memes'} <span id="meme-image-count" style="color: var(--text-secondary); font-weight: 400;"></span>`;
-    memesSection.appendChild(memesLabel);
-
-    const searchInput = document.createElement('input');
-    searchInput.type = 'text';
-    searchInput.className = 'form-input';
-    searchInput.id = 'meme-search-input';
-    searchInput.placeholder = window.translations?.search_memes || 'Search by tag or filename...';
-    searchInput.style.cssText = 'margin-bottom: 10px; font-size: 0.85rem;';
-    let memeSearchTimeout = null;
-    searchInput.addEventListener('input', () => {
-        clearTimeout(memeSearchTimeout);
-        memeSearchTimeout = setTimeout(() => {
-            const term = searchInput.value.trim();
-            loadMemes(term);
-        }, 350);
-    });
-    memesSection.appendChild(searchInput);
-
-    // Untagged memes are invisible to holiday and tag matching - they appear in
-    // the ordinary rotation and nowhere else. This is how you find them in a
-    // library of thousands in order to tag them by hand.
-    const untaggedRow = document.createElement('label');
-    untaggedRow.className = 'meme-untagged-filter';
-
-    const untaggedBox = document.createElement('input');
-    untaggedBox.type = 'checkbox';
-    untaggedBox.id = 'meme-untagged-only';
-    untaggedBox.checked = window.memeUntaggedOnly === true;
-    untaggedBox.addEventListener('change', () => {
-        window.memeUntaggedOnly = untaggedBox.checked;
-        loadMemes(searchInput.value.trim());
-    });
-
-    const untaggedText = document.createElement('span');
-    untaggedText.textContent = window.translations?.memes_untagged_only
-        || 'Only memes without tags';
-
-    untaggedRow.append(untaggedBox, untaggedText);
-    memesSection.appendChild(untaggedRow);
-    
-    const memesList = document.createElement('div');
-    memesList.id = 'memes-list';
-    memesList.style.display = 'grid';
-    memesList.style.gridTemplateColumns = 'repeat(auto-fill, minmax(100px, 1fr))';
-    memesList.style.gap = '10px';
-    memesList.style.marginTop = '10px';
-
-    // Wrap in scrollable container so user can scroll past the section
-    const memesScrollContainer = document.createElement('div');
-    memesScrollContainer.className = 'memes-scroll-container';
-    memesScrollContainer.appendChild(memesList);
-    memesSection.appendChild(memesScrollContainer);
-
-    container.appendChild(uploadSection);
-    container.appendChild(memesSection);
-
-    // Initialize the meme management functionality
-    setTimeout(() => {
-        setupModals();
-        setupUpload();
-        loadMemes();
-    }, 100);
-    
-    // Return a dummy getValue function since this isn't a form input
-    container.getValue = () => null;
-    
-    return container;
-}
-

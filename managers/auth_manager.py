@@ -15,12 +15,12 @@ import logging
 import threading
 from functools import wraps
 from collections import defaultdict, deque
-from typing import Tuple
 from flask import request, jsonify, session, make_response, has_request_context
 from flask.sessions import SecureCookieSessionInterface
 from managers.secure_password_manager import SecurePasswordManager
 from utils.atomic_io import atomic_write_json
 from utils.security_config import SecurityConfig
+import contextlib
 
 
 # Sessions are Flask signed cookies: the contents travel with the client and
@@ -51,49 +51,49 @@ logger = logging.getLogger(__name__)
 
 class RateLimiter:
     """Rate limiter to prevent request flooding."""
-    
+
     def __init__(self):
         """Initialize rate limiter with IP tracking."""
         self.requests = defaultdict(deque)
-        
+
     def is_allowed(self, ip: str, max_requests: int, window: int) -> bool:
         """
         Check if request from IP is allowed based on rate limits.
-        
+
         Args:
             ip (str): Client IP address
             max_requests (int): Maximum requests allowed
             window (int): Time window in seconds
-            
+
         Returns:
             bool: True if request is allowed, False if rate limited
         """
         now = time.time()
-        
+
         # Clean old requests outside the window
         while self.requests[ip] and self.requests[ip][0] < now - window:
             self.requests[ip].popleft()
-        
+
         if len(self.requests[ip]) < max_requests:
             self.requests[ip].append(now)
             return True
-        
+
         return False
-    
+
     def get_reset_time(self, ip: str, window: int) -> int:
         """
         Get time until rate limit resets for IP.
-        
+
         Args:
             ip (str): Client IP address
             window (int): Time window in seconds
-            
+
         Returns:
             int: Seconds until rate limit resets
         """
         if not self.requests[ip]:
             return 0
-        
+
         oldest_request = self.requests[ip][0]
         return max(0, int(window - (time.time() - oldest_request)))
 
@@ -105,7 +105,7 @@ def _kernel_boot_id():
     which is exactly the line the login lockout has to draw.
     """
     try:
-        with open('/proc/sys/kernel/random/boot_id', 'r') as f:
+        with open('/proc/sys/kernel/random/boot_id') as f:
             return f.read().strip() or None
     except (OSError, ValueError):
         return None
@@ -128,7 +128,7 @@ class LoginAttemptStore:
 
     def _read(self) -> dict:
         try:
-            with open(self.path, 'r', encoding='utf-8') as f:
+            with open(self.path, encoding='utf-8') as f:
                 data = json.load(f)
         except (OSError, ValueError):
             return {'failures': 0}
@@ -169,15 +169,12 @@ class LoginAttemptStore:
     def reset(self) -> None:
         """Called on a successful login: the run of failures is over."""
         with self._lock:
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(self.path)
-            except OSError:
-                pass
 
     def is_locked(self) -> bool:
         """Locked, unless the wait has run out - then the slate is wiped."""
-        limit = SecurityConfig.LOGIN_LOCKOUT_ATTEMPTS
-        if not limit:
+        if not (limit := SecurityConfig.LOGIN_LOCKOUT_ATTEMPTS):
             return False
         with self._lock:
             data = self._read()
@@ -185,10 +182,8 @@ class LoginAttemptStore:
                 return False
             locked_at = float(data.get('locked_at') or 0)
             if locked_at and time.time() - locked_at >= SecurityConfig.LOGIN_LOCKOUT_SECONDS:
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(self.path)
-                except OSError:
-                    pass
                 logger.info("Login lockout expired - attempts allowed again")
                 return False
             return True
@@ -205,11 +200,11 @@ class LoginAttemptStore:
 
 class AuthManager:
     """Manages admin authentication and sessions with secure Argon2 password hashing."""
-    
+
     def __init__(self, config_manager):
         """
         Initialize authentication manager with secure password manager.
-        
+
         Args:
             config_manager: ConfigManager instance for accessing configuration
         """
@@ -217,11 +212,11 @@ class AuthManager:
         self.config = config_manager.config  # Keep backward compatibility
         self.login_attempts = LoginAttemptStore()
         self.rate_limiter = RateLimiter()
-        
+
         self.password_manager = SecurePasswordManager(config_manager)
-        
+
         self._initialize_password_security()
-        
+
     def _initialize_password_security(self):
         """
         Initialize password security system.
@@ -239,38 +234,38 @@ class AuthManager:
             if not self.password_manager.is_password_set():
                 logger.info("No admin password configured - starting first-time setup")
                 setup_success = self.password_manager.setup_first_time_password()
-                
+
                 if not setup_success:
                     logger.error("First-time password setup failed")
                     return False
-                    
+
             logger.info("Password security system initialized successfully")
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to initialize password security: {e}")
             return False
-        
+
     def hash_password(self, password: str) -> str:
         """
         Hash password using secure Argon2 algorithm.
-        
+
         Args:
             password (str): Plain text password
-            
+
         Returns:
             str: Argon2 hashed password
         """
         return self.password_manager.hash_password(password)
-    
+
     def verify_credentials(self, username: str, password: str) -> bool:
         """
         Verify admin credentials using secure password verification.
-        
+
         Args:
             username (str): Username to verify
             password (str): Password to verify
-            
+
         Returns:
             bool: True if credentials are valid
         """
@@ -279,43 +274,41 @@ class AuthManager:
         except Exception as e:
             logger.error(f"Credential verification failed: {e}")
             return False
-    
+
     def is_authenticated(self) -> bool:
         """
         Check if current session is authenticated and not expired.
-        
+
         Returns:
             bool: True if session is authenticated and valid
         """
-        authenticated = session.get('authenticated', False)
-        if not authenticated:
+        if not session.get('authenticated', False):
             logger.debug("Session check failed: not authenticated")
             return False
 
         # The cookie is signed, so its contents are genuine - but genuine is
         # not the same as current. A session the server has revoked, or one
         # issued before this store existed, carries an id that is not on file.
-        sid = session.get('sid')
-        if not sid or sid not in self._load_session_ids():
+        if not (sid := session.get('sid')) or sid not in self._load_session_ids():
             logger.info("Session check failed: session id has been revoked")
             session.clear()
             return False
-        
+
         login_time = session.get('login_time', 0)
         session_timeout = SecurityConfig.SESSION_TIMEOUT
         current_time = time.time()
         elapsed_time = current_time - login_time
-        
+
         logger.debug(f"Session check: login_time={login_time}, current_time={current_time}, elapsed={elapsed_time}, timeout={session_timeout}")
-        
+
         if elapsed_time > session_timeout:
             logger.info(f"Session expired: {elapsed_time} seconds > {session_timeout} seconds timeout")
             session.clear()
             return False
-        
+
         logger.debug(f"Session valid: {session_timeout - elapsed_time} seconds remaining")
         return True
-    
+
     # ── Server-side session ids ────────────────────────────────────────
     # Read on demand rather than cached in the instance: the file is small,
     # reads are cheap next to the request they authorise, and re-reading means
@@ -368,7 +361,7 @@ class AuthManager:
         """
         Refresh the current session by updating the login time.
         Only works if session is currently authenticated.
-        
+
         Returns:
             bool: True if session was refreshed, False if not authenticated
         """
@@ -376,11 +369,11 @@ class AuthManager:
             session['login_time'] = time.time()
             return True
         return False
-    
+
     def get_session_info(self) -> dict:
         """
         Get information about the current session.
-        
+
         Returns:
             dict: Session information including time remaining
         """
@@ -390,14 +383,14 @@ class AuthManager:
                 'time_remaining': 0,
                 'expires_at': 0
             }
-        
+
         login_time = session.get('login_time', 0)
         session_timeout = SecurityConfig.SESSION_TIMEOUT
         current_time = time.time()
         elapsed_time = current_time - login_time
         time_remaining = max(0, session_timeout - elapsed_time)
         expires_at = login_time + session_timeout
-        
+
         return {
             'authenticated': True,
             'time_remaining': int(time_remaining),
@@ -405,35 +398,32 @@ class AuthManager:
             'elapsed_time': int(elapsed_time),
             'session_timeout': session_timeout
         }
-    
+
     def login(self, username: str, password: str) -> bool:
         """
         Authenticate user and create session.
-        
+
         Args:
             username (str): Username
             password (str): Password
-            
+
         Returns:
             bool: True if login successful
         """
         if self.verify_credentials(username, password):
             self.login_attempts.reset()
-            session['authenticated'] = True
-            session['username'] = username
-            session['login_time'] = time.time()
-            session['sid'] = self._issue_session_id()
+            session.update(authenticated=True, username=username, login_time=time.time(),
+                           sid=self._issue_session_id())
             session.permanent = True
             return True
 
         failures = self.login_attempts.record_failure()
-        limit = SecurityConfig.LOGIN_LOCKOUT_ATTEMPTS
-        if limit and failures >= limit:
+        if (limit := SecurityConfig.LOGIN_LOCKOUT_ATTEMPTS) and failures >= limit:
             logger.warning(
                 f"Login locked after {failures} failed attempts since boot - "
                 "power-cycle the device to clear it")
         return False
-    
+
     def logout(self):
         """Log out: revoke the session server-side, then clear the cookie.
 
@@ -443,7 +433,7 @@ class AuthManager:
         """
         self._revoke_session_id(session.get('sid'))
         session.clear()
-    
+
     def lockout_message(self, hours: int) -> str:
         """The refusal, in the language the device is set to.
 
@@ -457,10 +447,9 @@ class AuthManager:
         # where the translations module itself could not be imported, which
         # would mean the app is in no state to be logged into anyway.
         try:
-            from utils.translations import translations
+            from utils.translations import translations, translations_for
             lang = (self.config_manager.get('language', 'en') or 'en').lower()
-            table = translations.get(lang) or translations['en']
-            template = table.get('login_locked') or translations['en']['login_locked']
+            template = translations_for(lang).get('login_locked') or translations['en']['login_locked']
         except Exception:
             template = ('Too many failed login attempts. The device stays locked '
                         'for {hours} h, or unlocks straight away if you '
@@ -470,22 +459,22 @@ class AuthManager:
         except (KeyError, IndexError):
             return template
 
-    def check_rate_limit(self, ip: str) -> Tuple[bool, int]:
+    def check_rate_limit(self, ip: str) -> tuple[bool, int]:
         """
         Check if request is within rate limits.
-        
+
         Args:
             ip (str): Client IP address
-            
+
         Returns:
             Tuple[bool, int]: (allowed, reset_time)
         """
         max_requests = SecurityConfig.RATE_LIMIT_REQUESTS
         window = SecurityConfig.RATE_LIMIT_WINDOW
-        
+
         allowed = self.rate_limiter.is_allowed(ip, max_requests, window)
         reset_time = self.rate_limiter.get_reset_time(ip, window)
-        
+
         return allowed, reset_time
 
 
@@ -493,7 +482,7 @@ def require_auth(auth_manager: AuthManager):
     """
     Decorator to require authentication for routes.
     Automatically refreshes session on authenticated activity.
-    
+
     Args:
         auth_manager (AuthManager): Authentication manager instance
     """
@@ -505,9 +494,9 @@ def require_auth(auth_manager: AuthManager):
                     'error': 'Authentication required',
                     'message': 'Please login to access this resource'
                 }), 401
-            
+
             auth_manager.refresh_session()
-            
+
             # If authenticated, skip rate limiting for API requests
             # (Rate limiting still applies to login attempts via separate decorator)
             return f(*args, **kwargs)
@@ -520,7 +509,7 @@ def require_web_auth(auth_manager: AuthManager):
     Decorator to require authentication for web page routes.
     Redirects to login page instead of returning JSON error.
     Automatically refreshes session on authenticated activity.
-    
+
     Args:
         auth_manager (AuthManager): Authentication manager instance
     """
@@ -548,7 +537,7 @@ def allow_public_or_auth(auth_manager: AuthManager, config_manager):
     """
     Decorator that allows public access when public_dashboard is enabled,
     otherwise requires authentication like require_web_auth.
-    
+
     Args:
         auth_manager (AuthManager): Authentication manager instance
         config_manager: ConfigManager instance for checking public_dashboard setting
@@ -562,12 +551,12 @@ def allow_public_or_auth(auth_manager: AuthManager, config_manager):
                 if auth_manager.is_authenticated():
                     auth_manager.refresh_session()
                 return f(*args, **kwargs)
-            
+
             # Otherwise require authentication
             if not auth_manager.is_authenticated():
                 from flask import redirect, url_for
                 return redirect(url_for('login_page'))
-            
+
             auth_manager.refresh_session()
             return f(*args, **kwargs)
         return decorated_function
@@ -621,8 +610,7 @@ def client_ip() -> str:
             return hop
 
     # nginx's default is X-Real-IP on its own, with no chain to walk.
-    real_ip = (request.headers.get('X-Real-IP') or '').strip()
-    if real_ip and not _is_local_hop(real_ip):
+    if (real_ip := (request.headers.get('X-Real-IP') or '').strip()) and not _is_local_hop(real_ip):
         return real_ip
 
     # Everything in sight is local: a client on the LAN.
@@ -666,7 +654,7 @@ class SchemeAwareSessionInterface(SecureCookieSessionInterface):
 def require_rate_limit(auth_manager: AuthManager, exempt_authenticated=False):
     """
     Decorator to apply rate limiting to routes.
-    
+
     Args:
         auth_manager (AuthManager): Authentication manager instance
         exempt_authenticated (bool): If True, skip rate limiting for authenticated users
@@ -685,7 +673,7 @@ def require_rate_limit(auth_manager: AuthManager, exempt_authenticated=False):
                     'message': f'Too many requests. Try again in {reset_time} seconds.',
                     'retry_after': reset_time
                 }), 429
-            
+
             return f(*args, **kwargs)
         return decorated_function
     return decorator

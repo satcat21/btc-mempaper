@@ -24,12 +24,15 @@ import subprocess
 import signal
 import glob
 import datetime
+import traceback
+import contextlib
 
 # ── Path setup ──────────────────────────────────────────────────────────────
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR   = os.path.dirname(SCRIPT_DIR)
 sys.path.insert(0, ROOT_DIR)
 
+from utils.mounts import root_is_readonly  # noqa: E402
 # Many managers use relative paths like "config/...".
 # Force project root as cwd so the script behaves the same no matter where it is launched from.
 os.chdir(ROOT_DIR)
@@ -63,16 +66,12 @@ class _Tee:
         self._streams = streams
     def write(self, data):
         for s in self._streams:
-            try:
+            with contextlib.suppress(Exception):
                 s.write(data)
-            except Exception:
-                pass
     def flush(self):
         for s in self._streams:
-            try:
+            with contextlib.suppress(Exception):
                 s.flush()
-            except Exception:
-                pass
     def fileno(self):
         return self._streams[0].fileno()
 
@@ -176,15 +175,9 @@ def clear_admin_users():
 
     # Write directly through the secure config manager so both config.json
     # (public fields) and config.sensitive.json (encrypted fields) are updated.
-    if cm.secure_manager:
-        if not cm.secure_manager.save_secure_config(full_cfg):
-            print("❌ Failed to persist cleared admin credentials to disk — "
-                  "device will still show as configured after reboot!")
-    else:
-        # No encryption — plain JSON fallback
-        cfg_path = os.path.join(ROOT_DIR, "config", "config.json")
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(full_cfg, f, indent=2)
+    if not cm.secure_manager.save_secure_config(full_cfg):
+        print("❌ Failed to persist cleared admin credentials to disk — "
+              "device will still show as configured after reboot!")
 
     # Also update in-memory state so subsequent code sees the change
     for k in removed:
@@ -272,19 +265,6 @@ def disable_cloudinit_network_config():
         print(f"⚠️ Could not disable cloud-init network config: {err}")
 
 
-def _is_root_readonly():
-    """Check if / is mounted read-only."""
-    try:
-        with open("/proc/mounts") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) >= 4 and parts[1] == "/":
-                    return "ro" in parts[3].split(",")
-    except Exception:
-        pass
-    return False
-
-
 def write_wlan0_unmanaged_override():
     """Mark wlan0 unmanaged for NetworkManager, effective next reboot.
 
@@ -292,7 +272,7 @@ def write_wlan0_unmanaged_override():
     """
     conf_dir  = "/etc/NetworkManager/conf.d"
     conf_path = f"{conf_dir}/99-mempaper-wlan0-unmanaged.conf"
-    was_readonly = _is_root_readonly()
+    was_readonly = root_is_readonly()
     if was_readonly:
         _sudo("mount", "-o", "remount,rw", "/")
     _sudo("mkdir", "-p", conf_dir)
@@ -315,12 +295,9 @@ def load_config():
     from managers.config_manager import ConfigManager
     return ConfigManager().get_current_config()
 
-def check_runtime_dependencies():
-    missing = []
-    for module_name in REQUIRED_PYTHON_MODULES:
-        if importlib.util.find_spec(module_name) is None:
-            missing.append(module_name)
 
+def check_runtime_dependencies():
+    missing = [name for name in REQUIRED_PYTHON_MODULES if importlib.util.find_spec(name) is None]
     if not missing:
         return True
 
@@ -334,26 +311,21 @@ def check_runtime_dependencies():
     print("   (or: source .venv/bin/activate && pip install -r requirements.txt)")
     return False
 
+
 # ── Render the delivery image ────────────────────────────────────────────────
 def render_delivery_image(config):
     try:
-        from utils.translations import translations
+        from utils.translations import translations_for
         from lib.image_renderer import ImageRenderer
     except ModuleNotFoundError as e:
         print(f"❌ Required module not found while loading renderer: {e}")
         print("   Install dependencies: pip install -r requirements.txt")
         sys.exit(1)
 
-    lang         = config.get("language", "en")
-    translations_dict = translations.get(lang, translations["en"])
-
-    # The e-ink half of this is the base the onboarding QR band is stamped onto,
-    # and that band is always light (see _ONBOARDING_DARK in onboarding_renderer).
-    # Rendering it to the configured theme instead is how a device set to dark
-    # mode ended up showing a light dashboard with a dark strip across the
-    # bottom - or the reverse. The web preview keeps the configured theme; it is
-    # looked at in a browser, not scanned with a phone.
-    renderer = ImageRenderer(dict(config, eink_dark_mode=False), translations_dict)
+    # Light on e-ink whatever the configured theme: the onboarding QR band is
+    # stamped onto this image, and that is always light.
+    renderer = ImageRenderer(dict(config, eink_dark_mode=False),
+                             translations_for(config.get("language", "en")))
 
     # Zero-out all data so no stale API values appear
     renderer._donation_data = None
@@ -388,6 +360,7 @@ def render_delivery_image(config):
 
     return OUTPUT_EINK_PATH
 
+
 # ── Push to e-ink display ────────────────────────────────────────────────────
 def show_on_eink(image_path):
     try:
@@ -402,7 +375,7 @@ def show_on_eink(image_path):
 
     print("🖥️  Sending image to e-ink display (this takes ~40 s)…")
     start = time.time()
-    
+
     try:
         from managers.config_manager import ConfigManager
         config_manager = ConfigManager()
@@ -410,20 +383,82 @@ def show_on_eink(image_path):
     except Exception as e:
         print(f"⚠️  Could not load config, using defaults: {e}")
         config = {}
-    
-    display = WaveshareDisplay(config=config)
-    success = display.display_image(image_path)
-    elapsed = time.time() - start
 
-    if success:
-        print(f"✅ E-ink display updated in {elapsed:.1f} s")
-    else:
+    display = WaveshareDisplay(config=config)
+    try:
+        display.display_image(image_path)
+    except Exception:
+        traceback.print_exc()
         print("❌ E-ink display update failed")
         sys.exit(1)
+    print(f"✅ E-ink display updated in {time.time() - start:.1f} s")
 
     display.cleanup()
 
+
 # ── Main ─────────────────────────────────────────────────────────────────────
+def _open_log():
+    """Mirror all output to a log file, which stays readable after clearing the
+    Wi-Fi profiles has ended the SSH session."""
+    try:
+        log = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
+        log.write(f"# delivery_state.py  {datetime.datetime.now().isoformat()}\n")
+        sys.stdout = _Tee(sys.__stdout__, log)
+        sys.stderr = _Tee(sys.__stderr__, log)
+    except Exception as e:
+        print(f"⚠️  Could not open log file {LOG_PATH}: {e}")
+
+
+def _disable_ufw():
+    """Switch the firewall off, so that DHCP works on the setup hotspot.
+
+    UFW's ufw-after-input chain drops UDP/67 broadcasts before any user rule
+    can accept them, so dnsmasq could never reply to a DHCP DISCOVER.
+    """
+    print("\n🔒 Disabling UFW (prevents DHCP on setup hotspot)…")
+    if not shutil.which("ufw"):
+        print("ℹ️  UFW not installed — nothing to do")
+        return
+    r = _sudo("ufw", "disable")
+    if r.returncode == 0:
+        print("✅ UFW disabled")
+    else:
+        print(f"⚠️  ufw disable failed (non-fatal): {(r.stderr or r.stdout or '').strip()}")
+
+
+def _wifi_interface():
+    """The first wireless interface. Only informational in the setup mode flag."""
+    net_root = "/sys/class/net"
+    if os.path.isdir(net_root):
+        for iface in sorted(os.listdir(net_root)):
+            if os.path.isdir(os.path.join(net_root, iface, "wireless")):
+                return iface
+    return "wlan0"
+
+
+def _write_setup_mode_flag():
+    """Have the first boot start the hotspot at once.
+
+    Without the flag the Wi-Fi recovery monitor first waits out its 90 s startup
+    grace window. The app clears it after the user's setup, and fills in SSID and
+    passphrase, which are random per setup session, when it raises the AP.
+    """
+    interface = _wifi_interface()
+    try:
+        with open(SETUP_MODE_FLAG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"enabled": True, "interface": interface}, f)
+        print(f"✅ Setup mode flag pre-written → recovery monitor starts hotspot immediately on boot ({interface})")
+    except OSError as e:
+        print(f"⚠️  Could not write setup mode flag: {e}")
+
+
+def _enable_service():
+    result = subprocess.run(["systemctl", "is-enabled", "--quiet", MEMPAPER_SERVICE], capture_output=True)
+    if result.returncode != 0:
+        _sudo("systemctl", "enable", MEMPAPER_SERVICE)
+        print("✅ mempaper.service enabled")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Render delivery image and prepare device for shipment")
     parser.add_argument(
@@ -433,18 +468,9 @@ def main():
     )
     args = parser.parse_args()
 
-    # Ignore SIGHUP so the script survives SSH disconnect when WiFi is cleared.
+    # Survive the SSH disconnect when Wi-Fi is cleared.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-
-    # Mirror all output to a log file so the full run is readable after SSH
-    # disconnects (which happens when WiFi is cleared mid-script).
-    try:
-        _log_fh = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
-        _log_fh.write(f"# delivery_state.py  {datetime.datetime.now().isoformat()}\n")
-        sys.stdout = _Tee(sys.__stdout__, _log_fh)
-        sys.stderr = _Tee(sys.__stderr__, _log_fh)
-    except Exception as e:
-        print(f"⚠️  Could not open log file {LOG_PATH}: {e}")
+    _open_log()
 
     print("=" * 55)
     print("  mempaper — Auslieferungszustand / Delivery State")
@@ -453,107 +479,44 @@ def main():
     if not os.path.exists(MEME_PATH):
         print(f"❌ Meme image not found: {MEME_PATH}")
         sys.exit(1)
-
     if not check_runtime_dependencies():
         sys.exit(1)
 
     stop_service()
-    config     = load_config()
-    image_path = render_delivery_image(config)
-
+    image_path = render_delivery_image(load_config())
     if not args.no_display:
         show_on_eink(image_path)
 
-    # Disable UFW so DHCP works on the setup hotspot.
-    # UFW's ufw-after-input chain drops UDP/67 broadcasts before user allow-rules
-    # can accept them, making it impossible for dnsmasq to reply to DHCP DISCOVERs.
-    print()
-    print("🔒 Disabling UFW (prevents DHCP on setup hotspot)…")
-    if shutil.which("ufw"):
-        r = _sudo("ufw", "disable")
-        if r.returncode == 0:
-            print("✅ UFW disabled")
-        else:
-            print(f"⚠️  ufw disable failed (non-fatal): {(r.stderr or r.stdout or '').strip()}")
-    else:
-        print("ℹ️  UFW not installed — nothing to do")
+    _disable_ufw()
 
-    # Clear any leftover setup-mode flag so the app starts fresh
-    try:
-        if os.path.exists(SETUP_MODE_FLAG_PATH):
-            os.remove(SETUP_MODE_FLAG_PATH)
-    except OSError:
-        pass
-
-    # Clear admin users so the onboarding page shows the account creation form.
-    # Admin credentials live in the encrypted config.sensitive.json, not config.json.
-    print()
-    print("🧹 Clearing admin users…")
+    # So that the onboarding page shows the account creation form.
+    print("\n🧹 Clearing admin users…")
     clear_admin_users()
 
-    print()
-    print("🧹 Clearing SSH authorized keys…")
+    print("\n🧹 Clearing SSH authorized keys…")
     clear_authorized_keys()
 
-    # Remove saved client WiFi profiles so the user device has a clean NM
-    # state: on first boot _has_saved_wifi_connections() returns False and the
-    # setup hotspot starts immediately (no 45s grace-window delay).
-    print()
-    print("🧹 Clearing saved WiFi profiles…")
+    # Without saved profiles the first boot goes straight to the setup hotspot.
+    print("\n🧹 Clearing saved WiFi profiles…")
     clear_saved_wifi_connections()
     disable_cloudinit_network_config()
     write_wlan0_unmanaged_override()
     _verify_wifi_state()
+    _write_setup_mode_flag()
+    _enable_service()
 
-    # Pre-write setup_mode.json so the Wi-Fi recovery monitor treats setup
-    # mode as already enabled from the very first boot tick.  Without this,
-    # if _startup_wifi_check exits early (e.g. NM timeout), the recovery
-    # monitor falls back to the 90s startup grace window before starting the
-    # hotspot.  Cleared by _bring_down_setup_hotspot() after user setup.
-    cache_dir = os.path.join(ROOT_DIR, "cache")
-    setup_mode_flag = os.path.join(cache_dir, "setup_mode.json")
-    try:
-        # Detect WiFi interface for the flag (informational only).
-        wifi_iface = "wlan0"
-        net_root = "/sys/class/net"
-        if os.path.isdir(net_root):
-            for iface in sorted(os.listdir(net_root)):
-                if os.path.isdir(os.path.join(net_root, iface, "wireless")):
-                    wifi_iface = iface
-                    break
-        # No SSID or passphrase here: they are random per setup session, and the
-        # app fills both in when it raises the AP.
-        with open(setup_mode_flag, "w", encoding="utf-8") as f:
-            json.dump({"enabled": True, "interface": wifi_iface}, f)
-        print(f"✅ Setup mode flag pre-written → recovery monitor starts hotspot immediately on boot ({wifi_iface})")
-    except OSError as e:
-        print(f"⚠️  Could not write setup mode flag: {e}")
-
-    result = subprocess.run(
-        ["systemctl", "is-enabled", "--quiet", MEMPAPER_SERVICE],
-        capture_output=True
-    )
-    if result.returncode != 0:
-        _sudo("systemctl", "enable", MEMPAPER_SERVICE)
-        print("✅ mempaper.service enabled")
-
-    # Flush all pending writes to the SD card before the user powers off.
-    # setup_mode.json and the removed .nmconnection files live in page cache
-    # until sync; a hard power cut before this flush leaves the device in an
-    # inconsistent state (flag missing, old WiFi profile still on disk).
-    print()
-    print("💾 Syncing filesystem to SD card…")
+    # A power cut before the page cache is written would leave the old Wi-Fi
+    # profile on disk and the flag missing.
+    print("\n💾 Syncing filesystem to SD card…")
     subprocess.run(["sync"], check=False)
     print("✅ Filesystem synced — safe to power off")
 
-    print()
-    print("✅ Delivery state applied. Device is ready to ship.")
-    print()
-    print("   Power on → hotspot starts → e-ink shows SSID, password, and QR code.")
+    print("\n✅ Delivery state applied. Device is ready to ship.")
+    print("\n   Power on → hotspot starts → e-ink shows SSID, password, and QR code.")
     print("   User scans QR, opens http://10.42.0.1:5000, enters password to set up WiFi.")
-    print()
-    print("   To shut down: sudo shutdown -h now")
+    print("\n   To shut down: sudo shutdown -h now")
     print(f"   Full run log: sudo cat {LOG_PATH}")
+
 
 if __name__ == "__main__":
     main()

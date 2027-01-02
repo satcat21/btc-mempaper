@@ -1,6 +1,7 @@
 """Meme and OPSec image upload, listing, thumbnails, rename and delete.
 """
 
+import contextlib
 from flask import Response
 from flask import send_file
 from flask import jsonify
@@ -66,6 +67,33 @@ def _find_duplicates(index, uploaded):
     return duplicates
 
 
+def _load_hashes(cache_path):
+    try:
+        with open(cache_path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_hashes(cache_path, hashes):
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        tmp_path = f'{cache_path}.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            json.dump(hashes, f)
+        os.replace(tmp_path, cache_path)
+    except OSError as e:
+        print(f"Could not save hash cache {cache_path}: {e}")
+
+
+def _hash_entry(entry, known):
+    """[size, mtime, sha256] of a file, as known if it has not changed since."""
+    st = entry.stat()
+    if known and known[:2] == [st.st_size, st.st_mtime_ns]:
+        return known
+    return [st.st_size, st.st_mtime_ns, _sha256_file(entry.path)]
+
+
 def _directory_index(directory, cache_path):
     """Return {filename: sha256} for the images in directory.
 
@@ -77,38 +105,18 @@ def _directory_index(directory, cache_path):
         return {}
 
     with _hash_cache_lock:
-        try:
-            with open(cache_path, encoding='utf-8') as f:
-                cached = json.load(f)
-        except (OSError, ValueError):
-            cached = {}
-
+        cached = _load_hashes(cache_path)
         fresh = {}
-        dirty = False
         with os.scandir(directory) as entries:
             for entry in entries:
                 if not entry.name.lower().endswith(_IMAGE_EXTENSIONS) or not entry.is_file():
                     continue
                 try:
-                    st = entry.stat()
-                    known = cached.get(entry.name)
-                    if known and known[0] == st.st_size and known[1] == st.st_mtime_ns:
-                        fresh[entry.name] = known
-                    else:
-                        fresh[entry.name] = [st.st_size, st.st_mtime_ns, _sha256_file(entry.path)]
-                        dirty = True
+                    fresh[entry.name] = _hash_entry(entry, cached.get(entry.name))
                 except OSError as e:
                     print(f"Error hashing {entry.name}: {e}")
-
-        if dirty or len(fresh) != len(cached):
-            try:
-                os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-                tmp_path = cache_path + '.tmp'
-                with open(tmp_path, 'w', encoding='utf-8') as f:
-                    json.dump(fresh, f)
-                os.replace(tmp_path, cache_path)
-            except OSError as e:
-                print(f"Could not save hash cache {cache_path}: {e}")
+        if fresh != cached:
+            _save_hashes(cache_path, fresh)
 
     return {name: digest for name, (_, _, digest) in fresh.items()}
 
@@ -450,16 +458,13 @@ def rename_meme(self):
             self.image_renderer.record_rename(old_stem, new_stem)
 
             user_tags_path = os.path.join('static', 'memes', '_user_tags.json')
-            if os.path.exists(user_tags_path):
-                try:
-                    with open(user_tags_path, encoding='utf-8') as fh:
-                        user_tags = _json.load(fh)
-                    if old_stem in user_tags:
-                        user_tags[new_stem] = user_tags.pop(old_stem)
-                        with open(user_tags_path, 'w', encoding='utf-8') as fh:
-                            _json.dump(user_tags, fh, ensure_ascii=False, indent=2)
-                except (OSError, _json.JSONDecodeError):
-                    pass
+            with contextlib.suppress(OSError, _json.JSONDecodeError):
+                with open(user_tags_path, encoding='utf-8') as fh:
+                    user_tags = _json.load(fh)
+                if old_stem in user_tags:
+                    user_tags[new_stem] = user_tags.pop(old_stem)
+                    with open(user_tags_path, 'w', encoding='utf-8') as fh:
+                        _json.dump(user_tags, fh, ensure_ascii=False, indent=2)
 
         self.image_renderer.invalidate_meme_cache()
 

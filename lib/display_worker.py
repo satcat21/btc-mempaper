@@ -1,5 +1,3 @@
-#!/usr/bin/python
-# -*- coding:utf-8 -*-
 """
 Persistent e-paper display worker process.
 
@@ -14,95 +12,56 @@ Protocol (newline-delimited JSON over stdin/stdout):
   Result:    worker writes {"success": true}  or  {"success": false, "error": "..."}
 """
 
-import sys
-import json
-import traceback
 import atexit
+import contextlib
+import json
 import signal
+import sys
+import traceback
+
+
+def _reply(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def _execute(display, line):
+    """Carry out one command line and return the reply to it."""
+    try:
+        command = json.loads(line)
+    except json.JSONDecodeError:
+        return {"success": False, "error": "invalid_json"}
+    image_path = command.get("image_path")
+    if not image_path:
+        return {"success": False, "error": "no_image_path"}
+    try:
+        display.display_image(image_path, full_clear=bool(command.get("full_clear")))
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
 
 
 def main():
-    # Import display module once at startup (this is where the ~10s cost lives)
+    # This is where the ~10s cost lives.
     from display.waveshare_display import WaveshareDisplay
     from managers.config_manager import ConfigManager
 
     config_manager = ConfigManager()
-    config_manager._stop_file_watching()  # one-shot read; this worker never picks up live config changes
-    config = config_manager.config
-    display = WaveshareDisplay(config=config)
+    config_manager.stop_file_watching()  # a changed display config restarts this worker
+    display = WaveshareDisplay(config=config_manager.config)
 
-    _cleanup_done = False
-
-    def _cleanup():
-        # Guard against running twice: the SIGTERM handler calls this explicitly,
-        # then its sys.exit(0) triggers this same atexit-registered function again.
-        # The second call hits an already-released GPIO pin and logs a spurious
-        # "cannot set state of pin GPIO17" / "LED is closed or uninitialized" error.
-        nonlocal _cleanup_done
-        if _cleanup_done:
-            return
-        _cleanup_done = True
-        try:
+    def cleanup():
+        with contextlib.suppress(Exception):
             display.cleanup()
-        except Exception:
-            pass
 
-    atexit.register(_cleanup)
+    atexit.register(cleanup)
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
 
-    def _sigterm_handler(signum, frame):
-        _cleanup()
-        sys.exit(0)
-
-    signal.signal(signal.SIGTERM, _sigterm_handler)
-
-    sys.stdout.write(json.dumps({"status": "ready"}) + "\n")
-    sys.stdout.flush()
-
+    _reply({"status": "ready"})
     for line in sys.stdin:
         line = line.strip()
-        if not line:
-            continue
-
-        try:
-            cmd = json.loads(line)
-        except json.JSONDecodeError:
-            sys.stdout.write(json.dumps({"success": False, "error": "invalid_json"}) + "\n")
-            sys.stdout.flush()
-            continue
-
-        if cmd.get("action") == "quit":
-            break
-
-        image_path = cmd.get("image_path")
-        if not image_path:
-            sys.stdout.write(json.dumps({"success": False, "error": "no_image_path"}) + "\n")
-            sys.stdout.flush()
-            continue
-
-        try:
-            success = display.display_image(
-                image_path, full_clear=bool(cmd.get("full_clear")))
-            if success:
-                sys.stdout.write(json.dumps({"success": True}) + "\n")
-            else:
-                # Display returned False - no exception but failed
-                sys.stderr.write("Display returned False (check hardware/connection)\n")
-                sys.stdout.write(json.dumps({
-                    "success": False,
-                    "error": "Display hardware returned False (check connection/power)"
-                }) + "\n")
-        except Exception as e:
-            error_msg = str(e)
-            tb = traceback.format_exc()
-            sys.stderr.write(f"Display exception: {error_msg}\n")
-            sys.stderr.write(tb)
-            sys.stdout.write(json.dumps({
-                "success": False,
-                "error": error_msg,
-                "traceback": tb,
-            }) + "\n")
-        sys.stdout.flush()
-        sys.stderr.flush()
+        if line:
+            _reply(_execute(display, line))
 
 
 if __name__ == "__main__":

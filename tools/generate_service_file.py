@@ -7,7 +7,7 @@ paths and user settings based on the current installation directory and user.
 
 Usage:
     python tools/generate_service_file.py
-    
+
 The generated file will be saved as 'mempaper.service' in the current directory.
 You can then copy it to /etc/systemd/system/ to install the service.
 """
@@ -140,23 +140,23 @@ def main():
     """Main function to generate and save the service file."""
     print("🔧 Generating systemd service file for mempaper...")
     print()
-    
+
     user = get_current_user()
     group = get_current_group()
     project_path = get_project_root()
-    
+
     print(f"📍 Project path: {project_path}")
     print(f"👤 User:         {user}")
     print(f"👥 Group:        {group}")
     print()
-    
+
     service_content = generate_service_file()
-    
+
     # Save to current directory
     output_file = "mempaper.service"
     with open(output_file, 'w') as f:
         f.write(service_content)
-    
+
     print(f"✅ Service file generated successfully: {output_file}")
 
     if "--quiet" not in sys.argv:

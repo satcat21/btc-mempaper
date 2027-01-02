@@ -22,8 +22,7 @@ register = routes.register
 
 
 def _update_in_progress(self):
-    return bool(getattr(self, '_update_running', False)
-                or getattr(self, '_apt_running', False))
+    return self._update_running or self._apt_running
 
 
 def _refuse_during_update(self):
@@ -48,7 +47,7 @@ def health_check(self):
     return jsonify({
         'status': 'ok',
         'started': self._startup_timestamp,
-        'boot_id': getattr(self, '_current_boot_id', None),
+        'boot_id': self._current_boot_id,
         # Lets a page opened (or reloaded) mid-update keep the device
         # controls disabled, as the tab that started the update does.
         'update_running': _update_in_progress(self),
@@ -121,8 +120,7 @@ def wifi_delete_connection(self, uuid):
         # while the deletion itself goes through a moment later. The subprocess
         # budget stays above nmcli's, or Python would cut off the wait it
         # was just asked to make.
-        failure = _nmcli_failure(self._nmcli(['--wait', '30', 'connection', 'delete', uuid], timeout=40))
-        if failure:
+        if failure := _nmcli_failure(self._nmcli(['--wait', '30', 'connection', 'delete', uuid], timeout=40)):
             # nmcli giving up waiting is not the same as the deletion
             # failing. Ask what is actually on the device before reporting
             # a failure for something that already happened.
@@ -160,8 +158,7 @@ def wifi_add_connection(self):
             cmd += ['802-11-wireless.hidden', 'yes']
 
         result = self._nmcli(cmd, timeout=15)
-        failure = _nmcli_failure(result)
-        if failure:
+        if failure := _nmcli_failure(result):
             return failure
 
         # Set password if provided (WPA-PSK)
@@ -189,11 +186,7 @@ def wifi_set_priority(self):
 
         result = self._nmcli(['connection', 'modify', uuid,
                               'connection.autoconnect-priority', str(int(priority))])
-        failure = _nmcli_failure(result)
-        if failure:
-            return failure
-
-        return jsonify({'success': True})
+        return _nmcli_failure(result) or jsonify({'success': True})
     except Exception as e:
         return jsonify({'success': False, 'error': safe_error(e)}), 500
 
@@ -204,8 +197,7 @@ def wifi_scan_networks(self):
     """Scan for nearby WiFi networks."""
     try:
         saved = self._saved_wifi_ssids()
-        networks = self._scan_wifi(self._detect_wifi_interface(), saved)
-        if networks is None:
+        if (networks := self._scan_wifi(self._detect_wifi_interface(), saved)) is None:
             return jsonify({'success': False, 'error': 'Scan failed'}), 500
         for network in networks:
             network['saved'] = network['ssid'] in saved.values()
@@ -231,11 +223,9 @@ def _wait_for_display_idle(self, action, timeout=None):
     The bound is the refresh budget itself - anything shorter gives up while
     a refresh that is still within its allowance holds the panel.
     """
-    lock = getattr(self, '_display_worker_lock', None)
-    if lock is None:
-        return
+    lock = self._display_worker_lock
     if timeout is None:
-        timeout = getattr(self, 'DISPLAY_REFRESH_TIMEOUT_SECS', 240)
+        timeout = self.DISPLAY_REFRESH_TIMEOUT_SECS
     if lock.acquire(timeout=timeout):
         lock.release()
         print(f"✅ Display idle — safe to {action}")
@@ -248,8 +238,7 @@ def _wait_for_display_idle(self, action, timeout=None):
 @signed_in
 def restart_service(self):
     """Restart the mempaper service."""
-    refused = _refuse_during_update(self)
-    if refused:
+    if refused := _refuse_during_update(self):
         return refused
     try:
         def _do_restart():
@@ -266,8 +255,7 @@ def restart_service(self):
 @signed_in
 def reboot_device(self):
     """Reboot the entire device."""
-    refused = _refuse_during_update(self)
-    if refused:
+    if refused := _refuse_during_update(self):
         return refused
     try:
         def _do_reboot():
@@ -296,8 +284,7 @@ def reboot_device(self):
 @signed_in
 def shutdown_device(self):
     """Shut down (power off) the device."""
-    refused = _refuse_during_update(self)
-    if refused:
+    if refused := _refuse_during_update(self):
         return refused
     try:
         def _do_shutdown():
@@ -324,8 +311,7 @@ def factory_reset_device(self):
     panel then holds the delivery image, and the next power-up finds no
     Wi-Fi and comes back in setup mode.
     """
-    refused = _refuse_during_update(self)
-    if refused:
+    if refused := _refuse_during_update(self):
         return refused
     try:
         # Both default to keeping: a request that says nothing erases the
@@ -359,6 +345,7 @@ def factory_reset_device(self):
     except Exception as e:
         return jsonify({'success': False, 'error': safe_error(e)}), 500
 
+
 # ── SSH Key Management API ─────────────────────────────────────────────
 _SSH_KEY = re.compile(
     r'^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(?:256|384|521)'
@@ -378,8 +365,7 @@ def _ssh_block_keys(content: str) -> tuple[list, bool]:
     all_keys: list = []
     block_keys: list = []
     for line in content.splitlines():
-        s = line.strip()
-        if s == BLOCK_START:
+        if (s := line.strip()) == BLOCK_START:
             in_block = True
             continue
         if s == BLOCK_END:
@@ -415,12 +401,11 @@ def save_ssh_keys(self):
     try:
         keys = [key.strip() for key in (request.json or {}).get('keys', [])]
         keys = [key for key in keys if key and not key.startswith('#')]
-        for key in keys:
-            if not _SSH_KEY.match(key):
-                return jsonify({
-                    'success': False,
-                    'error': f'Invalid SSH public key: {key[:50]}...'
-                }), 400
+        if invalid := next((key for key in keys if not _SSH_KEY.match(key)), None):
+            return jsonify({
+                'success': False,
+                'error': f'Invalid SSH public key: {invalid[:50]}...'
+            }), 400
 
         # ProtectSystem=strict in the service unit makes the service user's home
         # read-only, so this write is best-effort. The pi user's file is what
@@ -438,20 +423,24 @@ def save_ssh_keys(self):
 
 
 def _write_own_ssh_keys(keys):
-    path = own_keys_path()
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        existing = ''
-        if os.path.exists(path):
-            with open(path, encoding='utf-8') as f:
-                existing = f.read()
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(with_managed_keys(existing, keys))
-        os.chmod(path, 0o600)
-        return True
+        _update_keys_file(own_keys_path(), keys)
     except OSError as e:
         print(f'⚠️ SSH: could not update service-user authorized_keys: {e}')
         return False
+    return True
+
+
+def _update_keys_file(path, keys):
+    """Replace the managed block in an authorized_keys file, creating the file if needed."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    existing = ''
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            existing = f.read()
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(with_managed_keys(existing, keys))
+    os.chmod(path, 0o600)
 
 
 def _write_pi_ssh_keys(keys):
@@ -480,11 +469,10 @@ def get_lan_ip(self):
     """Return the device's LAN IP address."""
     import socket as _socket
     try:
-        s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
-        s.settimeout(2)
-        s.connect(('8.8.8.8', 80))
-        ip = s.getsockname()[0]
-        s.close()
+        # Connecting a UDP socket sends nothing; it only picks the interface.
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
+            s.connect(('8.8.8.8', 80))
+            ip = s.getsockname()[0]
         return jsonify({'success': True, 'ip': ip})
     except Exception as e:
         return jsonify({'success': False, 'error': safe_error(e)}), 500

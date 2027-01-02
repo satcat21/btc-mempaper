@@ -13,13 +13,13 @@ Security Features:
 
 """
 
+import contextlib
 import os
 import json
 import hashlib
 import base64
-import subprocess
 import time
-from typing import Dict, Any, Optional
+from typing import Any
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
@@ -27,6 +27,7 @@ from argon2.low_level import Type as Argon2Type, hash_secret_raw
 import platform
 
 from utils.atomic_io import atomic_write_json
+from utils.mounts import writable_root
 
 
 # File names of earlier versions, and what they are renamed to. The content is
@@ -65,7 +66,7 @@ def migrate_legacy_filenames(root=None):
 
 class SecureConfigManager:
     """Lightweight encryption for sensitive configuration data."""
-    
+
     # Class-level cache for encryption key (shared across all instances)
     _cached_encryption_key = None
     _key_file_mtime = None
@@ -88,14 +89,14 @@ class SecureConfigManager:
     def __init__(self, config_file: str = "config/config.json"):
         """
         Initialize secure config manager.
-        
+
         Args:
             config_file: Path to configuration file
         """
         self.config_file = config_file
         self.encrypted_config_file = "config/config.sensitive.json"
         self.key_file = "config/.config_key"
-        
+
         self.sensitive_fields = {
             'wallet_balance_addresses_with_comments',
             'block_reward_addresses_table',
@@ -108,10 +109,6 @@ class SecureConfigManager:
             'mempool_username',
             'mempool_password'
         }
-        
-        # Set when a decrypt only succeeded under a superseded key, meaning
-        # the file on disk still needs rewriting. See migrate_to_current_scheme.
-        self._used_legacy_key = False
 
         # The device key is derived lazily, only if a file written by an older
         # version is encountered. New writes are not encrypted at all.
@@ -149,7 +146,7 @@ class SecureConfigManager:
                 stamp.append(None)
         return tuple(stamp)
 
-    def get_sensitive_fields_cached(self) -> Optional[Dict[str, Any]]:
+    def get_sensitive_fields_cached(self) -> dict[str, Any] | None:
         """The sensitive fields only, without re-reading and re-decrypting
         unchanged files.
 
@@ -169,8 +166,7 @@ class SecureConfigManager:
         if stamp == self._secure_cache_stamp and self._secure_cache_json is not None:
             return json.loads(self._secure_cache_json)
 
-        config = self.load_secure_config()
-        if config is None:
+        if (config := self.load_secure_config()) is None:
             # A failed decrypt is not cached, so the next call retries.
             self._secure_cache_json = None
             self._secure_cache_stamp = None
@@ -220,8 +216,7 @@ class SecureConfigManager:
         reason. Writing plaintext over a sealed file is silent and permanent -
         the protection is gone and nothing says so.
         """
-        store = self._tang_store()
-        if store is None:
+        if (store := self._tang_store()) is None:
             if self._tang_enabled_on_disk():
                 raise RuntimeError(
                     'Tang is enabled but the sealed store is unavailable; '
@@ -237,10 +232,9 @@ class SecureConfigManager:
         Handles a file written before Tang was enabled: read_file passes
         unsealed content straight through.
         """
-        store = self._tang_store()
-        if store is None:
+        if (store := self._tang_store()) is None:
             try:
-                with open(path, 'r', encoding='utf-8') as f:
+                with open(path, encoding='utf-8') as f:
                     return json.load(f)
             except FileNotFoundError:
                 return None
@@ -261,8 +255,7 @@ class SecureConfigManager:
             return False
 
         self._needs_plaintext_rewrite = False
-        config = self.load_secure_config()
-        if config is None or not self._needs_plaintext_rewrite:
+        if (config := self.load_secure_config()) is None or not self._needs_plaintext_rewrite:
             return False
 
         print("🔄 Rewriting the sensitive config without device encryption")
@@ -274,38 +267,7 @@ class SecureConfigManager:
         print("⚠️ Could not convert the sensitive config; will retry")
         return False
 
-    def migrate_to_current_scheme(self) -> bool:
-        """Rewrite the encrypted config if it is still under an older key.
-
-        The cache files re-encrypt themselves, since they are rewritten
-        whenever a balance changes. config.sensitive.json is only written when
-        something saves the configuration, so without this an untouched
-        device would keep its secrets under the superseded key indefinitely
-        and never benefit from the current scheme.
-
-        Returns True only when a rewrite actually happened.
-        """
-        if not os.path.exists(self.encrypted_config_file):
-            return False
-
-        self._used_legacy_key = False
-        config = self.load_secure_config()
-        if config is None or not self._used_legacy_key:
-            return False
-
-        print(f"🔄 Re-encrypting {self.encrypted_config_file} "
-              f"under key scheme v{self.FINGERPRINT_VERSION}")
-        if self.save_secure_config(config):
-            print("✅ Secure configuration migrated to the current key scheme")
-            return True
-
-        # Not fatal: the old key still reads the data, so the next attempt
-        # can retry rather than leaving the device unable to start.
-        print("⚠️ Could not re-encrypt the secure configuration; will retry")
-        return False
-
-
-    def _get_device_fingerprint(self, version: int = None) -> str:
+    def _get_device_fingerprint(self, version: int | None = None) -> str:
         """Device fingerprint for the requested scheme version.
 
         Version 2 is current. Version 1 is kept byte-for-byte so that data
@@ -320,7 +282,7 @@ class SecureConfigManager:
         """First line of a small sysfs/procfs file, or empty. Device-tree
         values carry a trailing NUL, which would otherwise land in the hash."""
         try:
-            with open(path, 'r', errors='ignore') as f:
+            with open(path, errors='ignore') as f:
                 return f.read(256).replace('\x00', '').strip()
         except (OSError, UnicodeDecodeError):
             return ''
@@ -336,7 +298,7 @@ class SecureConfigManager:
         skip_prefixes = ('lo', 'docker', 'veth', 'br-', 'virbr', 'tun', 'tap',
                          'wg', 'zt', 'tailscale')
         macs = set()
-        try:
+        with contextlib.suppress(ImportError, AttributeError, OSError):
             import psutil
             for name, addresses in psutil.net_if_addrs().items():
                 if name.startswith(skip_prefixes):
@@ -344,12 +306,15 @@ class SecureConfigManager:
                 for address in addresses:
                     if getattr(address, 'family', None) != psutil.AF_LINK:
                         continue
-                    mac = (address.address or '').strip().lower()
-                    if mac and set(mac) - set(':-0'):
+                    if (mac := (address.address or '').strip().lower()) and set(mac) - set(':-0'):
                         macs.add(mac)
-        except (ImportError, AttributeError, OSError):
-            pass
         return sorted(macs)
+
+    def _board_serial(self) -> str:
+        """The serial number of the SoC, or '' on a host that reports none."""
+        cpuinfo = self._read_text('/proc/cpuinfo').splitlines()
+        serials = (line.split(':', 1)[-1].strip() for line in cpuinfo if line.startswith('Serial'))
+        return next(serials, '') or self._read_text('/proc/device-tree/serial-number')
 
     def _get_device_fingerprint_v2(self) -> str:
         """Device fingerprint bound to the SoC where one is available.
@@ -365,28 +330,13 @@ class SecureConfigManager:
         not mixed in alongside the serial: adding a USB network adapter would
         then change the fingerprint and orphan the encrypted data.
         """
-        parts = []
-
-        serial = ''
-        for line in self._read_text('/proc/cpuinfo').splitlines():
-            if line.startswith('Serial'):
-                serial = line.split(':', 1)[-1].strip()
-                break
-        if not serial:
-            serial = self._read_text('/proc/device-tree/serial-number')
-
-        if serial:
-            parts.append(f'serial={serial}')
+        if serial := self._board_serial():
+            identity = f'serial={serial}'
+        elif macs := self._hardware_macs():
+            identity = f"macs={','.join(macs)}"
         else:
-            macs = self._hardware_macs()
-            if macs:
-                parts.append('macs=' + ','.join(macs))
-            else:
-                parts.append('node=' + platform.node())
-
-        parts.append('machine=' + platform.machine())
-
-        return hashlib.sha256('|'.join(parts).encode()).hexdigest()
+            identity = f'node={platform.node()}'
+        return hashlib.sha256(f'{identity}|machine={platform.machine()}'.encode()).hexdigest()
 
     def _get_device_fingerprint_v1(self) -> str:
         """
@@ -397,17 +347,17 @@ class SecureConfigManager:
         data encrypted under the old scheme can still be read. Do not change.
         """
         fingerprint_data = []
-        
+
         try:
             # CPU serial number (Raspberry Pi specific)
-            with open('/proc/cpuinfo', 'r') as f:
+            with open('/proc/cpuinfo') as f:
                 for line in f:
                     if line.startswith('Serial'):
                         fingerprint_data.append(line.strip())
                         break
-        except (FileNotFoundError, PermissionError, OSError):
+        except OSError:
             fingerprint_data.append(platform.node())
-        
+
         try:
             import psutil
             interfaces = psutil.net_if_addrs()
@@ -422,12 +372,12 @@ class SecureConfigManager:
             # Fallback without psutil or on error
             try:
                 import uuid
-                mac = ':'.join(['{:02x}'.format((uuid.getnode() >> elements) & 0xff) 
+                mac = ':'.join([f'{(uuid.getnode() >> elements) & 0xff:02x}'
                                for elements in range(0, 2*6, 2)][::-1])
                 fingerprint_data.append(mac)
             except Exception:
                 fingerprint_data.append(platform.machine())
-        
+
         try:
             fingerprint_data.extend([
                 platform.system(),
@@ -438,18 +388,18 @@ class SecureConfigManager:
                 'unknown_system',
                 'unknown_machine',
             ])
-        
+
         if not fingerprint_data or not any(fingerprint_data):
             fingerprint_data = [
                 'fallback_device',
                 str(hash(platform.platform())),
                 str(int(time.time()) // 86400)  # Day-based fallback
             ]
-        
+
         fingerprint_str = '|'.join(str(d) for d in fingerprint_data if d)
         return hashlib.sha256(fingerprint_str.encode()).hexdigest()
-    
-    def _derive_key_from_device(self, salt: bytes, version: int = None) -> bytes:
+
+    def _derive_key_from_device(self, salt: bytes, version: int | None = None) -> bytes:
         """
         Derive encryption key from device fingerprint.
 
@@ -499,12 +449,12 @@ class SecureConfigManager:
             except Exception:
                 continue
         return keys
-    
+
     def _ensure_encryption_key(self) -> None:
         """Ensure encryption key exists or create new one."""
         if os.path.exists(self.key_file):
             current_mtime = os.path.getmtime(self.key_file)
-            
+
             if (SecureConfigManager._cached_encryption_key is not None and
                 SecureConfigManager._key_file_mtime == current_mtime):
                 self._encryption_key = SecureConfigManager._cached_encryption_key
@@ -513,48 +463,47 @@ class SecureConfigManager:
                 # scheme would look corrupt rather than being migrated.
                 self._salt = SecureConfigManager._cached_salt
                 return
-            
+
             try:
                 with open(self.key_file, 'rb') as f:
                     salt = f.read(32)  # First 32 bytes are salt
 
-                self._salt = salt
-                SecureConfigManager._cached_salt = salt
-                key = self._derive_key_from_device(salt)
-                self._encryption_key = base64.urlsafe_b64encode(key)
-                
-                # Test key validity
-                Fernet(self._encryption_key)
-                
-                SecureConfigManager._cached_encryption_key = self._encryption_key
-                SecureConfigManager._key_file_mtime = current_mtime
-                
+                self._adopt_salt(salt)
+                Fernet(self._encryption_key)  # raises if the key is unusable
+                self._share_key(current_mtime)
+
             except Exception as e:
                 print(f"⚠️ Error loading encryption key: {e}")
                 self._create_new_key()
         else:
             self._create_new_key()
-    
+
+    def _adopt_salt(self, salt: bytes) -> None:
+        """Derive the device key for a salt."""
+        self._salt = salt
+        SecureConfigManager._cached_salt = salt
+        self._encryption_key = base64.urlsafe_b64encode(self._derive_key_from_device(salt))
+
+    def _share_key(self, key_file_mtime: float) -> None:
+        """Let other instances use the key, as deriving it takes seconds."""
+        SecureConfigManager._cached_encryption_key = self._encryption_key
+        SecureConfigManager._key_file_mtime = key_file_mtime
+
     def _create_new_key(self) -> None:
         """Create new encryption key and save salt."""
         salt = os.urandom(32)
 
-        self._salt = salt
-        SecureConfigManager._cached_salt = salt
-        key = self._derive_key_from_device(salt)
-        self._encryption_key = base64.urlsafe_b64encode(key)
-        
+        self._adopt_salt(salt)
+
         # Save salt to key file (not the actual key!)
         with open(self.key_file, 'wb') as f:
             f.write(salt)
-        
+
         os.chmod(self.key_file, 0o600)
-        
-        SecureConfigManager._cached_encryption_key = self._encryption_key
-        SecureConfigManager._key_file_mtime = os.path.getmtime(self.key_file)
-        
+
+        self._share_key(os.path.getmtime(self.key_file))
         print(f"🔐 Created new encryption key (salt saved to {self.key_file})")
-    
+
     def _ensure_key_for_legacy_read(self) -> bool:
         """Derive the device key, on demand, to read pre-plaintext data.
 
@@ -593,7 +542,6 @@ class SecureConfigManager:
                     decrypted_bytes = Fernet(key).decrypt(encrypted_bytes)
                 except Exception:
                     continue
-                self._used_legacy_key = True
                 return json.loads(decrypted_bytes.decode())
 
             print(f"⚠️ Decryption failed: {current_error}")
@@ -607,25 +555,12 @@ class SecureConfigManager:
         """
         if SecureConfigManager._cached_legacy_keys is not None:
             return SecureConfigManager._cached_legacy_keys
-        salt = getattr(self, '_salt', None)
-        if not salt:
+        if not (salt := self._salt):
             return []
         SecureConfigManager._cached_legacy_keys = self._legacy_encryption_keys(salt)
         return SecureConfigManager._cached_legacy_keys
-    
-    def _is_root_readonly(self) -> bool:
-        """Check if / is mounted read-only."""
-        try:
-            with open('/proc/mounts') as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 4 and parts[1] == '/':
-                        return 'ro' in parts[3].split(',')
-        except Exception:
-            pass
-        return False
 
-    def save_secure_config(self, config: Dict[str, Any]) -> bool:
+    def save_secure_config(self, config: dict[str, Any]) -> bool:
         """
         Save configuration with sensitive fields encrypted.
 
@@ -635,70 +570,38 @@ class SecureConfigManager:
         Returns:
             True if saved successfully
         """
-        # Some Pi images run with / mounted read-only (e.g. raspi-config's
-        # overlay filesystem); remount rw for the duration of the write so
-        # this doesn't silently fail and leave stale data on disk.
-        was_readonly = self._is_root_readonly()
-        if was_readonly:
-            subprocess.run(['sudo', 'mount', '-o', 'remount,rw', '/'], capture_output=True, timeout=10)
+        secure_config = {key: value for key, value in config.items() if key in self.sensitive_fields}
+        public_config = {key: value for key, value in config.items() if key not in self.sensitive_fields}
         try:
-            secure_config = {}
-            public_config = {}
-
-            for key, value in config.items():
-                if key in self.sensitive_fields:
-                    secure_config[key] = value
-                else:
-                    public_config[key] = value
-
-            atomic_write_json(self.config_file, public_config, indent=2)
-
-            # Always (re)write the sensitive file, even when secure_config is
-            # empty. Skipping the write when there's nothing sensitive left
-            # (e.g. a factory/delivery-state reset that clears admin_users
-            # with no other sensitive field to keep the dict non-empty) would
-            # leave stale credentials on disk.
             # Written in the clear: a device-derived key could be recomputed by
-            # anyone holding the Pi. Physical protection of the device, or
-            # Tang, is what actually defends this file.
+            # anyone holding the Pi, so Tang is what protects this file. It is
+            # a file of its own as the unit Tang seals, and as it stays 0600
+            # while config.json is group-readable.
             #
-            # The separate file still earns its place: it stays 0600 while
-            # config.json is group-readable, it is the unit Tang seals, and it
-            # keeps tang_url readable so the store can bootstrap.
-            encrypted_config = {
-                '_encrypted': False,
-                '_version': '2.0',
-                'data': secure_config,
-            }
-
-            # Sealed on top of the device-key encryption when Tang is on. The
-            # two layers are independent: the device key still protects a
-            # copied image, and Tang additionally makes a stolen card useless.
-            # Reading reverses both, so the layers can be unwound separately if
-            # the device scheme is ever retired.
-            self._write_possibly_sealed(self.encrypted_config_file, encrypted_config)
-
-            self._invalidate_secure_cache()
-
-            print("🔒 Saved secure configuration:")
-            print(f"   📄 Public data: {self.config_file}")
-            print(f"   🔐 Encrypted data: {self.encrypted_config_file}")
-            return True
-
+            # Also written when there is nothing sensitive left, such as after a
+            # factory reset, which would leave the old credentials on disk.
+            with writable_root():
+                atomic_write_json(self.config_file, public_config, indent=2)
+                self._write_possibly_sealed(self.encrypted_config_file, {
+                    '_encrypted': False,
+                    '_version': '2.0',
+                    'data': secure_config,
+                })
         except Exception as e:
             print(f"❌ Error saving secure config: {e}")
             return False
-        finally:
-            if was_readonly:
-                from utils.mounts import remount_readonly
-                remount_readonly('/')
-    
-    def load_secure_config(self) -> Optional[Dict[str, Any]]:
+        self._invalidate_secure_cache()
+        print("🔒 Saved secure configuration:")
+        print(f"   📄 Public data: {self.config_file}")
+        print(f"   🔐 Sensitive data: {self.encrypted_config_file}")
+        return True
+
+    def load_secure_config(self) -> dict[str, Any] | None:
         """
         Load and decrypt configuration.
         This method loads BOTH plain and encrypted configs, but should only be used
         for migration purposes. For normal operation, use the config_manager.
-        
+
         Returns:
             Complete configuration dictionary or None if failed
         """
@@ -706,9 +609,9 @@ class SecureConfigManager:
             # Load public config (non-sensitive fields)
             public_config = {}
             if os.path.exists(self.config_file):
-                with open(self.config_file, 'r') as f:
+                with open(self.config_file) as f:
                     public_config = json.load(f)
-            
+
             # Load encrypted config (sensitive fields only)
             secure_config = {}
             if os.path.exists(self.encrypted_config_file):
@@ -719,8 +622,7 @@ class SecureConfigManager:
                     # Written by a version that still encrypted at rest. Derive
                     # the device key just for this, then let the next save
                     # rewrite the file in the clear.
-                    decrypted_data = self._decrypt_data(payload)
-                    if decrypted_data:
+                    if decrypted_data := self._decrypt_data(payload):
                         secure_config = decrypted_data
                         self._needs_plaintext_rewrite = True
                     else:
@@ -728,13 +630,9 @@ class SecureConfigManager:
                         return None
                 elif isinstance(payload, dict):
                     secure_config = payload
-            
+
             complete_config = {**public_config, **secure_config}
-            
-            # print(f"🔓 Loaded secure configuration:")
-            # print(f"   📄 Public fields: {len(public_config)}")
-            # print(f"   🔐 Encrypted fields: {len(secure_config)}")
-            
+
             self._clear_load_error()
             return complete_config
 
@@ -750,8 +648,7 @@ class SecureConfigManager:
 
     def _log_load_error(self, exc):
         """Report a load failure once per distinct cause."""
-        message = str(exc)
-        if message == self._last_load_error:
+        if (message := str(exc)) == self._last_load_error:
             return
         self._last_load_error = message
         print(f"❌ Error loading secure config: {message}")
@@ -761,99 +658,3 @@ class SecureConfigManager:
         if self._last_load_error is not None:
             self._last_load_error = None
             print("🔓 Secure configuration readable again")
-    
-    def migrate_from_plain_config(self) -> bool:
-        """
-        Migrate existing plain config.json to secure format.
-        
-        Returns:
-            True if migration successful
-        """
-        if not os.path.exists(self.config_file):
-            print(f"❌ Config file {self.config_file} not found")
-            return False
-        
-        try:
-            backup_file = self.config_file + '.backup'
-            import shutil
-            shutil.copy2(self.config_file, backup_file)
-            
-            with open(self.config_file, 'r') as f:
-                config = json.load(f)
-            
-            success = self.save_secure_config(config)
-            
-            if success:
-                print("✅ Migration completed successfully!")
-                print(f"   📄 Backup saved: {backup_file}")
-                print(f"   🔒 Secure config created: {self.encrypted_config_file}")
-                return True
-            else:
-                print("❌ Migration failed")
-                return False
-                
-        except Exception as e:
-            print(f"❌ Migration error: {e}")
-            return False
-    
-    def get_security_status(self):
-        """Get current security status and recommendations."""
-        status = {
-            'encryption_enabled': os.path.exists(self.encrypted_config_file),
-            'key_file_exists': os.path.exists(self.key_file),
-            'public_config_exists': os.path.exists(self.config_file),
-            'device_fingerprint': self._get_device_fingerprint()[:16] + "...",
-            'recommendations': []
-        }
-        
-        if not status['encryption_enabled']:
-            status['recommendations'].append("Enable encryption for sensitive data")
-        
-        if status['public_config_exists']:
-            try:
-                with open(self.config_file, 'r') as f:
-                    config = json.load(f)
-                    
-                sensitive_in_public = [key for key in config.keys() if key in self.sensitive_fields]
-                if sensitive_in_public:
-                    status['recommendations'].append(f"Migrate sensitive fields to encrypted storage: {', '.join(sensitive_in_public)}")
-            except Exception:
-                pass
-        
-        for file_path in [self.key_file, self.encrypted_config_file]:
-            if os.path.exists(file_path):
-                file_stat = os.stat(file_path)
-                if file_stat.st_mode & 0o077:
-                    status['recommendations'].append(f"Restrict permissions on {os.path.basename(file_path)}")
-        
-        return status
-
-
-def main():
-    """Test and demonstration of secure config manager."""
-    print("🔐 Secure Configuration Manager Test")
-    
-    secure_manager = SecureConfigManager()
-    
-    status = secure_manager.get_security_status()
-    print("\n💾 Security Status:")
-    for key, value in status.items():
-        if key != 'recommendations':
-            print(f"   {key}: {value}")
-    
-    if status['recommendations']:
-        print("\n💡 Recommendations:")
-        for rec in status['recommendations']:
-            print(f"   • {rec}")
-    
-    if os.path.exists('config/config.json') and not status['encryption_enabled']:
-        print("\n⚙️ Testing migration from plain config...")
-        success = secure_manager.migrate_from_plain_config()
-        if success:
-            print("✅ Migration test successful")
-        else:
-            print("❌ Migration test failed")
-
-
-if __name__ == "__main__":
-    main()

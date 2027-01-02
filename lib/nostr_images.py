@@ -13,12 +13,14 @@ has its id and its BIP-340 signature checked against the author's key.
 
 from PIL import Image
 from PIL import ImageOps
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from utils.atomic_io import atomic_write_json
 import contextlib
 import hashlib
 import io
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -88,7 +90,7 @@ _outbox_health = {}     # relay -> {'failures': int, 'until': monotonic time}
 
 def _is_paid_relay(url):
     host = (urlparse(url).hostname or '').lower()
-    return any(host == h or host.endswith('.' + h) for h in _PAID_RELAY_HOSTS)
+    return any(host == h or host.endswith(f'.{h}') for h in _PAID_RELAY_HOSTS)
 
 
 def _outbox_usable(url):
@@ -107,8 +109,7 @@ def note_outbox_result(url, err=None):
             return 0
         state = _outbox_health.setdefault(url, {'failures': 0, 'until': 0})
         state['failures'] += 1
-        status = (err.get('params') or {}).get('status')
-        if status in (401, 403):
+        if (err.get('params') or {}).get('status') in (401, 403):
             pause = _OUTBOX_REFUSED_PAUSE
         elif state['failures'] >= _OUTBOX_MAX_FAILURES:
             pause = _OUTBOX_FAILING_PAUSE
@@ -124,6 +125,8 @@ def pick_outbox_relays(by_relay, limit):
     to, up to limit, leaving out paid relays and ones currently failing."""
     usable = [r for r in by_relay if _outbox_usable(r)]
     return sorted(usable, key=lambda r: -len(by_relay[r]))[:limit]
+
+
 # An account without a name found is looked up again after this long by the
 # background lookup, and after _TYPED_RETRY when its npub is typed in. Over Tor
 # a lookup fails often enough that an hour of waiting read as "broken".
@@ -183,6 +186,8 @@ def pool_window(config):
     except (TypeError, ValueError):
         minutes = POOL_WINDOW // 60
     return max(POOL_WINDOW_MIN, min(POOL_WINDOW_MAX, minutes * 60))
+
+
 # A post comes back only after this many other images have been shown.
 _MIN_GAP = 2
 _MAX_POOL = 40
@@ -296,8 +301,7 @@ def bech32_decode(text):
     if text.lower() != text and text.upper() != text:
         return None, None
     text = text.lower()
-    pos = text.rfind('1')
-    if pos < 1 or pos + 7 > len(text):
+    if (pos := text.rfind('1')) < 1 or pos + 7 > len(text):
         return None, None
     hrp = text[:pos]
     try:
@@ -307,9 +311,7 @@ def bech32_decode(text):
     if _bech32_polymod(_bech32_hrp_expand(hrp) + data) != 1:
         return None, None
     decoded = _convertbits(data[:-6], 5, 8, pad=False)
-    if decoded is None:
-        return None, None
-    return hrp, bytes(decoded)
+    return (None, None) if decoded is None else (hrp, bytes(decoded))
 
 
 def bech32_encode(hrp, payload):
@@ -317,7 +319,8 @@ def bech32_encode(hrp, payload):
     values = _bech32_hrp_expand(hrp) + data
     polymod = _bech32_polymod(values + [0] * 6) ^ 1
     checksum = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
-    return hrp + '1' + ''.join(_BECH32_CHARSET[d] for d in data + checksum)
+    encoded = ''.join(_BECH32_CHARSET[d] for d in data + checksum)
+    return f'{hrp}1{encoded}'
 
 
 def parse_pubkey(text):
@@ -366,10 +369,8 @@ def avatar_file(pubkey):
     if not isinstance(pubkey, str) or not _PUBKEY_HEX.fullmatch(pubkey):
         return None
     root = os.path.realpath(AVATAR_DIR)
-    path = os.path.realpath(os.path.join(root, pubkey + '.jpg'))
-    if not path.startswith(root + os.sep):
-        return None
-    return path
+    path = os.path.realpath(os.path.join(root, f'{pubkey}.jpg'))
+    return path if path.startswith(root + os.sep) else None
 
 
 def configured_accounts(config):
@@ -379,8 +380,7 @@ def configured_accounts(config):
     for entry in config.get('nostr_accounts', []) or []:
         if not isinstance(entry, dict):
             continue
-        pk = parse_pubkey(entry.get('npub', ''))
-        if pk and pk not in seen:
+        if (pk := parse_pubkey(entry.get('npub', ''))) and pk not in seen:
             seen.add(pk)
             out.append((pk, str(entry.get('comment', '')).strip()))
     return out
@@ -466,9 +466,7 @@ def _lift_x(x):
         return None
     c = (pow(x, 3, _P) + 7) % _P
     y = pow(c, (_P + 1) // 4, _P)
-    if y * y % _P != c:
-        return None
-    return x, (y if y % 2 == 0 else _P - y), 1
+    return (x, y if y % 2 == 0 else _P - y, 1) if y * y % _P == c else None
 
 
 def _tagged_hash(tag, msg):
@@ -486,8 +484,7 @@ def schnorr_verify(msg, pubkey, sig):
     if pt is None or r >= _P or s >= _N:
         return False
     e = int.from_bytes(_tagged_hash('BIP0340/challenge', sig[:32] + pubkey + msg), 'big') % _N
-    big_r = _jac_add(_jac_mul(_G, s), _jac_mul(pt, _N - e))
-    if big_r is None:
+    if (big_r := _jac_add(_jac_mul(_G, s), _jac_mul(pt, _N - e))) is None:
         return False
     x, y, z = big_r
     zinv = pow(z, -1, _P)
@@ -536,6 +533,20 @@ def _ws_proxy_kwargs(config, circuit='nostr'):
     }
 
 
+def _messages(ws, subscription, deadline):
+    """What the relay sends about a subscription, until the deadline."""
+    while time.monotonic() < deadline:
+        ws.settimeout(max(1.0, deadline - time.monotonic()))
+        if not (raw := ws.recv()):
+            return
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(message, list) and len(message) >= 2 and message[1] == subscription:
+            yield message
+
+
 def _query_relay(url, filters, config, deadline_s, circuit='nostr'):
     """Every event one relay returns for the filters, until EOSE or the deadline.
 
@@ -551,35 +562,21 @@ def _query_relay(url, filters, config, deadline_s, circuit='nostr'):
         ws = websocket.create_connection(url, timeout=min(deadline_s, 30),
                                          **_ws_proxy_kwargs(config, circuit))
         ws.send(json.dumps(['REQ', sub] + filters))
-        while time.monotonic() < deadline:
-            ws.settimeout(max(1.0, deadline - time.monotonic()))
-            raw = ws.recv()
-            if not raw:
+        for message in _messages(ws, sub, deadline):
+            if message[0] in ('EOSE', 'CLOSED'):
                 break
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(msg, list) or len(msg) < 2:
-                continue
-            if msg[0] == 'EVENT' and msg[1] == sub and len(msg) >= 3 and isinstance(msg[2], dict):
-                events.append(msg[2])
-            elif msg[0] in ('EOSE', 'CLOSED') and msg[1] == sub:
-                break
-        try:
+            if message[0] == 'EVENT' and len(message) >= 3 and isinstance(message[2], dict):
+                events.append(message[2])
+        with contextlib.suppress(Exception):
             ws.send(json.dumps(['CLOSE', sub]))
-        except Exception:
-            pass
         return events, None, False
     except Exception as e:
         code, text, params = _describe_relay_error(e)
         return events, _error(url, code, text, **params), _exit_may_matter(e)
     finally:
         if ws is not None:
-            try:
+            with contextlib.suppress(Exception):
                 ws.close()
-            except Exception:
-                pass
 
 
 def _error(source, code, text, **params):
@@ -602,8 +599,7 @@ def _exit_may_matter(e):
     A timeout or a bad address is the same from every exit.
     """
     import ssl
-    status = getattr(e, 'status_code', None)
-    if status:
+    if status := getattr(e, 'status_code', None):
         return status in (403, 429, 503)
     text = str(e).lower()
     return (isinstance(e, (ssl.SSLError, ConnectionResetError, ConnectionAbortedError,
@@ -618,9 +614,8 @@ def _describe_relay_error(e):
     otherwise carries every response header, a TLS failure an OpenSSL source
     location."""
     import ssl
-    status = getattr(e, 'status_code', None)
     text = str(e)
-    if status:
+    if status := getattr(e, 'status_code', None):
         return 'relay_refused', f'HTTP {status} during handshake (relay down or refusing)', {'status': status}
     if isinstance(e, ssl.SSLEOFError) or 'UNEXPECTED_EOF' in text:
         return ('tls_closed', 'connection closed during TLS handshake '
@@ -701,8 +696,7 @@ def _profile_content(event):
 def _name_of(meta):
     """Display name from a kind-0 profile. Clients disagree on the field."""
     for key in ('display_name', 'displayName', 'name', 'username'):
-        value = str(meta.get(key) or '').strip()
-        if value:
+        if value := str(meta.get(key) or '').strip():
             return value[:64]
     return ''
 
@@ -753,8 +747,7 @@ def _query_with_retries(relay, filters, config):
 
 
 def _note_outbox_outcome(relay, events, err):
-    pause = note_outbox_result(relay, None if events or not err else err)
-    if pause:
+    if pause := note_outbox_result(relay, None if events or not err else err):
         print(f'🟣 Nostr relay: {relay}: leaving it out for '
               f'{pause // 3600} h, the next relay takes its place')
 
@@ -880,9 +873,8 @@ def dhash(img):
     px = list(small.getdata())
     value = 0
     w = _DHASH_SIZE + 1
-    for row in range(_DHASH_SIZE):
-        for col in range(_DHASH_SIZE):
-            value = (value << 1) | (px[row * w + col] < px[row * w + col + 1])
+    for row, col in itertools.product(range(_DHASH_SIZE), repeat=2):
+        value = (value << 1) | (px[row * w + col] < px[row * w + col + 1])
     return value
 
 
@@ -895,8 +887,7 @@ def _near_duplicate(dh, aspect, known):
     for other, other_aspect, label in known:
         if other_aspect and abs(aspect - other_aspect) / other_aspect > _ASPECT_TOLERANCE:
             continue
-        distance = (dh ^ other).bit_count()
-        if distance <= _DHASH_MAX_DISTANCE:
+        if (distance := (dh ^ other).bit_count()) <= _DHASH_MAX_DISTANCE:
             return label, distance
     return None
 
@@ -906,8 +897,16 @@ def _short_url(url):
     parts = urlparse(url)
     tail = parts.path.rsplit('/', 1)[-1]
     if len(tail) > 24:
-        tail = tail[:10] + '…' + tail[-10:]
+        tail = f'{tail[:10]}…{tail[-10:]}'
     return f'{parts.hostname}/…/{tail}' if tail else (parts.hostname or url)
+
+
+# What a failed connection says about itself, and what that means.
+_CONNECTION_FAILURES = (
+    (('socks', 'proxy'), ('tor_refused', 'connection via Tor failed (host may block Tor)', {})),
+    (('name or service', 'resolve', 'getaddrinfo'), ('host_not_found', 'host not found', {})),
+    (('ssl', 'certificate'), ('tls', 'TLS/certificate error', {})),
+)
 
 
 def _describe_error(e):
@@ -922,13 +921,9 @@ def _describe_error(e):
         return 'timeout', 'timed out', {}
     if isinstance(e, requests.ConnectionError):
         text = str(e).lower()
-        if 'socks' in text or 'proxy' in text:
-            return 'tor_refused', 'connection via Tor failed (host may block Tor)', {}
-        if 'name or service' in text or 'resolve' in text or 'getaddrinfo' in text:
-            return 'host_not_found', 'host not found', {}
-        if 'ssl' in text or 'certificate' in text:
-            return 'tls', 'TLS/certificate error', {}
-        return 'connection', 'connection failed', {}
+        return next((reason for clues, reason in _CONNECTION_FAILURES
+                     if any(clue in text for clue in clues)),
+                    ('connection', 'connection failed', {}))
     if isinstance(e, UnidentifiedImageError):
         return 'not_image', 'not an image the server can read', {}
     if isinstance(e, _TooManyPixels):
@@ -956,6 +951,20 @@ def _load_json(path, default):
 def card_theme(config):
     theme = config.get('nostr_card_theme', 'light')
     return theme if theme in ('light', 'dark') else 'light'
+
+
+def _merged_profile(old, new, now):
+    """A stored profile, brought up to date with what the relays just said."""
+    merged = {'name': '', 'picture': '', 'updated': 0, **old}
+    if new.get('updated', 0) >= old.get('updated', 0):
+        merged.update({key: new[key] for key in ('name', 'picture', 'updated') if key in new})
+    if new.get('relays_updated', -1) > old.get('relays_updated', -1):
+        merged['relays'] = new['relays']
+        merged['relays_updated'] = new['relays_updated']
+    # Remembered even without a profile, so it is not asked for again on every
+    # page load - see _NO_PROFILE_RETRY.
+    merged['checked'] = now
+    return merged
 
 
 class NostrPostStore:
@@ -990,6 +999,8 @@ class NostrPostStore:
         # One image download at a time: a Pi Zero gains nothing from running
         # them side by side, and two picks of one post must not fetch it twice.
         self._image_lock = threading.Lock()
+        self._avatars_running = False
+        self._avatars_filled_at = 0.0
         # profiles.json is rewritten by the fetch, the follow import and the
         # lookups of the settings page; each re-reads and writes it under
         # this lock, so none overwrites what another just found.
@@ -1075,8 +1086,7 @@ class NostrPostStore:
         for _ in range(6):
             with self.lock:
                 ranked = [(p, ok) for p, ok in self._ranked(self._tick, now) if p['key'] not in skipped]
-                eligible = [p for p, ok in ranked if ok]
-                if eligible:
+                if eligible := [p for p, ok in ranked if ok]:
                     post = eligible[0]
                 elif relaxed:
                     post = self._relaxed_choice(skipped)
@@ -1112,10 +1122,8 @@ class NostrPostStore:
         everything = [p for p in list(self._pool.values()) + list(self._archive.values())
                       if p['key'] not in skipped]
         others = [p for p in everything if p['key'] != self._last_key] or everything
-        if not others:
-            return None
-        return min(others, key=lambda p: (p['last_tick'] if p['last_tick'] is not None else -1,
-                                          -p['created_at']))
+        return min(others, default=None, key=lambda p: (
+            -1 if p['last_tick'] is None else p['last_tick'], -p['created_at']))
 
     def is_unseen_choice(self, path):
         """True when path is the card of a post picked for its first showing."""
@@ -1127,11 +1135,9 @@ class NostrPostStore:
         """Undo a pick that will never be shown - a pre-render replaced by a
         newer post - so that post keeps its turn."""
         with self.lock:
-            record = self._picks.pop(path, None)
-            if not record:
+            if not (record := self._picks.pop(path, None)):
                 return
-            post = self._find(record[0])
-            if post is not None:
+            if (post := self._find(record[0])) is not None:
                 post['shown'], post['last_tick'] = record[1], record[2]
 
     # -- images ---------------------------------------------------------
@@ -1172,8 +1178,7 @@ class NostrPostStore:
         aspect = img.width / img.height
         dh = dhash(img)
         with self.lock:
-            match = next((h[4] for h in self._recent_hashes if h[1] == sha), None)
-            if match is None:
+            if (match := next((h[4] for h in self._recent_hashes if h[1] == sha), None)) is None:
                 near = _near_duplicate(dh, aspect, [(h[2], h[3], h[4]) for h in self._recent_hashes])
                 match = near[0] if near else None
         if match:
@@ -1241,7 +1246,7 @@ class NostrPostStore:
                 return flat
             return image.convert('RGB')
         profile = self._profiles().get(post['pubkey'], {})
-        return render_card(image, profile.get('name') or npub(post['pubkey'])[:16] + '…',
+        return render_card(image, profile.get('name') or f"{npub(post['pubkey'])[:16]}…",
                            post['text'], post['created_at'],
                            avatar_path=self._avatar_path(post['pubkey']), theme=theme, now=now)
 
@@ -1254,16 +1259,14 @@ class NostrPostStore:
         # interleaved their writes into a corrupt JPEG, or replaced a card a
         # renderer was still reading.
         name = f'{post["key"]}_{card_theme(config)}_{uuid.uuid4().hex[:8]}'
-        path = os.path.join(CARD_DIR, name + '.jpg')
-        tmp = os.path.join(CARD_DIR, name + '.tmp')
+        path = os.path.join(CARD_DIR, f'{name}.jpg')
+        tmp = os.path.join(CARD_DIR, f'{name}.tmp')
         try:
             card.save(tmp, 'JPEG', quality=92)
             os.replace(tmp, path)
         except Exception:
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(tmp)
-            except OSError:
-                pass
             raise
         # Old cards go by age, not by count - see _CARD_MAX_AGE.
         for name in os.listdir(CARD_DIR):
@@ -1329,20 +1332,15 @@ class NostrPostStore:
                 self.configure(config)
             # Ranked at the next tick: what the next pick would see.
             ranked = self._ranked(self._tick + 1, now)
-            posts = []
-            for i, (p, eligible) in enumerate(ranked):
-                posts.append({
-                    **self._describe(p),
-                    'shown': p['shown'],
-                    'state': 'next' if i == 0 and eligible else ('queued' if eligible else 'waiting'),
-                    'expires_in': max(0, int(self._window - (now - p['created_at']))),
-                })
+            posts = [{
+                **self._describe(p),
+                'shown': p['shown'],
+                'state': 'waiting' if not eligible else 'queued' if i else 'next',
+                'expires_in': max(0, int(self._window - (now - p['created_at']))),
+                'ready': bool(p.get('image')),
+            } for i, (p, eligible) in enumerate(ranked)]
             sample = self._describe(self._sample) if self._sample and not posts else None
-            for entry, (p, _) in zip(posts, ranked):
-                entry['ready'] = bool(p.get('image'))
-            counts = {}
-            for p in self._pool.values():
-                counts[p['pubkey']] = counts.get(p['pubkey'], 0) + 1
+            counts = dict(Counter(p['pubkey'] for p in self._pool.values()))
         return {'posts': posts, 'sample': sample, 'counts': counts,
                 'window_minutes': self._window // 60}
 
@@ -1404,8 +1402,7 @@ class NostrPostStore:
             return
 
         pubkeys = [pk for pk, _ in accounts]
-        profiles = self._current_profiles(pubkeys, config, now)
-        if profiles is None:
+        if (profiles := self._current_profiles(pubkeys, config, now)) is None:
             self._report_no_relay(log)
             return
 
@@ -1416,8 +1413,7 @@ class NostrPostStore:
             self._expire(now)
             older_wanted = _ARCHIVE_FILL if len(self._archive) < _ARCHIVE_MIN else 0
         floor = now - max(self._window, _ARCHIVE_WINDOW if older_wanted else 0)
-        events = self._query_posts(pubkeys, profiles, config, floor)
-        if events is None:
+        if (events := self._query_posts(pubkeys, profiles, config, floor)) is None:
             self._report_no_relay(log)
             return
 
@@ -1488,11 +1484,9 @@ class NostrPostStore:
         for it into the archive. Returns how many joined the pool."""
         added = 0
         for ev in events:
-            in_window = now - ev['created_at'] <= self._window
-            if not in_window and older_wanted <= 0:
+            if not (in_window := now - ev['created_at'] <= self._window) and older_wanted <= 0:
                 continue
-            post = self._ingest(ev, now, log)
-            if post is None:
+            if (post := self._ingest(ev, now, log)) is None:
                 continue
             with self.lock:
                 if in_window:
@@ -1529,8 +1523,7 @@ class NostrPostStore:
                 or not isinstance(created, int) or created > now + 300):
             return None
         self._seen_events[eid] = created
-        urls = [u for u in image_urls(ev) if not _is_private_host(u)]
-        if not urls:
+        if not (urls := [u for u in image_urls(ev) if not _is_private_host(u)]):
             return None
         if self._skip_sensitive and is_sensitive(ev):
             return None
@@ -1563,8 +1556,7 @@ class NostrPostStore:
         when it joined the pool, else None."""
         now = int(time.time())
         with self.lock:
-            post = self._ingest(event, now)
-            if post is None or now - post['created_at'] > self._window:
+            if (post := self._ingest(event, now)) is None or now - post['created_at'] > self._window:
                 return None
             pk = post['pubkey']
             self._cursors[pk] = max(self._cursors.get(pk, 0), post['created_at'])
@@ -1684,8 +1676,7 @@ class NostrPostStore:
         for pk in pubkeys:
             if budget <= 0:
                 return
-            picture = profiles.get(pk, {}).get('picture')
-            if picture and not self._avatar_path(pk):
+            if (picture := profiles.get(pk, {}).get('picture')) and not self._avatar_path(pk):
                 self._save_avatar(pk, picture, config)
                 budget -= 1
 
@@ -1701,8 +1692,7 @@ class NostrPostStore:
         events, errors = query_relays(relays, [{'kinds': [3], 'authors': [pubkey], 'limit': 5}], config)
         lists = sorted((e for e in events if e.get('kind') == 3 and e.get('pubkey') == pubkey),
                        key=lambda e: -e.get('created_at', 0))
-        contact_list = next((e for e in lists if verify_event(e)), None)
-        if contact_list is None:
+        if (contact_list := next((e for e in lists if verify_event(e)), None)) is None:
             if len(errors) == len(relays):
                 return [], 'No relay could be reached'
             return [], 'No follow list found for this account'
@@ -1715,8 +1705,7 @@ class NostrPostStore:
                 follows.append(tag[1])
 
         profiles = self._profiles()
-        missing = [pk for pk in follows if pk not in profiles]
-        if missing:
+        if missing := [pk for pk in follows if pk not in profiles]:
             profiles, _ = self._lookup_profiles(missing, config, 0)
         return [{'pubkey': pk, 'npub': npub(pk), 'name': profiles.get(pk, {}).get('name', ''),
                  'avatar': bool(self._avatar_path(pk))} for pk in follows], None
@@ -1752,8 +1741,7 @@ class NostrPostStore:
         For the settings page, which shows who an npub is as soon as it is
         typed in. Returns {'name', 'npub', 'avatar'}; avatar is a bool.
         """
-        known = self._profiles().get(pubkey)
-        if (known is None
+        if ((known := self._profiles().get(pubkey)) is None
                 or (not known.get('name') and time.time() - known.get('checked', 0) > _TYPED_RETRY)
                 or (known.get('picture') and not self._avatar_path(pubkey))):
             self._lookup_profiles([pubkey], config, 1)
@@ -1800,8 +1788,8 @@ class NostrPostStore:
         """Up to _LOOKUP_AVATARS missing avatars in the background, at most
         one such round a minute."""
         with self.lock:
-            if (getattr(self, '_avatars_running', False)
-                    or time.time() - getattr(self, '_avatars_filled_at', 0) < 60):
+            if (self._avatars_running
+                    or time.time() - self._avatars_filled_at < 60):
                 return
             self._avatars_running = True
             self._avatars_filled_at = time.time()
@@ -1866,23 +1854,7 @@ class NostrPostStore:
 
         def merge(profiles):
             for pk in pubkeys:
-                new = working.get(pk, {})
-                old = profiles.get(pk, {})
-                merged = dict(old)
-                if new.get('updated', 0) >= old.get('updated', 0):
-                    for key in ('name', 'picture', 'updated'):
-                        if key in new:
-                            merged[key] = new[key]
-                if new.get('relays_updated', -1) > old.get('relays_updated', -1):
-                    merged['relays'] = new['relays']
-                    merged['relays_updated'] = new['relays_updated']
-                merged.setdefault('name', '')
-                merged.setdefault('picture', '')
-                merged.setdefault('updated', 0)
-                # Remembered even without a profile, so it is not asked for
-                # again on every page load - see _NO_PROFILE_RETRY.
-                merged['checked'] = now
-                profiles[pk] = merged
+                profiles[pk] = _merged_profile(profiles.get(pk, {}), working.get(pk, {}), now)
         stored = self._merge_profiles(merge)
         if avatars:
             self._fill_avatars(avatar_order or list(pubkeys), stored, config, avatars)

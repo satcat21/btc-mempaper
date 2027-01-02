@@ -25,8 +25,7 @@ def get_bitaxe_best_diff(self, ip):
             return jsonify({'success': False,
                             'message': 'Invalid miner address'}), 400
 
-        from lib.bitaxe_api import BitaxeAPI
-        bitaxe_api = getattr(self.image_renderer, 'bitaxe_api', None) or BitaxeAPI()
+        bitaxe_api = self.image_renderer.bitaxe_api
         miner_info = bitaxe_api.get_miner_info(ip)
 
         best_diff = miner_info.get('best_diff', 0)

@@ -17,7 +17,7 @@ function _nostrDuration(minutes) {
     else if (minutes >= 60 && minutes % 60 === 0) { value = minutes / 60; unit = 'hour'; }
     try {
         return new Intl.NumberFormat(lang, { style: 'unit', unit, unitDisplay: 'long' }).format(value);
-    } catch (e) {
+    } catch {
         return `${value} ${unit}${value === 1 ? '' : 's'}`;
     }
 }
@@ -85,7 +85,7 @@ function createDurationSliderInput(field, value) {
 
 // --- Followed accounts ---------------------------------------------------
 
-function createNostrAccountsInput(values, field) {
+function createNostrAccountsInput(values) {
     const container = document.createElement('div');
     container.className = 'nostr-accounts-container';
 
@@ -288,9 +288,6 @@ function _createNostrImportForm(toggleButton, list, onChange, onAdded) {
     return form;
 }
 
-// Copies the npub, to reuse or share it. Falls back to
-// execCommand because navigator.clipboard only exists in secure contexts, and
-// the device is usually reached over plain HTTP on the LAN.
 // The account's profile on Primal, in a new tab - like the link to a Bitaxe
 // miner's own page. The address is read when the link is used, so it follows
 // whatever the field holds by then, typed or canonicalised.
@@ -329,28 +326,12 @@ function _createNostrCopyButton(input) {
     const doneIcon = _createMaskIcon('/static/icons/check.svg', 16);
     btn.appendChild(copyIcon);
 
-    const markCopied = () => {
-        btn.replaceChildren(doneIcon);
-        setTimeout(() => btn.replaceChildren(copyIcon), 1500);
-    };
-    const fallbackCopy = (text) => {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;pointer-events:none';
-        document.body.appendChild(ta);
-        ta.select();
-        try { if (document.execCommand('copy')) markCopied(); } catch (_) {}
-        ta.remove();
-    };
-    btn.addEventListener('click', (e) => {
+    btn.addEventListener('click', async (e) => {
         e.preventDefault();
         const text = input.value.trim();
-        if (!text) return;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(markCopied).catch(() => fallbackCopy(text));
-        } else {
-            fallbackCopy(text);
-        }
+        if (!text || !await copyText(text)) return;
+        btn.replaceChildren(doneIcon);
+        setTimeout(() => btn.replaceChildren(copyIcon), 1500);
     });
     return btn;
 }
@@ -506,7 +487,7 @@ function _createNostrAccountRow(entry, onChange, profile, deferred) {
                 return;
             }
             applyProfile(data);
-        } catch (err) {
+        } catch {
             if (myId === requestId) {
                 nameEl.textContent = _nt('nostr_lookup_failed', 'Profile lookup failed');
                 nameEl.style.color = 'var(--text-secondary)';
@@ -589,7 +570,7 @@ function _nostrAge(ts) {
         else if (seconds < 3600) ago = rtf.format(-Math.floor(seconds / 60), 'minute');
         else if (seconds < 86400) ago = rtf.format(-Math.floor(seconds / 3600), 'hour');
         else ago = rtf.format(-Math.floor(seconds / 86400), 'day');
-    } catch (e) {
+    } catch {
         ago = `${Math.floor(seconds / 60)} min`;
     }
     const d = new Date(ts * 1000);
@@ -604,7 +585,9 @@ function _nostrAge(ts) {
 // its own moment, not on the clock's full minute: one published at 23:29:40
 // turns from 5 to 6 minutes at 23:35:40.
 function _nostrAgeStep(seconds) {
-    const unit = seconds < 3600 ? 60 : seconds < 86400 ? 3600 : 86400;
+    let unit = 86400;
+    if (seconds < 3600) unit = 60;
+    else if (seconds < 86400) unit = 3600;
     return unit - (seconds % unit);
 }
 
@@ -699,7 +682,7 @@ async function loadNostrPool() {
         }
         posts.forEach(post => list.appendChild(createNostrPostTile(post)));
         _nostrScheduleAges();
-    } catch (err) {
+    } catch {
         list.innerHTML = `<p style="grid-column:1/-1; text-align:center; color:var(--danger);">${escapeHtml(_nt('nostr_load_failed', 'Error loading Nostr posts'))}</p>`;
     }
 }
@@ -835,7 +818,7 @@ async function refreshNostrStatus() {
         el.replaceChildren(..._nostrFetchErrors(status));
         el.parentElement.style.display = el.childNodes.length ? '' : 'none';
         return status;
-    } catch (err) {
+    } catch {
         return null;
     }
 }
@@ -899,7 +882,7 @@ window._nostrSaveHook = () => {
     if (document.getElementById('nostr-fetch-status')) _nostrWatchFetch();
 };
 
-function createNostrManagementInterface(field) {
+function createNostrManagementInterface() {
     const container = document.createElement('div');
     container.className = 'meme-management-container';
 

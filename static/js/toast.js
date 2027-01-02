@@ -16,7 +16,7 @@
     // color, not an <img> tinted by a filter: it then always matches the title
     // next to it, including the darker shades the light theme swaps in for
     // contrast, which no fixed filter could follow.
-    var s = document.createElement('style');
+    const s = document.createElement('style');
     s.textContent = '.toast-title-icon{display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:4px;' +
         'background-color:currentColor;' +
         '-webkit-mask:var(--toast-icon) center/contain no-repeat;mask:var(--toast-icon) center/contain no-repeat}';
@@ -58,7 +58,7 @@
     // in AA-safe equivalents when the light theme is active; anything not in
     // this map (e.g. per-user donation/section colors, already split by
     // theme via _getLiveToastColor) passes through unchanged.
-    var _lightModeColorMap = {
+    const _lightModeColorMap = {
         '#f7931a': '#b7791f', // brand orange
         '#22c55e': '#15803d', // green-500
         '#28a745': '#15803d', // bootstrap green
@@ -227,7 +227,10 @@
         // A duration of 0 keeps the toast up until it is dismissed or its owner
         // replaces it, for progress that outlives any fixed timeout.
         let timer = autoDismissMs > 0 ? setTimeout(closeToast, autoDismissMs) : null;
-        toast.closeToast = () => { if (timer) clearTimeout(timer); closeToast(); };
+        toast.closeToast = () => {
+            clearTimeout(timer);
+            closeToast();
+        };
 
         toast.update = (newTitle, newBody, newTitleColor, newDismissMs) => {
             if (newTitle !== undefined && newTitle !== null) {
@@ -292,7 +295,7 @@
     };
 
     // Type-to-color map for showNotification
-    var _notifyColors = {
+    const _notifyColors = {
         success: '#28a745',
         error:   '#dc3545',
         warning: '#F7931A',
@@ -301,7 +304,7 @@
 
     // Type-to-icon map for showNotification. No 'info' entry - no icon asset
     // fits that case well yet, so info toasts stay title-only.
-    var _notifyIcons = {
+    const _notifyIcons = {
         success: { name: 'check', variant: 'success' },
         error:   { name: 'error', variant: 'error' },
         warning: { name: 'error', variant: 'accent' }
@@ -310,17 +313,17 @@
     window.showNotification = function (message, type, duration) {
         if (!type) type = 'info';
         if (!duration) duration = 5000;
-        var t = window.translations || {};
-        var color = _notifyColors[type] || _notifyColors.info;
-        var titles = {
+        const t = window.translations || {};
+        const color = _notifyColors[type] || _notifyColors.info;
+        const titles = {
             success: t.toast_success || 'Success',
             error:   t.toast_error   || 'Error',
             warning: t.toast_warning || 'Warning',
             info:    t.toast_info    || 'Info'
         };
-        var title = titles[type] || '';
-        var icon = _notifyIcons[type];
-        var titleParts = icon
+        const title = titles[type] || '';
+        const icon = _notifyIcons[type];
+        const titleParts = icon
             ? [_toastIcon(icon.name, icon.variant), ' ' + title]
             : title;
         // Pass as an array so the body renders as text. Messages here

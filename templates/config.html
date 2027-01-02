@@ -103,7 +103,7 @@
             <h3 class="confirm-modal-title"><img src="{{ url_for('static', filename='icons/delete.svg') }}" alt="" class="modal-title-icon"> <span data-i18n="delete_confirmation_title">{{ translations.delete_confirmation_title }}</span></h3>
             <p data-i18n="delete_confirmation_message">{{ translations.delete_confirmation_message }}</p>
             <div class="confirm-modal-buttons">
-                <button id="cancel-delete" class="confirm-modal-btn cancel" data-i18n="cancel">{{ translations.cancel or 'Cancel' }}</button>
+                <button id="cancel-delete" onclick="hideDeleteModal()" class="confirm-modal-btn cancel" data-i18n="cancel">{{ translations.cancel or 'Cancel' }}</button>
                 <button id="confirm-delete" class="confirm-modal-btn danger" data-i18n="delete">{{ translations.delete or 'Delete' }}</button>
             </div>
         </div>
@@ -116,7 +116,7 @@
             <h3 class="confirm-modal-title"><img src="{{ url_for('static', filename='icons/delete.svg') }}" alt="" class="modal-title-icon"> <span data-i18n="opsec_delete_confirmation_title">{{ translations.opsec_delete_confirmation_title }}</span></h3>
             <p data-i18n="opsec_delete_confirmation_message">{{ translations.opsec_delete_confirmation_message }}</p>
             <div class="confirm-modal-buttons">
-                <button id="opsec-cancel-delete" class="confirm-modal-btn cancel" data-i18n="cancel">{{ translations.cancel or 'Cancel' }}</button>
+                <button id="opsec-cancel-delete" onclick="hideOpsecDeleteModal()" class="confirm-modal-btn cancel" data-i18n="cancel">{{ translations.cancel or 'Cancel' }}</button>
                 <button id="opsec-confirm-delete" class="confirm-modal-btn danger" data-i18n="delete">{{ translations.delete or 'Delete' }}</button>
             </div>
         </div>
@@ -265,19 +265,20 @@
     <script src="static/js/confirm-modal.js"></script>
     <script src="static/js/number-format.js"></script>
     <script src="static/js/toast.js"></script>
+    <script src="static/js/page-sync.js"></script>
     <script src="static/js/session-manager.js"></script>
-    <!-- config.js split by section. These are classic scripts sharing one global
-         scope, so the order below is the original file's order and must be kept. -->
+    <!-- Classic scripts sharing one global scope, so their order matters. -->
     <script src="static/js/config/01-validation.js"></script>
     <script src="static/js/config/02-core.js"></script>
     <script src="static/js/config/03-sections.js"></script>
     <script src="static/js/config/04-navigation.js"></script>
     <script src="static/js/config/05-preview.js"></script>
-    <script src="static/js/config/06-opsec.js"></script>
+    <script src="static/js/config/06-images.js"></script>
     <script src="static/js/config/07-toasts.js"></script>
-    <script src="static/js/config/08-modals.js"></script>
+    <script src="static/js/config/08-live.js"></script>
     <script src="static/js/config/09-nostr.js"></script>
     <script src="static/js/config/10-gallery.js"></script>
+    <script src="static/js/config/11-rebuild.js"></script>
     <script>
     (function() {
         var mole = document.getElementById('pepe-mole');

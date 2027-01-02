@@ -1,5 +1,4 @@
-"""The two public entry points producing the web and e-ink images from a single layout pass, including the cached-meme fast path.
-"""
+"""Producing the web and the e-ink image from one set of data."""
 
 import os
 
@@ -34,7 +33,11 @@ def needs_network_stats(config, block_types=None):
 
 
 class DualImageMixin:
-    """The two public entry points producing the web and e-ink images from a single layout pass, including the cached-meme fast path."""
+    """Produces the web and the e-ink image.
+
+    render_dual_images() lays out a new dashboard, and
+    render_dual_images_with_cached_meme() draws the current one again.
+    """
 
     def _fee_and_height(self, block_height, mempool_api, precached_fee):
         """The configured fee, and the height to print: the block being drawn
@@ -61,7 +64,7 @@ class DualImageMixin:
         """The (render function, data) entry for one block type, or None when
         it is switched off or has nothing to show."""
         if block_type == 'donation':
-            donation = getattr(self, '_donation_data', None)
+            donation = self._donation_data
             if donation and self.config.get("show_donation_block", False):
                 return self.render_donation_block, donation
             return None
@@ -84,7 +87,6 @@ class DualImageMixin:
     def _render_web_and_eink(self, block_height, block_hash, mempool_api, shared_data, skip_hash_frame=False):
         """Draw both images from the same data. The e-ink image is None when
         no panel is connected."""
-        self._apply_layout_settings()
         web_img = self._render_image_with_shared_data(
             block_height, block_hash, mempool_api, shared_data,
             web_quality=True, skip_hash_frame=skip_hash_frame
@@ -106,39 +108,31 @@ class DualImageMixin:
                            preserve_info_blocks=None, precached_price=None, precached_bitaxe=None,
                            precached_fee=None, precached_network=None, skip_hash_frame=False):
         """
-        Render both web-quality and e-ink optimized images efficiently.
-        Optimized to share common elements and reduce API calls.
+        Render the web and the e-ink image for a block.
+
+        The precached_* readings are used instead of asking their APIs.
 
         Args:
-            block_height (str): Current Bitcoin block height
-            block_hash (str): Current Bitcoin block hash
-            mempool_api (MempoolAPI, optional): Mempool API instance for formatting
-            override_content_path (str, optional): Force specific meme/image path
-            preserve_info_blocks (list, optional): List of block types to preserve ['wallet', 'bitaxe', 'price']
-            precached_price (dict, optional): Pre-cached price data to avoid API call
-            precached_bitaxe (dict, optional): Pre-cached Bitaxe data to avoid API call
-            precached_fee (dict, optional): Pre-cached fee recommendations to avoid API call
-            precached_network (dict, optional): Pre-cached network stats to avoid API call
-            skip_hash_frame (bool): Leave the hash frame out, to be patched in once the hash is known
+            override_content_path: Show this image instead of a random meme
+            preserve_info_blocks: The types of the info blocks to show, such as
+                ['wallet', 'bitaxe', 'price'], instead of choosing them
+            skip_hash_frame: Leave the hash frame out, to be patched in once the hash is known
 
         Returns:
-            tuple: (web_image, eink_image, content_path, displayed_blocks) - PIL.Image objects, content path, and displayed block types
+            (web image, e-ink image, path of the image shown, types of the info blocks shown)
         """
         holiday_info = self.get_today_btc_holiday()
         configured_fee, api_block_height = self._fee_and_height(block_height, mempool_api, precached_fee)
 
         # A path chosen ahead of time can be gone by now - a meme deleted or
-        # synced away, a Nostr card cleaned up. Replace it before the layout:
-        # the layout would otherwise fit the info blocks around no image, and
-        # the fallback then drew a full-height one over them, while the e-ink
-        # pass, asking again, could get nothing at all.
+        # synced away, a Nostr card cleaned up. Replaced before the layout, which
+        # fits the info blocks around the image.
         content_path = override_content_path
         if content_path and not os.path.exists(content_path):
             print(f"⚠️ Selected image {content_path} no longer exists — picking another")
             content_path = None
             preserve_info_blocks = None
-        if not content_path:
-            content_path = self.pick_random_meme()
+        content_path = content_path or self.pick_random_meme()
 
         # Which block types to build, in display order:
         #   None  = all enabled blocks (a meme-first layout then randomises)
@@ -156,19 +150,14 @@ class DualImageMixin:
         if needs_network_stats(self.config, active_types):
             network = precached_network or (mempool_api.get_network_stats() if mempool_api else None)
 
-        if active_types is None:
-            # The balances always come last, below a donation.
-            block_types = [t for t in INFO_BLOCK_SETTINGS if t != 'wallet'] + ['donation', 'wallet']
-        else:
-            block_types = active_types
-        info_blocks = []
-        displayed_blocks = []
-        for block_type in block_types:
-            entry = self._build_info_block(block_type, block_height, price=precached_price,
-                                           bitaxe=precached_bitaxe, network=network)
-            if entry:
-                info_blocks.append(entry)
-                displayed_blocks.append(block_type)
+        # The balances always come last, below a donation.
+        block_types = active_types if active_types is not None else [
+            *(t for t in INFO_BLOCK_SETTINGS if t != 'wallet'), 'donation', 'wallet']
+        readings = {'price': precached_price, 'bitaxe': precached_bitaxe, 'network': network}
+        built = {block_type: self._build_info_block(block_type, block_height, **readings)
+                 for block_type in block_types}
+        displayed_blocks = [block_type for block_type, entry in built.items() if entry]
+        info_blocks = [built[block_type] for block_type in displayed_blocks]
 
         shared_data = {
             "holiday_info": holiday_info,
@@ -192,21 +181,13 @@ class DualImageMixin:
                                              precached_price=None, precached_bitaxe=None, precached_fee=None,
                                              precached_network=None):
         """
-        Render both web-quality and e-ink optimized images using a specific cached meme.
-        Used when configuration changes require image refresh but meme should stay the same.
+        Render both images around a meme that is shown already.
 
-        Args:
-            block_height (str): Current Bitcoin block height
-            block_hash (str): Current Bitcoin block hash
-            cached_meme_path (str): Path to the cached meme to use
-            mempool_api (MempoolAPI, optional): Mempool API instance for formatting
-            precached_price (dict, optional): Pre-cached price data as fallback
-            precached_bitaxe (dict, optional): Pre-cached Bitaxe data as fallback
-            precached_fee (dict, optional): Pre-cached fee data as fallback
-            precached_network (dict, optional): Pre-cached network stats as fallback
+        For a configuration change, which redraws the data but not the meme.
+        See render_dual_images() for the arguments.
 
         Returns:
-            tuple: (web_image, eink_image, meme_path) - Both PIL.Image objects and used meme path
+            (web image, e-ink image, path of the meme)
         """
         config = self.config
         holiday_info = self.get_today_btc_holiday()
@@ -215,7 +196,7 @@ class DualImageMixin:
         # When the meme-first layout is active, check upfront whether any info block
         # could actually fit below the cached meme. If not, skip all data fetching —
         # except for a guaranteed donation, which the renderer reserves space for.
-        donation = getattr(self, '_donation_data', None)
+        donation = self._donation_data
         donation_guaranteed = (isinstance(donation, dict) and bool(donation.get('_guaranteed'))
                                and config.get("show_donation_block", False))
         block_types = [*INFO_BLOCK_SETTINGS, 'donation']

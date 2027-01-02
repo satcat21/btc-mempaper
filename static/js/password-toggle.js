@@ -21,13 +21,13 @@
 (function () {
     'use strict';
 
-    var SHOWN = '/static/icons/visibility.svg';
-    var HIDDEN = '/static/icons/visibility_off.svg';
-    var STYLE_ID = 'mempaper-password-toggle-style';
+    const SHOWN = '/static/icons/visibility.svg';
+    const HIDDEN = '/static/icons/visibility_off.svg';
+    const STYLE_ID = 'mempaper-password-toggle-style';
 
     function injectStyles() {
         if (document.getElementById(STYLE_ID)) return;
-        var css = [
+        const css = [
             '.pw-toggle-wrap{position:relative;display:block;width:100%}',
             '.pw-toggle-wrap>input{width:100%;box-sizing:border-box;padding-right:2.4em}',
             '.pw-toggle-btn{position:absolute;top:50%;right:.55em;transform:translateY(-50%);',
@@ -42,21 +42,21 @@
             '-webkit-mask-position:center;mask-position:center}',
             '@media (prefers-reduced-motion:reduce){.pw-toggle-btn{transition:none}}'
         ].join('');
-        var el = document.createElement('style');
+        const el = document.createElement('style');
         el.id = STYLE_ID;
         el.textContent = css;
         (document.head || document.documentElement).appendChild(el);
     }
 
     function label(revealed) {
-        var t = window.translations || {};
+        const t = window.translations || {};
         return revealed
             ? (t.hide_password || 'Hide password')
             : (t.show_password || 'Show password');
     }
 
     function paint(icon, btn, revealed) {
-        var path = revealed ? HIDDEN : SHOWN;
+        const path = revealed ? HIDDEN : SHOWN;
         icon.style.webkitMaskImage = "url('" + path + "')";
         icon.style.maskImage = "url('" + path + "')";
         btn.title = label(revealed);
@@ -72,15 +72,15 @@
         if (input.getAttribute('aria-hidden') === 'true') return;
         input.dataset.pwToggle = '1';
 
-        var parent = input.parentNode;
+        const parent = input.parentNode;
         if (!parent) return;
 
-        var wrap = document.createElement('div');
+        const wrap = document.createElement('div');
         wrap.className = 'pw-toggle-wrap';
         parent.insertBefore(wrap, input);
         wrap.appendChild(input);
 
-        var btn = document.createElement('button');
+        const btn = document.createElement('button');
         // Explicitly a button: these inputs sit inside <form> elements, where
         // the default type is submit and a click would post the form instead
         // of revealing anything.
@@ -88,23 +88,23 @@
         btn.className = 'pw-toggle-btn';
         btn.tabIndex = 0;
 
-        var icon = document.createElement('span');
+        const icon = document.createElement('span');
         btn.appendChild(icon);
         paint(icon, btn, false);
 
         btn.addEventListener('click', function (e) {
             e.preventDefault();
             e.stopPropagation();
-            var revealed = input.type === 'text';
+            const revealed = input.type === 'text';
             input.type = revealed ? 'password' : 'text';
             paint(icon, btn, !revealed);
             // The caret goes back where it was: switching type moves it to the
             // end, which is wrong for someone correcting a character mid-string.
             try {
-                var pos = input.value.length;
+                const pos = input.value.length;
                 input.focus({ preventScroll: true });
                 input.setSelectionRange(pos, pos);
-            } catch (_) { /* setSelectionRange is not valid on every type */ }
+            } catch { /* setSelectionRange is not valid on every type */ }
         });
 
         wrap.appendChild(btn);
@@ -112,8 +112,8 @@
 
     function scan(root) {
         if (!root || !root.querySelectorAll) return;
-        var found = root.querySelectorAll('input[type="password"]');
-        for (var i = 0; i < found.length; i++) decorate(found[i]);
+        const found = root.querySelectorAll('input[type="password"]');
+        for (let i = 0; i < found.length; i++) decorate(found[i]);
     }
 
     function start() {
@@ -121,8 +121,8 @@
         scan(document);
         if (!window.MutationObserver) return;
         new MutationObserver(function (records) {
-            for (var i = 0; i < records.length; i++) {
-                var rec = records[i];
+            for (let i = 0; i < records.length; i++) {
+                const rec = records[i];
                 // A field that becomes a password field after it is already on
                 // the page is not an insertion, so watching children alone
                 // would let it through undecorated. decorate() is idempotent,
@@ -131,9 +131,9 @@
                     decorate(rec.target);
                     continue;
                 }
-                var added = rec.addedNodes;
-                for (var j = 0; j < added.length; j++) {
-                    var node = added[j];
+                const added = rec.addedNodes;
+                for (let j = 0; j < added.length; j++) {
+                    const node = added[j];
                     if (node.nodeType !== 1) continue;
                     if (node.tagName === 'INPUT') decorate(node);
                     else scan(node);

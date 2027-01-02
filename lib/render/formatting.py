@@ -18,6 +18,7 @@ from managers.fee_tier_baseline import TIERS
 # manual    fixed sat/vB thresholds the user sets by hand.
 MODES = ("constant", "relative", "manual")
 
+
 def normalise_mode(raw):
     """The stored scale name, or the default if it is not one we know."""
     raw = str(raw or "").strip()
@@ -153,7 +154,7 @@ def _deepen(rgb, factor=DEEPEN_AMOUNT):
 
 def _hex(rgb):
     """An (r, g, b) triple as the "#rrggbb" the config page draws with."""
-    return "#%02X%02X%02X" % tuple(int(max(0, min(255, v))) for v in rgb)
+    return "#{:02X}{:02X}{:02X}".format(*tuple(int(max(0, min(255, v))) for v in rgb))
 
 
 # The fee slider's far right, as a multiple of the value it centres on. Four
@@ -323,7 +324,7 @@ class FormattingMixin:
         Each is read independently: a tier with too little history simply has no
         median yet, and that must not cost the other four theirs.
         """
-        store = getattr(self, "fee_baseline", None)
+        store = self.fee_baseline
         tiers = {}
         for tier in TIERS:
             baseline = stats = None
@@ -514,7 +515,7 @@ class FormattingMixin:
 
         neutral_band = NEUTRAL_BAND
         baseline = None
-        store = getattr(self, "fee_baseline", None)
+        store = self.fee_baseline
         if store is not None and mode == "relative":
             # Against the same tier's own history, so the ratio carries no
             # constant offset from whichever priority level is configured.
@@ -564,16 +565,15 @@ class FormattingMixin:
         return (_lighten(top_color),
                 bottom_color if bottom_is_base else _deepen(bottom_color))
 
-
     def get_localized_date(self, block_height=None):
         """
         Get current date formatted according to the configured language.
         For genesis block (height 0), returns the actual genesis block date.
-        
+
         Args:
             block_height (int or str, optional): Block height to determine date.
                                                   If 0, uses genesis block date.
-        
+
         Returns:
             str: Localized date string
         """
@@ -593,59 +593,58 @@ class FormattingMixin:
                 return "%d%s" % (n, "tsnrhtdd"[(n//10%10!=1)*(n%10<4)*n%10::4])
             day_ordinal = ordinal(today.day)
             return f"{today.strftime('%B')} {day_ordinal}, {today.year}"
-        
-        elif self.lang == "de":
+
+        if self.lang == "de":
             # German format (e.g., "22. Juli 2025")
             return format_date(today, format="d. MMMM y", locale="de")
-        
-        elif self.lang == "es":
+
+        if self.lang == "es":
             # Spanish format (e.g., "22 de julio de 2025")
             return format_date(today, format="d 'de' MMMM 'de' y", locale="es")
-        
-        elif self.lang == "fr":
+
+        if self.lang == "fr":
             # French format (e.g., "22 juillet 2025")
             return format_date(today, format="d MMMM y", locale="fr")
-        
-        elif self.lang == "it":
+
+        if self.lang == "it":
             # Italian format (e.g., "22 luglio 2025")
             return format_date(today, format="d MMMM y", locale="it")
-        
-        else:
-            return today.strftime("%Y-%m-%d")
-    
+
+        return today.strftime("%Y-%m-%d")
+
     def get_optimal_date_font_size(self, date_text, max_width=None, max_font_size=None, min_font_size=None):
         """
         Calculate optimal font size for date text to fit within display width.
-        
+
         Args:
             date_text (str): The date text to measure
             max_width (int, optional): Maximum width in pixels. Defaults to 90% of display width.
             max_font_size (int, optional): Maximum font size to try. Defaults to config value or 48.
             min_font_size (int, optional): Minimum font size allowed. Defaults to config value or 20.
-        
+
         Returns:
             int: Optimal font size that fits the text within the width constraints
         """
         if max_width is None:
             max_width = int(self.width * 0.9)  # Use 90% of display width as default
-        
+
         if max_font_size is None:
             max_font_size = self._scale_font_size(self.config.get("date_font_max_size", 48), min_value=20)
-        
+
         if min_font_size is None:
-            min_font_size = self._scale_font_size(self.config.get("date_font_min_size", 32), min_value=14)
-        
+            min_font_size = self._scale_font_size(self.config.get("date_font_min_size", 24), min_value=14)
+
         # Start with the maximum font size and work down
         for font_size in range(max_font_size, min_font_size - 1, -1):
             try:
                 test_font = self._get_font(self.font_bold, font_size)
                 bbox = test_font.getbbox(date_text)
                 text_width = bbox[2] - bbox[0]
-                
+
                 if text_width <= max_width:
                     return font_size
             except Exception:
                 continue
-        
+
         # If all else fails, return minimum font size
         return min_font_size

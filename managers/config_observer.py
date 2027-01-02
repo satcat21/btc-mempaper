@@ -6,7 +6,6 @@ Deriving them takes seconds on a Pi Zero, so the result is kept on disk.
 
 import threading
 import time
-from typing import List, Optional
 
 from managers.secure_cache_manager import SecureCacheManager
 from utils.privacy_utils import BitcoinPrivacyMasker
@@ -37,37 +36,21 @@ class AsyncAddressCacheManager:
         self.secure_cache_manager = SecureCacheManager(cache_file)
         self.cache = self.secure_cache_manager.load_cache()
 
+    def reload(self):
+        """Read the cache again, as another process may have written it."""
+        self.cache = self.secure_cache_manager.load_cache()
+
     def _save_cache(self) -> bool:
         return self.secure_cache_manager.save_cache(self.cache)
 
-    def get_addresses(self, cache_key: str) -> Optional[List[str]]:
-        """
-        Get cached addresses for a simple cache key (used by wallet_balance_api).
-        
-        Args:
-            cache_key: Cache key in format "xpub...:count"
-            
-        Returns:
-            List of addresses if cached, None if not found
-        """
-        if cache_key in self.cache:
-            entry = self.cache[cache_key]
-            if isinstance(entry, dict) and 'addresses' in entry:
-                return entry['addresses']
-            elif isinstance(entry, list):
-                # Legacy format - just a list of addresses
-                return entry
-        
-        return None
-    
-    def cache_addresses(self, cache_key: str, addresses: List[str]):
-        """
-        Cache addresses for a simple cache key (used by wallet_balance_api).
-        
-        Args:
-            cache_key: Cache key in format "xpub...:count"
-            addresses: List of addresses to cache
-        """
+    def get_addresses(self, cache_key: str) -> list[str] | None:
+        """The addresses stored under a key such as "xpub...:20", or None."""
+        entry = self.cache.get(cache_key)
+        # Files of old versions hold the bare list.
+        return entry.get('addresses') if isinstance(entry, dict) else entry
+
+    def cache_addresses(self, cache_key: str, addresses: list[str]):
+        """Store the addresses of a key."""
         existing = self.cache.get(cache_key)
         if isinstance(existing, dict) and existing.get('addresses') == addresses:
             # A caller that waited on another scan's result hands the same list
@@ -78,24 +61,24 @@ class AsyncAddressCacheManager:
             'timestamp': time.time(),
             'count': len(addresses)
         }
-        
+
         self._save_cache()
         print(f"💾 Cached {len(addresses)} addresses for {BitcoinPrivacyMasker.mask_text(cache_key)}")
-    
-    def invalidate_cache(self, pattern: str = None):
-        """
-        Invalidate cache entries matching a pattern.
-        
-        Args:
-            pattern: Pattern to match cache keys (if None, clears all)
-        """
-        if pattern is None:
-            self.cache.clear()
-            print("🗑️ Cleared all async cache entries")
-        else:
-            keys_to_remove = [k for k in self.cache.keys() if pattern in k]
-            for key in keys_to_remove:
-                del self.cache[key]
-            print(f"🗑️ Cleared {len(keys_to_remove)} async cache entries matching '{pattern}'")
-        
+
+    def drop_superseded(self, prefix: str, keep_key: str) -> int:
+        """Delete the entries whose key starts with prefix, apart from keep_key.
+        Returns how many there were."""
+        stale = [key for key in self.cache if key.startswith(prefix) and key != keep_key]
+        for key in stale:
+            del self.cache[key]
+        if stale:
+            self._save_cache()
+        return len(stale)
+
+    def invalidate_cache(self, pattern: str = ''):
+        """Delete the entries whose key contains pattern, by default all."""
+        keys = [key for key in self.cache if pattern in key]
+        for key in keys:
+            del self.cache[key]
+        print(f"🗑️ Cleared {len(keys)} cached address lists")
         self._save_cache()

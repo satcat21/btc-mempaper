@@ -1,10 +1,9 @@
 """The block-hash frame around the meme and the block info drawn inside it.
 """
 
-from PIL import Image
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 
-from utils.number_format import EU, group_mark
+from utils.number_format import group_mark
 
 # How much of its natural width a thousands separator takes in the block height,
 # so that the number fits comfortably inside the frame.
@@ -125,16 +124,17 @@ class HashFrameMixin:
         inner = (columns * 2 - 4) * (right - left) + (columns - 1) * self._pair_gap()
         return max(self._scale_px(200, min_value=80), inner - 2 * self._scale_px(8, min_value=3))
 
-    def _fit_height_font(self, text, font, separator):
-        """(font, text width) for the block height, scaled down if it is too wide."""
-        width = self._squeezed_text_width(text, font, _SEPARATOR_WIDTH, separator)
+    def _lay_out_height(self, text, font, separator):
+        """(font, glyphs, separators, width) of the block height, in a smaller
+        font if it is too wide. See _squeezed_glyphs."""
+        glyphs, separators, width = self._squeezed_glyphs(text, font, separator, _SEPARATOR_WIDTH)
         target = self._frame_text_width()
-        if width <= target:
-            return font, width
-        size = max(self._scale_font_size(20, min_value=12),
-                   int(self._scale_font_size(124, min_value=52) * target / width))
-        font = self._get_font(self.font_block_height, size)
-        return font, self._squeezed_text_width(text, font, _SEPARATOR_WIDTH, separator)
+        if width > target:
+            size = max(self._scale_font_size(20, min_value=12),
+                       int(self._scale_font_size(124, min_value=52) * target / width))
+            font = self._get_font(self.font_block_height, size)
+            glyphs, separators, width = self._squeezed_glyphs(text, font, separator, _SEPARATOR_WIDTH)
+        return font, glyphs, separators, width
 
     def _render_block_info_with_data(self, img, draw, block_height, block_hash, font_block_value,
                                      mempool_api, shared_data, web_quality, skip_hash_frame=False):
@@ -155,8 +155,8 @@ class HashFrameMixin:
             text = self._format_number(int(height), 0)
         except ValueError:
             text = height
-        separator = group_mark(getattr(self, 'number_format', EU))
-        font, text_width = self._fit_height_font(text, font_block_value, separator)
+        separator = group_mark(self.number_format)
+        font, glyphs, separators, text_width = self._lay_out_height(text, font_block_value, separator)
 
         frame_y = self.height - self.block_height_area
         if not skip_hash_frame:
@@ -168,9 +168,9 @@ class HashFrameMixin:
         value_y = (frame_y + self._scale_px(24, min_value=8)
                    - self._scale_px(25, min_value=8) + centering)
         x = (self.width - text_width) // 2
-        self.draw_vertical_gradient_text(img, draw, text, x, value_y + self._scale_px(10, min_value=3),
-                                         font, top_color, bottom_color,
-                                         dot_fraction=_SEPARATOR_WIDTH, squeeze_char=separator)
+        self.draw_vertical_gradient_text(img, glyphs, text_width, x,
+                                         value_y + self._scale_px(10, min_value=3),
+                                         font, top_color, bottom_color)
         if configured_fee is None:
             return
 
@@ -179,9 +179,7 @@ class HashFrameMixin:
         digits = ''.join(c for c in text if c.isdigit()) or text
         _, top, _, bottom = font.getbbox(digits)
         fee_y = value_y + bottom - top + self._scale_px(42, min_value=14)
-        spans = [] if separator != ',' else [
-            (x + start, x + end) for start, end
-            in self._squeezed_char_spans(text, font, _SEPARATOR_WIDTH, separator)]
+        spans = [(x + start, x + end) for start, end in separators] if separator == ',' else []
         self._draw_fee_label(draw, configured_fee, fee_y, bottom_color, spans, x + text_width / 2.0)
 
     def _draw_fee_label(self, draw, fee, y, color, comma_spans, middle):

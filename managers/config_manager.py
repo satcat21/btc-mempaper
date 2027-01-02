@@ -10,310 +10,214 @@ import json
 import logging
 import os
 import threading
-from typing import Dict, Any, List, Callable
+from typing import Any
+from collections.abc import Callable
 
 from utils.atomic_io import atomic_write_json
 from utils.technical_config import MEMPOOL_DEFAULT_ONION
 
-# File watching functionality (install with: pip install watchdog)
-try:
-    from watchdog.observers import Observer
-    from watchdog.events import FileSystemEventHandler
-    WATCHDOG_AVAILABLE = True
-except ImportError:
-    print("⚠ watchdog not installed - config auto-reload disabled. Install with: pip install watchdog")
-    WATCHDOG_AVAILABLE = False
-    Observer = None
-    FileSystemEventHandler = None
-
-# Secure configuration support (optional)
-try:
-    from managers.secure_config_manager import SecureConfigManager
-    SECURE_CONFIG_AVAILABLE = True
-except ImportError:
-    SECURE_CONFIG_AVAILABLE = False
-    SecureConfigManager = None
+from managers.secure_config_manager import SecureConfigManager, migrate_legacy_filenames
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
 
 
-class ConfigFileHandler(FileSystemEventHandler if WATCHDOG_AVAILABLE else object):
-    """Handles file system events for configuration file changes."""
+class ConfigFileHandler(FileSystemEventHandler):
+    """Reloads the configuration once its file has stopped changing."""
+
+    DEBOUNCE_SECONDS = 1.0
 
     def __init__(self, config_manager):
-        """Initialize with reference to config manager."""
-        super().__init__() if WATCHDOG_AVAILABLE else None
-        self.config_manager = config_manager
-        self._debounce_lock = threading.Lock()
-        self._debounce_timer = None
-        self.debounce_delay = 1.0  # seconds to wait after last event before reloading
+        super().__init__()
+        self._config_manager = config_manager
+        self._path = os.path.abspath(config_manager.config_path)
+        self._lock = threading.Lock()
+        self._timer = None
 
     def on_modified(self, event):
-        """Handle file modification events."""
-        if not WATCHDOG_AVAILABLE:
+        """Start the countdown to a reload, or start it over."""
+        if event.is_directory or os.path.abspath(event.src_path) != self._path:
             return
-
-        if event.is_directory:
-            return
-
-        if os.path.abspath(event.src_path) == os.path.abspath(self.config_manager.config_path):
-            # Cancel any pending reload and restart the timer — only the last
-            # event in a burst triggers a reload (cancel-and-restart debounce).
-            with self._debounce_lock:
-                if self._debounce_timer is not None:
-                    self._debounce_timer.cancel()
-                self._debounce_timer = threading.Timer(
-                    self.debounce_delay, self._fire_reload
-                )
-                self._debounce_timer.start()
-
-    def _fire_reload(self):
-        """Called once after the debounce window; clears the timer and reloads."""
-        with self._debounce_lock:
-            self._debounce_timer = None
-        self.config_manager._reload_config_from_file()
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.DEBOUNCE_SECONDS, self._config_manager._reload_config_from_file)
+            self._timer.start()
 
 
 class ConfigManager:
     """Manages application configuration with validation, web interface support, and dynamic reloading."""
-    
-    def __init__(self, config_path="config/config.json", enable_secure_config=True):
+
+    def __init__(self, config_path="config/config.json"):
         """
-        Initialize configuration manager with file watching and optional encryption.
-        
+        Load the configuration and watch its file for changes.
+
         Args:
             config_path (str): Path to configuration file
-            enable_secure_config (bool): Enable secure configuration management
         """
         self.config_path = config_path
-        self.enable_secure_config = enable_secure_config
-        
-        # Rename the old .secure.json files before anything opens them. The
-        # name claimed a protection the device-key scheme never delivered.
-        if SECURE_CONFIG_AVAILABLE:
-            try:
-                from managers.secure_config_manager import migrate_legacy_filenames
-                migrate_legacy_filenames()
-            except Exception as e:
-                print(f"⚠️ Legacy filename migration skipped: {e}")
 
-        self.secure_manager = None
-        if enable_secure_config and SECURE_CONFIG_AVAILABLE:
-            try:
-                self.secure_manager = SecureConfigManager(self.config_path)
-            except Exception as e:
-                print(f"⚠️ Failed to initialize secure config manager: {e}")
-                self.secure_manager = None
-        elif enable_secure_config and not SECURE_CONFIG_AVAILABLE:
-            print("⚠️ Secure configuration requested but not available (install cryptography)")
-        
+        # Renames the old .secure.json files, before anything opens them.
+        try:
+            migrate_legacy_filenames()
+        except Exception as e:
+            print(f"⚠️ Legacy filename migration skipped: {e}")
+
+        self.secure_manager = SecureConfigManager(self.config_path)
+        # The sensitive settings that the last save could not write, by name.
+        self.last_skipped_sensitive = []
         self.config = self.load_config()
 
-        # Bring an existing install onto the current encryption scheme. Only
-        # rewrites when the data was read with a superseded key.
-        if self.secure_manager:
-            try:
-                self.secure_manager.migrate_to_current_scheme()
-                self.secure_manager.migrate_encrypted_to_plaintext()
-            except Exception as e:
-                print(f"⚠️ Secure config migration skipped: {e}")
+        # Only rewrites a file that an old version has encrypted.
+        try:
+            self.secure_manager.migrate_encrypted_to_plaintext()
+        except Exception as e:
+            print(f"⚠️ Secure config migration skipped: {e}")
 
         self.config_lock = threading.RLock()  # Thread-safe config access
         self.change_callbacks = []  # List of callbacks to call when config changes
         self.file_observer = None
-        
-        # On Windows, force config reload and callback notification immediately after loading config
-        if os.name == 'nt':
-            self._reload_config_from_file()
-            self._notify_change_callbacks(self.config)
-        
-        # Check if file watching should be disabled (for faster PC startup)
-        disable_watching = self.config.get("disable_config_file_watching", False)
-        self.watching_enabled = not disable_watching
-        
-        if disable_watching:
-            print("⚙️ Config file watching disabled for faster startup")
-        
-        # Start file watching (only if enabled)
-        self._start_file_watching()
-    
-    def add_change_callback(self, callback: Callable[[Dict[str, Any]], None]):
+
+        if self.config.get("disable_config_file_watching", False):
+            print("⚙️ Config file watching disabled")
+        else:
+            self.start_file_watching()
+
+    def add_change_callback(self, callback: Callable[[dict[str, Any]], None]):
         """
         Add a callback function to be called when configuration changes.
-        
+
         Args:
             callback: Function that accepts the new config dict as parameter
         """
         self.change_callbacks.append(callback)
-    
-    def _start_file_watching(self):
+
+    def start_file_watching(self):
         """Start watching the config file for changes."""
-        if not WATCHDOG_AVAILABLE or not self.watching_enabled:
-            print("⚠ File watching disabled (watchdog not available or disabled)")
-            return
-        
         try:
             self.file_observer = Observer()
             event_handler = ConfigFileHandler(self)
-            
+
             watch_dir = os.path.dirname(os.path.abspath(self.config_path)) or "."
             self.file_observer.schedule(event_handler, watch_dir, recursive=False)
             self.file_observer.start()
-            
+
         except Exception as e:
             print(f"⚠ Could not start file watching: {e}")
             self.file_observer = None
-    
-    def _stop_file_watching(self):
+
+    def stop_file_watching(self):
         """Stop watching the config file."""
         if self.file_observer:
             self.file_observer.stop()
             self.file_observer.join()
             self.file_observer = None
             logging.getLogger(__name__).debug("Config file watching stopped")
-    
+
     def _reload_config_from_file(self):
         """Reload configuration from file and notify callbacks."""
         try:
             with self.config_lock:
                 old_config = self.config.copy()
                 new_config = self.load_config()
-                
+
                 if new_config != old_config:
                     self.config = new_config
                     print("⚙️ Configuration reloaded from file")
-                    
+
                     self._notify_change_callbacks(new_config)
-                else:
-                    pass  # file touched but content unchanged — no action needed
-                    
+
         except Exception as e:
             print(f"❌ Error reloading config: {e}")
-    
-    def _notify_change_callbacks(self, new_config: Dict[str, Any]):
+
+    def _notify_change_callbacks(self, new_config: dict[str, Any]):
         """Notify all registered callbacks about config changes."""
         for callback in self.change_callbacks:
             try:
                 callback(new_config)
             except Exception as e:
                 print(f"❌ Error in config change callback {callback.__name__}: {e}")
-    
-    def get_current_config(self) -> Dict[str, Any]:
+
+    def get_current_config(self) -> dict[str, Any]:
         """Get current configuration (thread-safe), including secure fields for web interface."""
         with self.config_lock:
             merged_config = self.config.copy()
-            
+
             # Merge secure config if available. The cached accessor skips the
             # re-read and decrypt while the files are untouched: this runs
             # several times per outgoing HTTP request via the mempool helpers
             # in block_monitor and block_reward_cache.
-            if self.secure_manager:
-                try:
-                    secure_config = self.secure_manager.get_sensitive_fields_cached()
-                    if secure_config:
-                        merged_config.update(secure_config)
-                except Exception as e:
-                    logging.warning(f"Could not load secure config for web interface: {e}")
-            
+            try:
+                merged_config.update(self.secure_manager.get_sensitive_fields_cached() or {})
+            except Exception as e:
+                logging.warning(f"Could not load secure config for web interface: {e}")
+
             return merged_config
-    
+
     def get(self, key: str, default: Any = None) -> Any:
         """
         Get a configuration value by key (thread-safe).
-        
+
         Args:
             key: Configuration key to retrieve
             default: Default value if key not found
-            
+
         Returns:
             Configuration value or default (with fallback to default config)
         """
         with self.config_lock:
             if key in self.config:
                 return self.config[key]
-            
-            # If not found, check default config
-            default_config = self.get_default_config()
-            if key in default_config:
-                return default_config[key]
-            
-            # Finally return provided default
-            return default
-    
+            return self.get_default_config().get(key, default)
+
     def set(self, key: str, value: Any) -> None:
         """
         Set a configuration value by key (thread-safe).
-        
+
         Args:
             key: Configuration key to set
             value: Value to set
         """
         with self.config_lock:
             self.config[key] = value
-    
+
     def remove(self, key: str) -> None:
         """
         Remove a configuration key (thread-safe).
-        
+
         Args:
             key: Configuration key to remove
         """
         with self.config_lock:
             if key in self.config:
                 del self.config[key]
-    
-    def load_config(self) -> Dict[str, Any]:
+
+    def load_config(self) -> dict[str, Any]:
+        """Load both config files over the defaults.
+
+        Sets _sensitive_loaded to whether the secure file could be read. If it
+        could not, for example because it is sealed, the sensitive settings stay
+        at their empty defaults, and save_config refuses to write those over the
+        real wallet addresses, admin users and mempool password.
         """
-        Load configuration from file with fallback defaults.
-        Supports both encrypted and plain configuration files.
-        
-        Returns:
-            Dict containing configuration settings
-        """
-        # Start with default config as base
         merged_config = self.get_default_config()
-        
-        # Load plain config (contains non-sensitive fields)
-        plain_config = None
         try:
-            with open(self.config_path, 'r', encoding='utf-8') as f:
-                plain_config = json.load(f)
+            with open(self.config_path, encoding='utf-8') as f:
+                merged_config.update(json.load(f) or {})
         except FileNotFoundError:
             print(f"⚠ Config file not found: {self.config_path}")
         except json.JSONDecodeError as e:
             print(f"❌ Invalid JSON in config file: {e}")
-        
-        if plain_config:
-            merged_config.update(plain_config)
-        
-        # Try secure config for sensitive fields only.
-        #
-        # Track whether this succeeded. When it fails - a sealed file that
-        # cannot currently be opened, say - the sensitive keys below keep the
-        # empty values they got from get_default_config. Saving that state
-        # would write those empties over the real wallet addresses, admin
-        # users and mempool password, so save_config refuses while this is
-        # False. Losing them to a silent overwrite is not recoverable.
-        self._sensitive_loaded = not self.secure_manager
-        if self.secure_manager:
-            secure_config = self.secure_manager.load_secure_config()
-            if secure_config is not None:
-                self._sensitive_loaded = True
-                # Only update with sensitive fields from secure config
-                if self.secure_manager:
-                    sensitive_fields = self.secure_manager.sensitive_fields
-                else:
-                    sensitive_fields = {'wallet_balance_addresses_with_comments',
-                                        'block_reward_addresses_table', 'admin_password_hash',
-                                        'admin_users', 'secret_key',
-                                        'mempool_username', 'mempool_password'}
-                for key, value in secure_config.items():
-                    if key in sensitive_fields:
-                        merged_config[key] = value
-                return merged_config
-        
-        print(f"📝 Configuration loaded: {len(merged_config)} fields")
+
+        secure_config = self.secure_manager.load_secure_config()
+        self._sensitive_loaded = secure_config is not None
+        if secure_config is not None:
+            merged_config.update({key: value for key, value in secure_config.items()
+                                  if key in self.secure_manager.sensitive_fields})
+        else:
+            print(f"📝 Configuration loaded: {len(merged_config)} fields")
         return merged_config
-    
-    def get_default_config(self) -> Dict[str, Any]:
+
+    def get_default_config(self) -> dict[str, Any]:
         """
         Get default configuration settings.
 
@@ -339,11 +243,6 @@ class ConfigManager:
             # had one. Bootstrap expansion overrides it only while no used
             # address has been seen at all, so a wallet whose first addresses
             # were skipped is still found; its ceiling bounds that search.
-            #
-            # These carry defaults here rather than only in TechnicalConfig
-            # because validate_config() starts from this dictionary and keeps
-            # only what it names - a value set but not listed here is dropped
-            # the next time settings are saved.
             "xpub_enable_gap_limit": True,
             "xpub_gap_limit_last_n": 20,
             "xpub_gap_limit_increment": 20,
@@ -382,7 +281,6 @@ class ConfigManager:
             "eink_auto_reboot": True,
             "mempool_username": "",
             "mempool_password": "",
-            "network_outage_tolerance_minutes": 45,
 
             # Tuned for a single-core Pi Zero: long enough to keep API traffic
             # and CPU low, short enough that a rendered image is never
@@ -483,7 +381,7 @@ class ConfigManager:
             "auto_update_time": "05:00",
             "auto_update_days": ["mon", "wed", "fri"],
         }
-    
+
     # Sensitive keys named the way an operator would recognise them, for the
     # message shown when a save could not include them.
     SENSITIVE_FIELD_LABELS = {
@@ -496,148 +394,92 @@ class ConfigManager:
         'mempool_password': 'Mempool password',
     }
 
-    def _save_public_only(self, config_to_save: Dict[str, Any]) -> bool:
+    def _save_public_only(self, config_to_save: dict[str, Any]) -> bool:
         """Write the non-sensitive settings, leaving the sealed file untouched.
 
-        Used when the sensitive half is unreadable. Records which sensitive
-        settings the caller tried to change and could not, in
+        For when the sensitive half cannot be read or written. Records which
+        sensitive settings the caller tried to change and could not, in
         last_skipped_sensitive, so the UI can name them rather than claiming
         everything was saved.
         """
-        sensitive = (self.secure_manager.sensitive_fields
-                     if self.secure_manager else set(self.SENSITIVE_FIELD_LABELS))
-
-        # Only report what the operator actually altered. The form posts every
-        # field, so comparing against the in-memory copy distinguishes a real
-        # edit from a field that merely came along for the ride.
-        skipped = [key for key in sensitive
-                   if key in config_to_save
-                   and config_to_save.get(key) != self.config.get(key)]
+        sensitive = self.secure_manager.sensitive_fields
+        # The form posts every field, so comparing against the copy in memory
+        # distinguishes a real edit from a field that merely came along.
         self.last_skipped_sensitive = [
-            self.SENSITIVE_FIELD_LABELS.get(key, key) for key in sorted(skipped)]
+            self.SENSITIVE_FIELD_LABELS.get(key, key) for key in sorted(sensitive)
+            if key in config_to_save and config_to_save[key] != self.config.get(key)]
 
         try:
-            file_watching_was_enabled = self.watching_enabled
-            self.watching_enabled = False
-
-            validated_config = self.validate_config(config_to_save)
-            public_config = {k: v for k, v in validated_config.items()
+            public_config = {k: v for k, v in self.validate_config(config_to_save).items()
                              if k not in sensitive}
             atomic_write_json(self.config_path, public_config, indent=2)
-
             with self.config_lock:
-                # Keep the sensitive keys as they are in memory. They are the
-                # empty defaults, but overwriting them with the posted values
-                # would make the app act as though an unsaved edit had taken.
-                merged = dict(self.config)
-                merged.update(public_config)
-                self.config = merged
-
-            if self.last_skipped_sensitive:
-                print("⚠️ Saved general settings only — the sealed store is "
-                      "unavailable, so these were left unchanged: "
-                      + ", ".join(self.last_skipped_sensitive))
-            else:
-                print("✅ Saved general settings (sealed store unavailable, "
-                      "nothing sensitive was being changed)")
-
-            if file_watching_was_enabled:
-                threading.Timer(2.0, lambda: setattr(self, 'watching_enabled', True)).start()
-            return True
+                # The sensitive settings stay as they are in memory. With the
+                # posted values the app would act as though an unsaved edit had
+                # been saved.
+                self.config = {**self.config, **public_config}
         except Exception as e:
             print(f"❌ Failed to save general settings: {e}")
-            self.watching_enabled = True
             return False
 
-    def save_config(self, config: Dict[str, Any] = None) -> bool:
+        if self.last_skipped_sensitive:
+            print("⚠️ Saved general settings only — the sealed store is unavailable, so these "
+                  "were left unchanged: " + ", ".join(self.last_skipped_sensitive))
+        else:
+            print("✅ Saved general settings (sealed store unavailable, "
+                  "nothing sensitive was being changed)")
+        return True
+
+    def save_config(self, config: dict[str, Any] | None = None) -> bool:
         """
-        Save configuration to file with validation.
-        Supports both encrypted and plain configuration storage.
-        
+        Validate and save the configuration.
+
+        If the sensitive settings cannot be written, the others still are, and
+        last_skipped_sensitive names the edits that were dropped. The sensitive
+        ones never go to the public file instead, which is not sealed.
+
         Args:
             config: Configuration to save (uses current config if None)
-            
+
         Returns:
             bool: True if successful, False otherwise
         """
         config_to_save = config if config is not None else self.config
-
-        # When the sensitive half could not be read, those keys are sitting at
-        # their empty defaults, so writing them would replace real wallet
-        # addresses, admin users and the mempool password with nothing. The
-        # public half is unaffected though, and refusing the whole save would
-        # block ordinary settings for as long as the sealed store is away.
-        #
-        # So the public file is written and the sensitive one is left exactly
-        # as it is. Edits to sensitive fields are dropped rather than applied,
-        # and the caller is told which ones so the UI can say so instead of
-        # reporting a clean save.
         self.last_skipped_sensitive = []
-        if not getattr(self, '_sensitive_loaded', True):
+        # Sensitive settings that could not be read are at their empty defaults,
+        # so writing them would replace the real ones with nothing.
+        if not self._sensitive_loaded:
             return self._save_public_only(config_to_save)
 
         try:
-            # Temporarily disable file watching during save to prevent reload race condition
-            file_watching_was_enabled = self.watching_enabled
-            self.watching_enabled = False
-            
             validated_config = self.validate_config(config_to_save)
-            
-            if self.secure_manager:
-                success = self.secure_manager.save_secure_config(validated_config)
-                if success:
-                    with self.config_lock:
-                        # Update in-memory config directly instead of reloading
-                        self.config = validated_config
-                    print("✅ Secure configuration saved")
-                    
-                    # Re-enable file watching after a delay to avoid immediate reload
-                    if file_watching_was_enabled:
-                        threading.Timer(2.0, lambda: setattr(self, 'watching_enabled', True)).start()
-                        print("⏰ File watching will be re-enabled in 2 seconds")
-                    
-                    return True
-                else:
-                    print("⚠️ Failed to save secure config, falling back to plain config")
-            
-            # Fallback to plain config save
-            # Create backup of current config
-            if os.path.exists(self.config_path):
-                backup_path = f"{self.config_path}.backup"
-                with open(self.config_path, 'r', encoding='utf-8') as f:
-                    backup_content = f.read()
-                with open(backup_path, 'w', encoding='utf-8') as f:
-                    f.write(backup_content)
-            
-            with self.config_lock:
-                atomic_write_json(self.config_path, validated_config, indent=2, ensure_ascii=False)
-
-                self.config = validated_config
-            
-            print(f"✅ Configuration saved to {self.config_path}")
-            return True
-            
         except Exception as e:
             print(f"❌ Failed to save configuration: {e}")
             return False
-    
-    def validate_config(self, config: Dict[str, Any]):
+        if not self.secure_manager.save_secure_config(validated_config):
+            return self._save_public_only(config_to_save)
+        with self.config_lock:
+            self.config = validated_config
+        print("✅ Secure configuration saved")
+        return True
+
+    def validate_config(self, config: dict[str, Any]):
         """Delegates to managers.config_validation."""
         from managers.config_validation import validate_config as _impl
         return _impl(self, config)
-    
-    def get_config_schema(self, translations: Dict[str, str]=None):
+
+    def get_config_schema(self, translations: dict[str, str] | None=None):
         """Delegates to managers.config_schema."""
         from managers.config_schema import get_config_schema as _impl
         return _impl(self, translations)
 
-    def get_categories(self, translations: Dict[str, str] = None) -> List[Dict[str, str]]:
+    def get_categories(self, translations: dict[str, str] | None = None) -> list[dict[str, str]]:
         """
         Get configuration categories for organized display.
-        
+
         Args:
             translations (Dict): Translation dictionary for current language
-        
+
         Returns:
             List of category definitions
         """
@@ -661,56 +503,3 @@ class ConfigManager:
             {"id": "wifi",             "_lk": "wifi_settings",     "label": t.get("wifi_settings",     "WiFi"),                "icon": "/static/icons/wifi.svg"},
             {"id": "updates",          "_lk": "updates_settings",  "label": t.get("updates_settings",  "Updates"),             "icon": "/static/icons/update.svg"},
         ]
-    
-    def get_color_options(self) -> List[Dict[str, str]]:
-        """
-        Get available color options from ColorLUT system.
-        
-        Returns:
-            List of color options with value, label, and web RGB for preview
-        """
-        # Fallback color options that work without ColorLUT
-        fallback_options = [
-            {"value": "forest_green", "label": "Forest Green", "category": "Greens", "preview_color": "#228B22"},
-            {"value": "lime_green", "label": "Lime Green", "category": "Greens", "preview_color": "#32CD32"},
-            {"value": "dark_green", "label": "Dark Green", "category": "Greens", "preview_color": "#006400"},
-            {"value": "fire_brick", "label": "Fire Brick", "category": "Reds", "preview_color": "#B22222"},
-            {"value": "crimson", "label": "Crimson", "category": "Reds", "preview_color": "#DC143C"},
-            {"value": "dark_red", "label": "Dark Red", "category": "Reds", "preview_color": "#8B0000"},
-            {"value": "peru", "label": "Peru", "category": "Oranges/Browns", "preview_color": "#CD853F"},
-            {"value": "chocolate", "label": "Chocolate", "category": "Oranges/Browns", "preview_color": "#D2691E"},
-            {"value": "saddle_brown", "label": "Saddle Brown", "category": "Oranges/Browns", "preview_color": "#8B4513"},
-            {"value": "steel_blue", "label": "Steel Blue", "category": "Blues", "preview_color": "#4682B4"},
-            {"value": "royal_blue", "label": "Royal Blue", "category": "Blues", "preview_color": "#4169E1"},
-            {"value": "navy_blue", "label": "Navy Blue", "category": "Blues", "preview_color": "#000080"},
-            {"value": "goldenrod", "label": "Goldenrod", "category": "Yellows/Golds", "preview_color": "#DAA520"},
-            {"value": "gold", "label": "Gold", "category": "Yellows/Golds", "preview_color": "#FFD700"},
-            {"value": "dark_goldenrod", "label": "Dark Goldenrod", "category": "Yellows/Golds", "preview_color": "#B8860B"},
-            {"value": "black", "label": "Black", "category": "Neutrals", "preview_color": "#000000"},
-            {"value": "gray", "label": "Gray", "category": "Neutrals", "preview_color": "#808080"},
-            {"value": "dark_gray", "label": "Dark Gray", "category": "Neutrals", "preview_color": "#A9A9A9"}
-        ]
-        
-        try:
-            from utils.color_lut import ColorLUT
-            
-            options = []
-            categories = ColorLUT.get_color_categories()
-            
-            for category_name, colors in categories.items():
-                for color_value, color_name in colors.items():
-                    web_rgb = ColorLUT.get_color(color_value, display_type="web")
-                    rgb_hex = "#{:02x}{:02x}{:02x}".format(*web_rgb)
-                    
-                    options.append({
-                        "value": color_value,
-                        "label": color_name,
-                        "category": category_name,
-                        "preview_color": rgb_hex
-                    })
-            
-            return options
-            
-        except Exception as e:
-            print(f"⚠️ Using fallback color options due to error: {e}")
-            return fallback_options

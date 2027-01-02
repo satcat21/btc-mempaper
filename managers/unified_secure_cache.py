@@ -3,7 +3,7 @@ Unified Secure Cache Manager
 
 Provides encryption for all sensitive cache data including:
 - Block reward monitoring cache (Bitcoin addresses and coinbase counts)
-- Optimized balance cache (XPUB data and derived addresses)  
+- Optimized balance cache (XPUB data and derived addresses)
 - Wallet balance cache (address balances and comments)
 
 All cache data is encrypted into a single cache.sensitive.json file using the same
@@ -31,7 +31,7 @@ import contextlib
 import json
 import threading
 import time
-from typing import Dict, Any, Optional, Literal
+from typing import Any, Literal
 from managers.secure_config_manager import SecureConfigManager
 from managers.tang_store import TangLocked
 
@@ -49,11 +49,11 @@ class UnifiedSecureCache:
     """Manages all sensitive cache data in a single encrypted file."""
 
     CacheType = Literal["block_reward_cache", "optimized_balance_cache", "wallet_balance_cache"]
-    
+
     def __init__(self, cache_dir: str = "cache"):
         """
         Initialize unified secure cache manager.
-        
+
         Args:
             cache_dir: Directory where cache files are stored
         """
@@ -66,9 +66,9 @@ class UnifiedSecureCache:
 
         if not os.path.exists(cache_dir):
             os.makedirs(cache_dir, exist_ok=True)
-        
+
         self.secure_manager = SecureConfigManager("config/config.json")
-        
+
         self.cache_data = {
             "block_reward_cache": {},
             "optimized_balance_cache": {},
@@ -76,7 +76,7 @@ class UnifiedSecureCache:
             "cache_version": "2.0",
             "last_updated": time.time()
         }
-        
+
         self._load_or_migrate_cache()
         self._start_flush_thread()
 
@@ -132,30 +132,30 @@ class UnifiedSecureCache:
             print("⚠️ Invalid secure cache structure, will migrate individual files")
             return None, False
         return loaded, encrypted
-    
+
     def _migrate_individual_cache_files(self) -> None:
         """Migrate data from individual cache files to unified secure cache."""
         print("⚙️ Migrating individual cache files to unified secure cache...")
-        
+
         individual_files = {
             "block_reward_cache": os.path.join(self.cache_dir, "block_reward_cache.json"),
             "optimized_balance_cache": os.path.join(self.cache_dir, "optimized_balance_cache.json"),
             "wallet_balance_cache": os.path.join(self.cache_dir, "wallet_balance_cache.json")
         }
-        
+
         migrated_count = 0
-        
+
         for cache_type, file_path in individual_files.items():
             if os.path.exists(file_path):
                 try:
-                    with open(file_path, 'r') as f:
+                    with open(file_path) as f:
                         cache_data = json.load(f)
                         self.cache_data[cache_type] = cache_data
                         migrated_count += 1
                         print(f"✅ Migrated {cache_type} from {file_path}")
-                        
+
                         # Create backup of original file (copy instead of move to avoid lock issues)
-                        backup_path = file_path + ".migrated_backup"
+                        backup_path = f'{file_path}.migrated_backup'
                         try:
                             import shutil
                             shutil.copy2(file_path, backup_path)
@@ -163,22 +163,22 @@ class UnifiedSecureCache:
                         except Exception as backup_error:
                             print(f"⚠️ Failed to backup {file_path}: {backup_error}")
                             # Continue migration even if backup fails
-                        
+
                 except Exception as e:
                     print(f"⚠️ Failed to migrate {cache_type} from {file_path}: {e}")
-        
+
         if migrated_count > 0:
             self.cache_data["last_updated"] = time.time()
             self._save_cache(force=True)
             print(f"✅ Migration complete! Migrated {migrated_count} cache files to secure storage")
         else:
             print("ℹ️ No individual cache files found to migrate")
-    
-    def _validate_cache_structure(self, cache_data: Dict[str, Any]) -> bool:
+
+    def _validate_cache_structure(self, cache_data: dict[str, Any]) -> bool:
         """Validate the unified cache structure."""
         required_keys = {"block_reward_cache", "optimized_balance_cache", "wallet_balance_cache", "cache_version"}
         return all(key in cache_data for key in required_keys)
-    
+
     def _save_cache(self, force: bool = False) -> None:
         """Debounced save — writes at most once per SAVE_DEBOUNCE_SECONDS.
         Callers that change data routinely (every new block) get coalesced
@@ -214,24 +214,24 @@ class UnifiedSecureCache:
         except Exception as e:
             print(f"❌ Failed to save unified cache: {e}")
             raise
-    
-    def get_cache(self, cache_type: CacheType) -> Dict[str, Any]:
+
+    def get_cache(self, cache_type: CacheType) -> dict[str, Any]:
         """
         Get cache data for a specific cache type.
-        
+
         Args:
             cache_type: Type of cache to retrieve
-            
+
         Returns:
             Cache data dictionary
         """
         with self.cache_lock:
             return self.cache_data.get(cache_type, {}).copy()
-    
-    def set_cache(self, cache_type: CacheType, cache_data: Dict[str, Any]) -> None:
+
+    def set_cache(self, cache_type: CacheType, cache_data: dict[str, Any]) -> None:
         """
         Set cache data for a specific cache type.
-        
+
         Args:
             cache_type: Type of cache to update
             cache_data: New cache data
@@ -239,11 +239,11 @@ class UnifiedSecureCache:
         with self.cache_lock:
             self.cache_data[cache_type] = cache_data
             self._save_cache()
-    
-    def update_cache(self, cache_type: CacheType, updates: Dict[str, Any]) -> None:
+
+    def update_cache(self, cache_type: CacheType, updates: dict[str, Any]) -> None:
         """
         Update specific fields in a cache type.
-        
+
         Args:
             cache_type: Type of cache to update
             updates: Dictionary of fields to update
@@ -251,10 +251,10 @@ class UnifiedSecureCache:
         with self.cache_lock:
             if cache_type not in self.cache_data:
                 self.cache_data[cache_type] = {}
-            
+
             self.cache_data[cache_type].update(updates)
             self._save_cache()
-    
+
     def clear_cache(self, cache_type: CacheType) -> None:
         """
         Clear all data for a specific cache type.
@@ -279,14 +279,15 @@ class UnifiedSecureCache:
             if self._save_pending:
                 self._write_cache_to_disk()
 
-_unified_cache_instance: Optional[UnifiedSecureCache] = None
+
+_unified_cache_instance: UnifiedSecureCache | None = None
 _instance_lock = threading.Lock()
 
 
 def get_unified_cache() -> UnifiedSecureCache:
     """Get or create the global unified cache instance."""
     global _unified_cache_instance
-    
+
     with _instance_lock:
         if _unified_cache_instance is None:
             _unified_cache_instance = UnifiedSecureCache()

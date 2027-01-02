@@ -51,7 +51,7 @@ def login(self):
         # sends the operator hunting for a typo that does not exist.
         # Name the real cause: the unlock retry runs in the background,
         # so this resolves itself once the Tang server answers.
-        if not getattr(self.config_manager, '_sensitive_loaded', True):
+        if not self.config_manager._sensitive_loaded:
             return jsonify({
                 'success': False,
                 'message': self.translations.get(
@@ -68,7 +68,6 @@ def login(self):
     except Exception as e:
         traceback.print_exc()
         return jsonify({'success': False, 'message': safe_error(e)}), 500
-
 
 
 # Two paths, one handler. /logout is the readable one and is what a LAN
@@ -96,7 +95,6 @@ def logout_redirect(self):
 def auth_check(self):
     """Lightweight session validity check (no redirect) used by bfcache restore."""
     return jsonify({'authenticated': self.auth_manager.is_authenticated()})
-
 
 
 @routes.route('/api/users/<username>/password', methods=['POST'])
@@ -145,7 +143,6 @@ def rename_user(self, username):
         return jsonify({'success': True})
     except Exception as e:
         return jsonify({'success': False, 'message': safe_error(e)}), 400
-
 
 
 @routes.route('/api/donation-webhook/<webhook_token>', methods=['POST'])

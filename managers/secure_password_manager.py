@@ -21,10 +21,11 @@ from argon2.exceptions import VerifyMismatchError, HashingError
 
 logger = logging.getLogger(__name__)
 
+
 class SecurePasswordManager:
     """
     Manages secure password hashing and verification using Argon2id.
-    
+
     Uses parameters tuned for Raspberry Pi Zero WH:
     - time_cost=2 (iterations)
     - memory_cost=19456 (19 MB memory usage — OWASP minimum)
@@ -32,16 +33,16 @@ class SecurePasswordManager:
     - hash_len=32 (32 byte output)
     - salt_len=16 (16 byte salt)
     """
-    
+
     def __init__(self, config_manager):
         """
         Initialize the password manager.
-        
+
         Args:
             config_manager: Configuration manager instance for storing hashed passwords
         """
         self.config_manager = config_manager
-        
+
         # Argon2id parameters tuned for Raspberry Pi Zero WH (512 MB RAM, single core).
         # memory_cost=19456 KB (19 MB) meets OWASP minimum recommendation while leaving
         # enough headroom for the rest of the application. time_cost=2 compensates for
@@ -53,7 +54,7 @@ class SecurePasswordManager:
             hash_len=32,       # 32-byte output (standard)
             salt_len=16        # 16-byte salt (recommended)
         )
-    
+
     def is_password_set(self):
         """
         Check if at least one user is configured.
@@ -98,13 +99,9 @@ class SecurePasswordManager:
         if len(password) > 128:
             logger.error("Password must not exceed 128 characters")
             return False
-        password_hash = self.hash_password(password)
-        if not password_hash:
+        if not (password_hash := self.hash_password(password)):
             return False
-        with self.config_manager.config_lock:
-            users = dict(self.config_manager.config.get('admin_users') or {})
-            users[username] = password_hash
-            self.config_manager.config['admin_users'] = users
+        self._store_user_hash(username, password_hash)
         self.config_manager.save_config()
         logger.info(f"User '{username}' created/updated successfully")
         return True
@@ -134,10 +131,10 @@ class SecurePasswordManager:
     def hash_password(self, password):
         """
         Hash a password using Argon2id.
-        
+
         Args:
             password (str): Plain text password to hash
-            
+
         Returns:
             str: Argon2 hash string (includes algorithm, parameters, salt, and hash)
             None: If hashing fails
@@ -150,15 +147,15 @@ class SecurePasswordManager:
         except HashingError as e:
             logger.error(f"Password hashing failed: {e}")
             return None
-    
+
     def verify_password(self, password, stored_hash):
         """
         Verify a password against a stored Argon2 hash.
-        
+
         Args:
             password (str): Plain text password to verify
             stored_hash (str): Stored Argon2 hash string
-            
+
         Returns:
             bool: True if password matches, False otherwise
         """
@@ -173,12 +170,12 @@ class SecurePasswordManager:
         except Exception as e:
             logger.error(f"Password verification error: {e}")
             return False
-    
+
     def prompt_for_new_password(self):
         """
         Prompt user to create a new password with confirmation.
         Includes basic password strength validation.
-        
+
         Returns:
             str: The new password if successfully created and confirmed
             None: If password creation was cancelled or failed
@@ -192,40 +189,35 @@ class SecurePasswordManager:
         print("- Recommended: Mix of letters, numbers, and symbols")
         print("- This password will be hashed and stored securely")
         print("-"*60)
-        
+
         max_attempts = 3
-        for attempt in range(max_attempts):
+        for _ in range(max_attempts):
             try:
-                # Get password without echo
-                password = getpass.getpass("Enter new admin password: ")
-                
-                if len(password) < 8:
-                    print("❌ Password must be at least 8 characters long.")
-                    continue
-                
-                if password.strip() == "":
-                    print("❌ Password cannot be empty.")
-                    continue
-                
-                confirm_password = getpass.getpass("Confirm admin password: ")
-                
-                if password != confirm_password:
-                    print("❌ Passwords do not match. Please try again.")
-                    continue
-                
-                print("✅ Password accepted and will be securely hashed.")
-                return password
-                
+                if password := self._ask_new_password():
+                    print("✅ Password accepted and will be securely hashed.")
+                    return password
             except KeyboardInterrupt:
                 print("\n❌ Password setup cancelled by user.")
                 return None
             except Exception as e:
                 print(f"❌ Error during password input: {e}")
-                continue
-        
         print(f"❌ Failed to create password after {max_attempts} attempts.")
         return None
-    
+
+    @staticmethod
+    def _ask_new_password():
+        """Ask for a password twice; None if it is not acceptable."""
+        password = getpass.getpass("Enter new admin password: ")
+        if len(password) < 8:
+            print("❌ Password must be at least 8 characters long.")
+        elif not password.strip():
+            print("❌ Password cannot be empty.")
+        elif password != getpass.getpass("Confirm admin password: "):
+            print("❌ Passwords do not match. Please try again.")
+        else:
+            return password
+        return None
+
     def setup_first_time_password(self):
         """
         Handle first-time password setup workflow.
@@ -246,49 +238,49 @@ class SecurePasswordManager:
             return True
 
         # Stop config file watching to avoid console prompt issues
-        if hasattr(self.config_manager, 'stop_file_watching'):
-            self.config_manager.stop_file_watching()
+        self.config_manager.stop_file_watching()
 
         try:
-            try:
-                new_username = input("Enter admin username [admin]: ").strip() or "admin"
-            except (EOFError, KeyboardInterrupt):
-                print("\n❌ Setup cancelled.")
-                return False
-
-            new_password = self.prompt_for_new_password()
-            if not new_password:
-                logger.error("Password setup cancelled or failed")
-                return False
-
-            if not self.create_user(new_username, new_password):
-                print("❌ Failed to save user.")
-                return False
-
-            if self.config_manager.get('admin_password'):
-                self.config_manager.remove('admin_password')
-
-            print(f"✅ User '{new_username}' created and stored securely!")
-            print("🔒 Password protected with Argon2id.")
-            logger.info("First-time user setup completed successfully")
-            return True
-
+            return self._prompt_for_first_user()
         except Exception as e:
             logger.error(f"Failed during first-time setup: {e}")
             print(f"❌ Setup failed: {e}")
             return False
         finally:
-            if hasattr(self.config_manager, 'start_file_watching'):
-                self.config_manager.start_file_watching()
-    
+            self.config_manager.start_file_watching()
+
+    def _prompt_for_first_user(self):
+        """Ask for the first admin user on the console; True once it is stored."""
+        try:
+            username = input("Enter admin username [admin]: ").strip() or "admin"
+        except (EOFError, KeyboardInterrupt):
+            print("\n❌ Setup cancelled.")
+            return False
+
+        if not (password := self.prompt_for_new_password()):
+            logger.error("Password setup cancelled or failed")
+            return False
+
+        if not self.create_user(username, password):
+            print("❌ Failed to save user.")
+            return False
+
+        if self.config_manager.get('admin_password'):
+            self.config_manager.remove('admin_password')
+
+        print(f"✅ User '{username}' created and stored securely!")
+        print("🔒 Password protected with Argon2id.")
+        logger.info("First-time user setup completed successfully")
+        return True
+
     def authenticate_user(self, username, password):
         """
         Authenticate a user with username and password.
-        
+
         Args:
             username (str): Username to authenticate
             password (str): Plain text password
-            
+
         Returns:
             bool: True if authentication successful, False otherwise
         """
@@ -296,8 +288,7 @@ class SecurePasswordManager:
             logger.warning("Authentication rejected: password length out of allowed range")
             return False
 
-        users = self._get_users()
-        if users:
+        if users := self._get_users():
             stored_hash, store = users.get(username), self._store_user_hash
         elif username and username == self.config_manager.get('admin_username'):
             # A config from before there were several users.
@@ -312,8 +303,7 @@ class SecurePasswordManager:
 
         try:
             if self.ph.check_needs_rehash(stored_hash):
-                new_hash = self.hash_password(password)
-                if new_hash:
+                if new_hash := self.hash_password(password):
                     store(username, new_hash)
                     self.config_manager.save_config()
                     logger.info(f"Password rehashed for user '{username}'")
@@ -329,53 +319,51 @@ class SecurePasswordManager:
 
     def _store_single_hash(self, username, new_hash):
         self.config_manager.set('admin_password_hash', new_hash)
-    
+
     def migrate_cleartext_password(self):
         """
         Migrate an existing cleartext password to hashed format.
         This is called automatically during startup for existing installations.
-        
+
         Returns:
             bool: True if migration successful or not needed, False if failed
         """
         # Check if we already have a hashed password
         if self.is_password_set():
             return True
-        
+
         # Check if we have a cleartext password to migrate
         # Use direct config access to avoid default fallback
         with self.config_manager.config_lock:
             current_config = self.config_manager.config
             cleartext_password = current_config.get('admin_password')
-            
+
         if not cleartext_password or cleartext_password.strip() == "":
             # No password to migrate - will trigger first-time setup
             return True
-            
+
         # Don't migrate if it's the default password value
         default_password = "mempaper2025"
         if cleartext_password == default_password:
             logger.info("Skipping migration of default password - treating as no password set")
             return True
-        
+
         logger.info("Migrating existing cleartext password to secure hash")
         print("\n⚙️ Migrating existing password to secure encryption...")
-        
-        password_hash = self.hash_password(cleartext_password)
-        if not password_hash:
+
+        if not (password_hash := self.hash_password(cleartext_password)):
             logger.error("Failed to hash existing password during migration")
             return False
-        
+
         try:
             self.config_manager.set('admin_password_hash', password_hash)
             self.config_manager.remove('admin_password')
             self.config_manager.save_config()
-            
-            print("✅ Password successfully migrated to secure encryption!")
-            logger.info("Password migration completed successfully")
-            return True
-            
         except Exception as e:
             logger.error(f"Failed to save migrated password: {e}")
             print(f"❌ Password migration failed: {e}")
             return False
+
+        print("✅ Password successfully migrated to secure encryption!")
+        logger.info("Password migration completed successfully")
+        return True

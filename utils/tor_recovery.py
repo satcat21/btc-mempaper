@@ -34,6 +34,7 @@ import subprocess
 import threading
 import secrets
 import time
+import contextlib
 
 
 # Seconds without a single successful mempool response before each rung fires.
@@ -178,18 +179,14 @@ def signal_newnym(timeout=10):
         if not reply.startswith(b"250"):
             return False, f"NEWNYM refused: {reply.decode(errors='replace').strip()}"
 
-        try:
+        with contextlib.suppress(OSError):
             sock.sendall(b"QUIT\r\n")
-        except OSError:
-            pass
         return True, endpoint
     except OSError as e:
         return False, f"control connection failed: {e}"
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
 
 
 def restart_tor(timeout=90):

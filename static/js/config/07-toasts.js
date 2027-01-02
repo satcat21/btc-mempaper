@@ -1,6 +1,6 @@
-// Live toast helpers and unsaved-changes tracking.
-// Part 7 of 8, split from config.js. Load order matters:
-// these run as classic scripts sharing one global scope.
+// Live toasts, unsaved-changes tracking, saving, and the donation history.
+// Part 7 of the settings page. Load order matters: these run as classic
+// scripts sharing one global scope.
 
 // ── Live toast helpers ────────────────────────────────────────────────────────
 
@@ -37,10 +37,6 @@ function showDonationToast(donation) {
 // colorKey — config key base (e.g. 'color_wallets', 'color_bitaxe_stats')
 function showLiveToast(title, message, colorKey) {
     _buildLiveToast(title, [message], _getLiveToastColor(colorKey));
-}
-
-async function uploadOpsecFiles(files) {
-    await uploadImageBatch('opsec', files);
 }
 
 // ── Unsaved-changes tracking ─────────────────────────────────────────────────
@@ -192,249 +188,78 @@ async function saveConfiguration(extra = {}) {
     return true;
 }
 
-let currentModalMeme = null;
+// ── Donation history ─────────────────────────────────────────────────────────
 
-function openMemeModal(filename, url, tags, apiTags) {
-    currentModalMeme = { filename, url, tags: tags || [], apiTags: apiTags || [] };
-    
-    // Set basic info with null checks
-    const modalTitle = document.getElementById('meme-modal-title');
-    const modalImage = document.getElementById('meme-modal-image');
-    const modalDimensions = document.getElementById('meme-modal-dimensions');
-    const modalFilesize = document.getElementById('meme-modal-filesize');
-    const memeModal = document.getElementById('meme-modal');
-    
-    if (modalTitle) {
-        const previewText = window.translations?.meme_preview || 'Meme Preview';
-        modalTitle.textContent = `${previewText} - ${filename}`;
-    }
-    
-    // Set filename in display span (not the input)
-    const modalFilenameDisplay = document.getElementById('meme-modal-filename-display');
-    if (modalFilenameDisplay) {
-        modalFilenameDisplay.textContent = filename;
-    }
-    
-    // Reset rename UI to display mode
-    const filenameInput = document.getElementById('meme-modal-filename-input');
-    const editBtn = document.getElementById('meme-modal-edit-btn');
-    const saveBtn = document.getElementById('meme-modal-save-btn');
-    const cancelBtn = document.getElementById('meme-modal-cancel-rename-btn');
-    const renameActionsReset = document.getElementById('meme-rename-actions');
+function _donationRowHtml(donation) {
+    const mono = 'padding:5px 8px; text-align:right; font-family:var(--font-mono);';
+    return `<tr style="border-bottom:1px solid var(--border-color);">
+        <td style="padding:5px 8px; white-space:nowrap;">${_formatDonationTime(donation.timestamp)}</td>
+        <td style="${mono} color:var(--text-secondary);">${_fmtNum(donation.block_height)}</td>
+        <td style="${mono} font-weight:bold; color:var(--accent);">${_fmtNum(donation.amount_sats || 0)}</td>
+        <td style="padding:5px 8px;">${donation.message ? escapeHtml(donation.message) : '<em style="color: var(--text-muted);">—</em>'}</td>
+    </tr>`;
+}
 
-    if (modalFilenameDisplay) modalFilenameDisplay.style.display = 'inline';
-    if (editBtn) editBtn.style.display = 'inline-block';
-    if (filenameInput) filenameInput.style.display = 'none';
-    if (renameActionsReset) renameActionsReset.style.display = 'none';
-    // Clear any stale inline display so buttons are visible when wrapper is shown
-    if (saveBtn) { saveBtn.style.display = ''; saveBtn.disabled = false; saveBtn.classList.remove('rename-dirty', 'rename-clean'); }
-    if (cancelBtn) cancelBtn.style.display = '';
-    
-    // Render tags: API tags (read-only) + user tags (editable)
-    const tagsContainer = document.getElementById('meme-modal-tags-container');
-    const saveTagsBtn = document.getElementById('meme-modal-save-tags-btn');
-    if (tagsContainer) {
-        tagsContainer.innerHTML = '';
-        const apiTagsLower = new Set((currentModalMeme.apiTags || []).map(t => t.toLowerCase()));
-        // User tags = tags that are NOT in the API set
-        const userTags = (currentModalMeme.tags || []).filter(t => !apiTagsLower.has(t.toLowerCase()));
+function createDonationHistoryInterface() {
+    const container = document.createElement('div');
+    container.className = 'donation-history-container';
+    container.style.cssText = 'margin-top: 12px;';
 
-        const wrapper = document.createElement('div');
-        wrapper.style.display = 'flex';
-        wrapper.style.flexWrap = 'wrap';
-        wrapper.style.gap = '6px';
-        wrapper.style.alignItems = 'center';
-        wrapper.style.flex = '1';
+    const t = window.translations || {};
+    const title = document.createElement('h2');
+    title.textContent = t.recent_donations || 'Recent Donations';
+    title.style.cssText = 'margin: 0 0 10px 0; font-size: 15px;';
+    container.appendChild(title);
 
-        // Render API tags as read-only pills
-        (currentModalMeme.apiTags || []).forEach(tagText => {
-            const pill = document.createElement('div');
-            pill.className = 'tag';
-            pill.style.opacity = '0.7';
-            pill.style.cursor = 'default';
-            pill.textContent = tagText;
-            pill.title = 'API tag (read-only)';
-            wrapper.appendChild(pill);
-        });
+    const tableWrapper = document.createElement('div');
+    tableWrapper.style.cssText = 'overflow-x: auto; overflow-y: auto; max-height: 210px; border: 1px solid var(--border-color); border-radius: 6px;';
 
-        const placeholder = window.translations?.tags_placeholder || 'Add tag...';
-        const tagsInput = createTagsInput(userTags, placeholder);
-        tagsInput.style.flex = '1';
-        tagsInput.style.minWidth = '120px';
-        // Store api tags as data attribute so duplicate check includes them
-        tagsInput.dataset.apiTags = JSON.stringify(currentModalMeme.apiTags || []);
-        wrapper.appendChild(tagsInput);
+    const table = document.createElement('table');
+    table.style.cssText = 'width: 100%; border-collapse: collapse; font-size: 13px;';
+    table.innerHTML = `
+        <thead>
+            <tr style="border-bottom: 1px solid var(--border-color);">
+                <th style="text-align:left; padding: 6px 8px; position: sticky; top: 0; background: var(--bg-card); z-index: 1; color: var(--text-secondary);">${t.donation_col_time || 'Time'}</th>
+                <th style="text-align:right; padding: 6px 8px; position: sticky; top: 0; background: var(--bg-card); z-index: 1; color: var(--text-secondary); white-space:nowrap;">${t.donation_col_block || 'Block'}</th>
+                <th style="text-align:right; padding: 6px 8px; position: sticky; top: 0; background: var(--bg-card); z-index: 1; color: var(--text-secondary);">Sats</th>
+                <th style="text-align:left; padding: 6px 8px; position: sticky; top: 0; background: var(--bg-card); z-index: 1; color: var(--text-secondary);">${t.donation_col_message || 'Message'}</th>
+            </tr>
+        </thead>
+        <tbody id="donation-history-tbody"><tr><td colspan="4" style="padding:8px; color: var(--text-muted);">${t.loading || 'Loading…'}</td></tr></tbody>
+    `;
+    tableWrapper.appendChild(table);
+    container.appendChild(tableWrapper);
 
-        tagsContainer.appendChild(wrapper);
-        // Tags save button: grey until tags differ from original, dot when changed
-        if (saveTagsBtn) {
-            saveTagsBtn.style.display = 'inline-block';
-            saveTagsBtn.classList.add('rename-clean');
-            saveTagsBtn.classList.remove('rename-dirty');
-            saveTagsBtn.disabled = true;
-            const originalTagsKey = [...userTags].map(t => t.trim().toLowerCase()).sort().join('\0');
-            HTMLElement.prototype.addEventListener.call(tagsInput, 'change', () => {
-                const currentKey = tagsInput.getValue().map(t => t.trim().toLowerCase()).sort().join('\0');
-                if (currentKey === originalTagsKey) {
-                    saveTagsBtn.classList.remove('rename-dirty');
-                    saveTagsBtn.classList.add('rename-clean');
-                    saveTagsBtn.disabled = true;
-                } else {
-                    saveTagsBtn.classList.remove('rename-clean');
-                    saveTagsBtn.classList.add('rename-dirty');
-                    saveTagsBtn.disabled = false;
-                }
-            });
-        }
-    }
+    // Fixed total row (outside the scrollable wrapper)
+    const totalRow = document.createElement('div');
+    totalRow.id = 'donation-total-row';
+    totalRow.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding: 6px 10px; border: 1px solid var(--border-color); border-top: none; border-radius: 0 0 6px 6px; font-size:13px; background: var(--bg-card);';
+    totalRow.innerHTML = `<span style="color:var(--text-secondary);">${t.donation_total || 'Total received'}</span><span id="donation-total-sats" style="font-weight:bold; color:var(--accent); font-family:var(--font-mono);">—</span>`;
+    container.appendChild(totalRow);
 
-    if (modalDimensions) {
-        const loadingText = window.translations?.loading || 'Loading...';
-        modalDimensions.textContent = loadingText;
-    }
-    
-    if (modalFilesize) {
-        const loadingText = window.translations?.loading || 'Loading...';
-        modalFilesize.textContent = loadingText;
-    }
-    
-    if (modalImage) {
-        // Set up image load handler to get dimensions
-        modalImage.onload = function() {
-            if (modalDimensions) {
-                modalDimensions.textContent = `${this.naturalWidth} × ${this.naturalHeight} px`;
+    // Load donations from API
+    fetch('/api/donations')
+        .then(r => r.json())
+        .then(data => {
+            const tbody = table.querySelector('#donation-history-tbody');
+            const donations = data.donations || [];
+            if (donations.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="4" style="padding:8px; color: var(--text-muted);">${t.no_donations_yet || 'No donations yet.'}</td></tr>`;
+                return;
             }
-        };
-        
-        // Set up error handler
-        modalImage.onerror = function() {
-            if (modalDimensions) {
-                modalDimensions.textContent = 'Error loading image';
-            }
-        };
-        
-        modalImage.src = url;
-    }
-    
-    if (memeModal) {
-        memeModal.style.display = 'flex';
-        // Remove conflicting positioning - let CSS flexbox handle centering
-    }
-    
-    // Try to get file size via HEAD request first, then fall back to GET
-    fetch(url, { method: 'HEAD' })
-        .then(response => {
-            const contentLength = response.headers.get('content-length');
-            const modalFilesize = document.getElementById('meme-modal-filesize');
-            if (!modalFilesize) return;
-            
-            if (contentLength) {
-                const bytes = parseInt(contentLength);
-                const size = formatFileSize(bytes);
-                modalFilesize.textContent = size;
-            } else {
-                // Fallback: try to estimate size from a partial fetch
-                return fetch(url, { method: 'GET', headers: { 'Range': 'bytes=0-1' } })
-                    .then(response => {
-                        const contentRange = response.headers.get('content-range');
-                        if (contentRange) {
-                            const match = contentRange.match(/\/(\d+)$/);
-                            if (match) {
-                                const bytes = parseInt(match[1]);
-                                const size = formatFileSize(bytes);
-                                modalFilesize.textContent = size;
-                                return;
-                            }
-                        }
-                        modalFilesize.textContent = 'Unknown';
-                    })
-                    .catch(() => {
-                        modalFilesize.textContent = 'Unknown';
-                    });
+            tbody.innerHTML = donations.map(_donationRowHtml).join('');
+            const total = donations.reduce((sum, d) => sum + (d.amount_sats || 0), 0);
+            const totalEl = container.querySelector('#donation-total-sats');
+            if (totalEl) {
+                totalEl.dataset.total = total;
+                totalEl.textContent = _fmtNum(total) + ' sats';
             }
         })
         .catch(() => {
-            const modalFilesize = document.getElementById('meme-modal-filesize');
-            if (modalFilesize) {
-                modalFilesize.textContent = 'Unknown';
-            }
+            const tbody = table.querySelector('#donation-history-tbody');
+            tbody.innerHTML = `<tr><td colspan="4" style="padding:8px; color: var(--text-muted);">${t.could_not_load_donations || 'Could not load donations.'}</td></tr>`;
         });
-}
 
-function formatFileSize(bytes) {
-    if (bytes === 0) return '0 Bytes';
-    
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-}
-
-function downloadMemeFromModal() {
-    if (currentModalMeme) {
-        downloadMeme(currentModalMeme.filename);
-    }
-}
-
-function deleteMemeFromModal() {
-    if (currentModalMeme) {
-        closeMemeModal();
-        showDeleteModal(currentModalMeme.filename);
-    }
-}
-
-async function saveMemeTags() {
-    const meme = currentModalMeme;
-    const tagsInput = document.querySelector('#meme-modal-tags-container .tags-input');
-    if (!meme || !tagsInput) return;
-    const tags = tagsInput.getValue();
-    const t = window.translations || {};
-    const error = await _mediaRequest('/api/meme-tags', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: meme.filename, tags })
-    }, t.tags_save_failed || 'Failed to save tags');
-    if (error) {
-        showNotification(error, 'error');
-        return;
-    }
-
-    const apiTags = meme.apiTags || [];
-    const apiLower = new Set(apiTags.map(tag => tag.toLowerCase()));
-    meme.tags = [...apiTags, ...tags.filter(tag => !apiLower.has(tag.toLowerCase()))];
-    _updateTileTags(meme);
-    const saveBtn = document.getElementById('meme-modal-save-tags-btn');
-    saveBtn?.classList.remove('rename-dirty');
-    saveBtn?.classList.add('rename-clean');
-    showNotification(t.tags_saved || 'Tags saved', 'success');
-}
-
-// The tile's click handler carries its own copy of the tags, captured when the
-// page loaded, so it is rebound to what was just saved. Reloading the grid
-// instead would return to page one, and lose the reader's place in a library of
-// thousands over a change to a single meme.
-function _updateTileTags({ filename, url, tags, apiTags }) {
-    const { img, tile } = _findTile('memes', filename);
-    if (!img) return;
-    img.onclick = () => openMemeModal(filename, url, tags, apiTags || []);
-
-    // The untagged filter shows memes with nothing to match on, and this one no
-    // longer is one, unless its last tag was just cleared. The count falls with
-    // each meme tagged, which gives the pass through a library a visible end.
-    if (window.memeUntaggedOnly === true && tags.length) {
-        tile?.remove();
-        _adjustImageCount('meme-image-count', -1);
-    }
-}
-
-const memeModal = document.getElementById('meme-modal');
-if (memeModal) {
-    memeModal.addEventListener('click', function(event) {
-        if (event.target === this) {
-            closeMemeModal();
-        }
-    });
-} else if (isConfigPage) {
-    console.warn('Meme modal not found in DOM');
+    container.getValue = () => null;
+    return container;
 }

@@ -19,7 +19,6 @@
   "mempool_ws_port_clearnet": 443,
   "mempool_rest_port_tor": 80,
   "mempool_ws_port_tor": 80,
-  "network_outage_tolerance_minutes": 45,
   "precache_update_interval_seconds": 300,
   "precache_render_max_age_seconds": 120,
   "precache_fee_max_age_seconds": 90,
