@@ -203,7 +203,7 @@ function _loadSavedWifi() {
         .then(r => r.json())
         .then(data => {
             if (!data.success) {
-                list.innerHTML = `<div class="wifi-empty">${data.error || 'Failed to load'}</div>`;
+                list.innerHTML = `<div class="wifi-empty">${escapeHtml(data.error || 'Failed to load')}</div>`;
                 return;
             }
             if (!data.connections || data.connections.length === 0) {
@@ -363,8 +363,9 @@ function _wifiModal({ title, message, inputType, inputPlaceholder, confirmText, 
         const dialog = document.createElement('div');
         dialog.className = 'confirm-modal-dialog';
 
-        let html = `<h3 class="confirm-modal-title">${title}</h3>`;
-        if (message) html += `<p class="confirm-modal-message">${message}</p>`;
+        // The title can hold the name of any network in range.
+        let html = `<h3 class="confirm-modal-title">${escapeHtml(title)}</h3>`;
+        if (message) html += `<p class="confirm-modal-message">${escapeHtml(message)}</p>`;
         if (inputType) {
             html += `<input type="${inputType}" class="form-input wifi-modal-input" placeholder="${inputPlaceholder || ''}" style="margin-bottom: 20px; width: 100%; box-sizing: border-box;" />`;
         }
@@ -451,7 +452,7 @@ function _scanWifi() {
         .then(r => r.json())
         .then(data => {
             if (!data.success) {
-                container.innerHTML = `<div class="wifi-empty">${data.error || 'Scan failed'}</div>`;
+                container.innerHTML = `<div class="wifi-empty">${escapeHtml(data.error || 'Scan failed')}</div>`;
                 return;
             }
             if (!data.networks || data.networks.length === 0) {

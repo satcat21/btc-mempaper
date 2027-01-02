@@ -77,6 +77,12 @@
 
         const wrap = document.createElement('div');
         wrap.className = 'pw-toggle-wrap';
+        // The button is centred on the wrapper, so the wrapper must be exactly
+        // as tall as the field: the field's outer spacing goes on the wrapper.
+        const { marginTop, marginBottom } = getComputedStyle(input);
+        wrap.style.marginTop = marginTop;
+        wrap.style.marginBottom = marginBottom;
+        input.style.marginTop = input.style.marginBottom = '0';
         parent.insertBefore(wrap, input);
         wrap.appendChild(input);
 
