@@ -6,13 +6,7 @@
 // ─── Current-user credential fields (injected into General section) ──────────
 
 function createCurrentUserUsernameField() {
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = window.translations?.admin_username || 'Admin Username';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(window.translations?.admin_username || 'Admin Username');
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -53,13 +47,7 @@ function createCurrentUserUsernameField() {
 }
 
 function createCurrentUserPasswordField() {
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = window.translations?.admin_password || 'Admin Password';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(window.translations?.admin_password || 'Admin Password');
 
     const pwInterface = createCurrentUserPasswordInterface();
     formGroup.appendChild(pwInterface);
@@ -122,14 +110,7 @@ function _inlineMd(s) {
 // ── WiFi Management Section ──────────────────────────────────────────
 function createWifiSection() {
     const t = window.translations || {};
-    const section = document.createElement('div');
-    section.className = 'form-group wifi-management-section';
-
-    // Header with title
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = t.wifi_saved_networks || 'Saved Networks';
-    section.appendChild(label);
+    const section = createTitledGroup(t.wifi_saved_networks || 'Saved Networks', 'wifi-management-section');
 
     // Saved networks container
     const savedList = document.createElement('div');
@@ -199,7 +180,10 @@ function _initWifiEvents() {
         document.getElementById('wifi-add-hidden').checked = false;
     });
 
-    document.getElementById('wifi-add-save')?.addEventListener('click', () => _addWifi());
+    document.getElementById('wifi-add-save')?.addEventListener('click', () => _addWifi(
+        document.getElementById('wifi-add-ssid').value.trim(),
+        document.getElementById('wifi-add-password').value,
+        document.getElementById('wifi-add-hidden').checked));
 
     document.getElementById('wifi-btn-scan')?.addEventListener('click', () => _scanWifi());
 }
@@ -252,7 +236,7 @@ function _loadSavedWifi() {
                         ${isPending ? `<span class="wifi-badge wifi-badge-preferred">${t.wifi_preferred || 'Preferred'}</span>` : ''}
                     </div>
                     <div class="wifi-row-actions">
-                        ${!conn.active ? `<button type="button" class="wifi-btn-icon wifi-btn-delete" title="${t.delete || 'Delete'}">✕</button>` : ''}
+                        ${conn.active ? '' : `<button type="button" class="wifi-btn-icon wifi-btn-delete" title="${t.delete || 'Delete'}">✕</button>`}
                     </div>
                 `;
 
@@ -286,7 +270,7 @@ function _renderWifiPreferredState() {
     if (!list) return;
 
     list.querySelectorAll('.wifi-saved-row').forEach(row => {
-        const uuid = row.dataset.uuid;
+        const { uuid } = row.dataset;
         const isPending = uuid === _wifiPendingPreferredUuid;
         const star = row.querySelector('.wifi-btn-prefer');
         if (star) star.classList.toggle('wifi-prefer-active', isPending);
@@ -432,10 +416,6 @@ function _deleteWifi(uuid) {
 
 function _addWifi(ssid, password, hidden) {
     const t = window.translations || {};
-    ssid = ssid || document.getElementById('wifi-add-ssid')?.value.trim();
-    password = password || document.getElementById('wifi-add-password')?.value;
-    hidden = hidden ?? document.getElementById('wifi-add-hidden')?.checked;
-
     if (!ssid) return;
 
     fetch('/api/wifi/add', {
@@ -505,7 +485,7 @@ function _scanWifi() {
             container.querySelectorAll('.wifi-btn-add-scan').forEach(btn => {
                 btn.addEventListener('click', (e) => {
                     const row = e.target.closest('.wifi-scan-row');
-                    const ssid = row.dataset.ssid;
+                    const { ssid } = row.dataset;
                     const isOpen = row.dataset.open === 'true';
                     if (isOpen) {
                         _addWifi(ssid, '', false);
@@ -528,13 +508,7 @@ function _scanWifi() {
 }
 
 function createSoftwareUpdateSection() {
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group software-update-section';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = window.translations?.software_update || 'Software Update';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(window.translations?.software_update || 'Software Update', 'software-update-section');
 
     const wrapper = document.createElement('div');
     wrapper.className = 'update-wrapper';
@@ -750,7 +724,7 @@ async function _startWheelRebuild(box, btn) {
         window.watchStartedRebuild?.();
     } catch (e) {
         btn.disabled = false;
-        window.showNotification(`${t.wheel_pending_failed || 'Could not start the rebuild'}: ${e.message}`, 'error');
+        showNotification(`${t.wheel_pending_failed || 'Could not start the rebuild'}: ${e.message}`, 'error');
     }
 }
 
@@ -806,7 +780,7 @@ function _setUpdateLoading(el, on) {
     el?.classList.toggle('loading', !!on);
 }
 
-function _showInstalledVersion(versionEl, { success, current_tag: tag, current_commit: commit, message }) {
+function _fillVersionRow(versionEl, { success, current_tag: tag, current_commit: commit, message }) {
     if (!versionEl) return;
     if (success) {
         versionEl.textContent = tag ? `${tag} (${commit})` : commit;
@@ -837,7 +811,7 @@ async function _loadUpdateData(selectEl, updateBtn, versionEl, notesContainer, r
 
     const versionData = await versionPromise;
     _setUpdateLoading(versionEl, false);
-    _showInstalledVersion(versionEl, versionData);
+    _fillVersionRow(versionEl, versionData);
     // Recorded before the dropdown is filled, so the first _syncInstallButton
     // below already knows what is running. A checkout that is not exactly on
     // a tag leaves this empty, which correctly means "nothing matches" and
@@ -1076,47 +1050,45 @@ function _createMinimizable(overlay, dialog, iconName, titleText) {
     let finished = false;
     let last = { body: '', color: '#f7931a' };
 
-    function showToast(dismissMs) {
+    const showToast = (dismissMs) => {
         if (toast && toast.isConnected) {
             toast.update(null, [last.body], last.color, dismissMs);
         } else {
             toast = _buildLiveToast(toastTitle, [last.body], last.color, dismissMs ?? 0, restore);
         }
-    }
+    };
 
-    function minimize() {
+    const minimize = () => {
         if (minimized) return;
         minimized = true;
         overlay.style.display = 'none';
         unlockPageScroll();
         showToast(finished ? 8000 : 0);
-    }
+    };
 
-    function restore() {
+    const restore = () => {
         if (!minimized) return;
         minimized = false;
         overlay.style.display = '';
         lockPageScroll();
         if (toast) toast.closeToast();
-    }
+    };
 
-    function close() {
-        overlay.classList.remove('visible');
-        overlay.addEventListener('transitionend', () => overlay.remove(), { once: true });
-        setTimeout(() => { if (overlay.parentNode) overlay.remove(); }, 350);
+    const close = () => {
+        fadeOutOverlay(overlay);
         if (!minimized) unlockPageScroll();
         minimized = false;
         if (toast) toast.closeToast();
-    }
+    };
 
     // Progress only touches a toast the user still has; one they dismissed
     // stays dismissed until the run ends, when the outcome is worth a reappearance.
-    function report(body, opts = {}) {
+    const report = (body, opts = {}) => {
         last = { body, color: opts.color || last.color };
         if (!minimized) return;
         if (!opts.terminal && !(toast && toast.isConnected)) return;
         showToast(opts.terminal ? (opts.dismissMs ?? 0) : undefined);
-    }
+    };
 
     addModalCloseButton(dialog, () => (finished ? close() : minimize()));
 
@@ -1275,14 +1247,14 @@ async function _followUpdate({ button, title, phase, phases, events, url, body, 
         dialog.finish(false, status, logText);
         release();
     };
-    function onDone(data) {
+    const onDone = (data) => {
         if (!data.success) {
             fail(`${t.update_failed || 'Update failed'}: ${data.error || ''}`);
             return;
         }
         end();
         onSuccess(dialog, data, release);
-    }
+    };
     configSocket.on(`${events}_output`, onOutput);
     configSocket.on(`${events}_done`, onDone);
 
@@ -1622,16 +1594,12 @@ function _initTangToggleWatch() {
             const summary = data.deleted
                 ? `${data.deleted} sealed file(s) deleted.`
                 : `${data.unsealed || 0} file(s) decrypted and kept.`;
-            if (typeof window.showNotification === 'function') {
-                window.showNotification(`${t.tang_disabled || 'Tang encryption disabled'} — ${summary}`, 'success');
-            }
+            showNotification(`${t.tang_disabled || 'Tang encryption disabled'} — ${summary}`, 'success');
         } catch (e) {
             // The migration did not complete, so the data is still sealed.
             // Leaving the toggle off would misrepresent that.
             restore();
-            if (typeof window.showNotification === 'function') {
-                window.showNotification(`${t.tang_disable_failed || 'Could not disable Tang'}: ${e.message}`, 'error');
-            }
+            showNotification(`${t.tang_disable_failed || 'Could not disable Tang'}: ${e.message}`, 'error');
         }
     }, 0)));
 }
@@ -1708,13 +1676,7 @@ async function _enhanceDisplaySelect() {
 // ── System Package Update ────────────────────────────────────
 
 function createSystemUpdateSection() {
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group system-update-section';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = window.translations?.system_packages || 'System Packages';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(window.translations?.system_packages || 'System Packages', 'system-update-section');
 
     const wrapper = document.createElement('div');
     wrapper.className = 'update-wrapper';
@@ -1748,7 +1710,7 @@ function createSystemUpdateSection() {
     // kernel are the same sentence until the names are on screen. Collapsed by
     // default because the usual answer is "fine, go ahead", and a dialog that
     // opens with eighty package names is one nobody reads.
-    function _buildPackageDetail(groups, note) {
+    const _buildPackageDetail = (groups, note) => {
         const t = window.translations || {};
         const wrap = document.createElement('div');
         wrap.className = 'modal-detail';
@@ -1812,7 +1774,7 @@ function createSystemUpdateSection() {
             wrap.appendChild(hint);
         }
         return wrap;
-    }
+    };
 
     // The simulation runs in the background on the server, as the full upgrade
     // itself does: the POST only starts it and the payload arrives as an
@@ -1822,7 +1784,7 @@ function createSystemUpdateSection() {
     // Resolves with the payload, or {success: false, message} on any failure.
     // The server gives apt 180 s; the wait here is longer so a slow apt run
     // still reports its own error rather than a client-side timeout.
-    function _requestUpgradePreview() {
+    const _requestUpgradePreview = () => {
         const socket = window.configSocket;
         if (!socket) {
             return Promise.resolve({ success: false, message: 'no socket connection' });
@@ -1855,7 +1817,7 @@ function createSystemUpdateSection() {
                 })
                 .catch(err => finish({ success: false, message: String(err) }));
         });
-    }
+    };
 
     _registerUpdateLockable(fullBtn);
     fullBtn.addEventListener('click', async () => {
@@ -2110,12 +2072,7 @@ function createScpSection(kind) {
             note: t.meme_scp_note || 'Use file names without spaces. Copied memes show up in the list right away.',
         };
 
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group ssh-commands-group';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = text.title;
+    const formGroup = createTitledGroup(text.title, 'ssh-commands-group');
 
     const intro = document.createElement('p');
     intro.className = 'ssh-access-hint';
@@ -2164,7 +2121,7 @@ function createScpSection(kind) {
         copyCode.textContent = target ? scpCommand(os, `${target.user}@${host}:${target.directory}/`) : '…';
     };
 
-    formGroup.append(label, intro, createOsToggle(render), tip, steps, note);
+    formGroup.append(intro, createOsToggle(render), tip, steps, note);
     render(getClientOs());
 
     fetch(`/api/media-ssh-target/${kind}`)
@@ -2198,13 +2155,7 @@ function createSshAccessSection() {
     // Use the global _RE_SSH_KEY so _validationMsg() can match by reference
     const SSH_KEY_RE = _RE_SSH_KEY;
 
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group ssh-access-section';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = t.ssh_access || 'SSH Access';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(t.ssh_access || 'SSH Access', 'ssh-access-section');
 
     const wrapper = document.createElement('div');
     wrapper.className = 'ssh-access-wrapper';
@@ -2281,26 +2232,26 @@ function createSshAccessSection() {
         .then(d => { if (d.success) { lanIp = d.ip; refreshAllCmds(); } })
         .catch(() => {});
 
-    function showStatus(text, isError) {
+    const showStatus = (text, isError) => {
         statusMsg.textContent = text;
         statusMsg.className = 'ssh-status-msg ' + (isError ? 'ssh-status-error' : 'ssh-status-ok');
         setTimeout(() => { statusMsg.textContent = ''; statusMsg.className = 'ssh-status-msg'; }, 4000);
-    }
+    };
 
-    function currentKeys() {
+    const currentKeys = () => {
         return Array.from(tbody.querySelectorAll('.ssh-key-input'))
             .map(inp => inp.value.trim())
             .filter(v => v);
-    }
+    };
 
-    function buildSshCmd(keyLine) {
+    const buildSshCmd = (keyLine) => {
         const host = lanIp || window.location.hostname;
         const parts = keyLine.trim().split(/\s+/);
         const keyFile = KEY_TYPE_FILE[parts[0]] || 'id_ed25519';
         return `ssh -i ${clientKeyPath(getClientOs(), keyFile)} pi@${host}`;
-    }
+    };
 
-    function updateCmdCell(cmdCell, keyText) {
+    const updateCmdCell = (cmdCell, keyText) => {
         cmdCell.innerHTML = '';
         if (!keyText) return;
         const parts = keyText.trim().split(/\s+/);
@@ -2315,17 +2266,17 @@ function createSshAccessSection() {
         const code = createCopyableCode(cmd);
         code.classList.add('ssh-connect-cmd');
         cmdCell.appendChild(code);
-    }
+    };
 
-    function refreshAllCmds() {
+    const refreshAllCmds = () => {
         tbody.querySelectorAll('tr').forEach(tr => {
             const inp = tr.querySelector('.ssh-key-input');
             const cmdCell = tr.querySelector('.ssh-cell-cmd');
             if (inp && cmdCell) updateCmdCell(cmdCell, inp.value.trim());
         });
-    }
+    };
 
-    function addRow(keyValue) {
+    const addRow = (keyValue) => {
         const tr = document.createElement('tr');
 
         // Col 1: editable key input
@@ -2374,7 +2325,7 @@ function createSshAccessSection() {
         if (inp.value) _validateInput(inp, SSH_KEY_RE, true);
         tbody.appendChild(tr);
         return inp;
-    }
+    };
 
     addBtn.addEventListener('click', () => {
         const inp = addRow('');
@@ -2427,13 +2378,7 @@ function createSshAccessSection() {
 
 function createFactoryResetSection() {
     const t = window.translations || {};
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group device-control-section';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = t.factory_reset || 'Factory Reset';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(t.factory_reset || 'Factory Reset', 'device-control-section');
 
     const description = document.createElement('div');
     description.className = 'form-description';
@@ -2458,7 +2403,7 @@ function createFactoryResetSection() {
             title: t.factory_reset || 'Factory Reset',
             message: t.factory_reset_confirm ||
                 'This cannot be undone. Everything below is erased, and the device powers off when it is done.',
-            detail: detail,
+            detail,
             confirmText: t.factory_reset_do || 'Erase and power off',
             cancelText: t.cancel || 'Cancel',
             danger: true,
@@ -2541,16 +2486,7 @@ function _buildFactoryResetDetail() {
 // A switch whose own label says what it is about to do. Same classes as the
 // settings form's switches so it reads as the same control.
 function _buildResetChoice(offLabel, onLabel) {
-    const row = document.createElement('div');
-    row.className = 'boolean-switch factory-reset-choice';
-
-    const switchEl = document.createElement('div');
-    switchEl.className = 'switch';
-    const thumb = document.createElement('div');
-    thumb.className = 'switch-thumb';
-    switchEl.appendChild(thumb);
-
-    const label = document.createElement('span');
+    const { row, switchEl, label } = createSwitch('factory-reset-choice');
     label.textContent = offLabel;
 
     switchEl.addEventListener('click', () => {
@@ -2559,8 +2495,6 @@ function _buildResetChoice(offLabel, onLabel) {
         row.classList.toggle('factory-reset-choice--destructive', on);
     });
 
-    row.appendChild(switchEl);
-    row.appendChild(label);
     row.getValue = () => switchEl.classList.contains('active');
     return row;
 }
@@ -2589,13 +2523,7 @@ function _performFactoryReset(options) {
 
 function createDeviceControlSection() {
     const t = window.translations || {};
-    const formGroup = document.createElement('div');
-    formGroup.className = 'form-group device-control-section';
-
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.textContent = t.device_control || 'Device Control';
-    formGroup.appendChild(label);
+    const formGroup = createTitledGroup(t.device_control || 'Device Control', 'device-control-section');
 
     const wrapper = document.createElement('div');
     wrapper.className = 'update-wrapper device-control-wrapper';

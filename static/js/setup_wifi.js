@@ -6,7 +6,7 @@ let _adminVisible = false;
 
 function t(key) {
     const dict = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N[_currentLang]) || {};
-    const fallback = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N['en']) || {};
+    const fallback = (typeof SETUP_I18N !== 'undefined' && SETUP_I18N.en) || {};
     return dict[key] || fallback[key] || key;
 }
 
@@ -75,7 +75,7 @@ function _renderPwStrength(container, pw) {
 }
 
 function _initPwStrength(input, container) {
-    function update() { _renderPwStrength(container, input.value); }
+    const update = () => { _renderPwStrength(container, input.value); };
     input.addEventListener('input', update);
     input.addEventListener('blur', function() { if (input.value) update(); });
 }
@@ -317,9 +317,7 @@ async function createFirstAdmin() {
 }
 
 async function connectWifi() {
-    const ssidSelection = getSelectedSsid();
-    const ssid = ssidSelection.ssid;
-    const hidden = ssidSelection.hidden;
+    const { ssid, hidden } = getSelectedSsid();
     const password = document.getElementById('wifi-password').value || '';
 
     if (!ssid) {

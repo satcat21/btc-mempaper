@@ -228,16 +228,6 @@
 
 .section-nav-tooltip {
     position: fixed;
-    background: var(--bg-card);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    padding: 4px 8px;
-    font-size: 0.72rem;
-    font-weight: 500;
-    white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
     z-index: 100050;
     transition: opacity 0.15s ease;
 }
@@ -525,32 +515,16 @@ body.dark-mode .section-nav-pill:not(.active) .section-nav-icon {
     vertical-align: -0.1em;
 }
 
-.form-input {
-    width: 100%;
+.form-input,
+.form-select {
     padding: 10px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
     font-size: 0.875rem;
-    font-family: var(--font-sans);
-    background: var(--bg-input);
-    color: var(--text-primary);
-    transition: border-color var(--transition), box-shadow var(--transition);
-}
-
-.form-input::placeholder {
-    color: var(--text-muted);
 }
 
 /* Dark mode: make native time/date picker icons white */
 body.dark-mode .form-input[type="time"],
 body.dark-mode .form-input[type="date"] {
     color-scheme: dark;
-}
-
-.form-input:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-dim);
 }
 
 /* Mempool host + private-instance checkbox side by side */
@@ -607,25 +581,12 @@ body.dark-mode .form-input[type="date"] {
 }
 
 .form-select {
-    width: 100%;
-    padding: 10px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    font-size: 0.875rem;
-    background: var(--bg-input);
-    color: var(--text-primary);
     cursor: pointer;
     appearance: none;
     -webkit-appearance: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239a9aaa' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 12px center;
-}
-
-.form-select:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-dim);
 }
 
 .form-select:disabled {
@@ -859,10 +820,6 @@ body.dark-mode .config-section.section-disabled .section-toggle-switch {
     gap: 6px;
     min-height: 42px;
     padding: 8px 10px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    background: var(--bg-input);
-    color: var(--text-primary);
 }
 
 .tag {
@@ -935,7 +892,9 @@ body.dark-mode .config-section.section-disabled .section-toggle-switch {
 }
 
 /* ── Wallet Table ───────────────────────────────────────────── */
-.wallet-table-container {
+.wallet-table-container,
+.bitaxe-table-container,
+.block-reward-table-container {
     background: var(--bg-input);
     border-radius: var(--radius-md);
     padding: 12px;
@@ -951,7 +910,8 @@ body.dark-mode .config-section.section-disabled .section-toggle-switch {
     font-size: 0.85rem;
 }
 
-.wallet-table th {
+.wallet-table th,
+.ssh-table thead th {
     padding: 10px 8px;
     border: 1px solid var(--border-subtle);
     background: var(--bg-card) !important;
@@ -1014,17 +974,28 @@ body.dark-mode .config-section.section-disabled .section-toggle-switch {
 }
 
 .wallet-address-input::placeholder,
-.wallet-comment-input::placeholder {
+.wallet-comment-input::placeholder,
+.bitaxe-address-input::placeholder,
+.bitaxe-comment-input::placeholder,
+.block-reward-address-input::placeholder,
+.block-reward-comment-input::placeholder,
+.ssh-key-input::placeholder {
     color: var(--text-muted) !important;
     font-style: italic;
 }
 
 .wallet-address-input:focus,
-.wallet-comment-input:focus {
+.wallet-comment-input:focus,
+.bitaxe-address-input:focus,
+.bitaxe-comment-input:focus,
+.block-reward-address-input:focus,
+.block-reward-comment-input:focus,
+.ssh-key-input:focus {
     outline: none;
     border-color: var(--accent) !important;
     box-shadow: 0 0 0 2px var(--accent-dim);
     background: var(--bg-elevated) !important;
+    color: var(--text-primary) !important;
 }
 
 .wallet-balance-display {
@@ -1161,15 +1132,6 @@ body.dark-mode .table-delete-icon {
 }
 
 /* ── Bitaxe & Block Reward Table ────────────────────────────── */
-.bitaxe-table-container,
-.block-reward-table-container {
-    background: var(--bg-input);
-    border-radius: var(--radius-md);
-    padding: 12px;
-    border: 1px solid var(--border-color);
-    overflow-x: auto;
-}
-
 .bitaxe-address-input,
 .bitaxe-comment-input,
 .block-reward-address-input,
@@ -1183,31 +1145,15 @@ body.dark-mode .table-delete-icon {
     font-size: 0.85rem;
 }
 
-.bitaxe-address-input::placeholder,
-.bitaxe-comment-input::placeholder,
-.block-reward-address-input::placeholder,
-.block-reward-comment-input::placeholder {
-    color: var(--text-muted) !important;
-    font-style: italic;
-}
-
-.bitaxe-address-input:focus,
-.bitaxe-comment-input:focus,
-.block-reward-address-input:focus,
-.block-reward-comment-input:focus {
-    outline: none;
-    border-color: var(--accent) !important;
-    box-shadow: 0 0 0 2px var(--accent-dim);
-    background: var(--bg-elevated) !important;
-    color: var(--text-primary) !important;
-}
-
 /* ── Duration slider (Nostr: show posts for) ───────────────── */
 .duration-slider {
     display: flex;
     flex-direction: column;
     gap: 4px;
     max-width: 420px;
+    --thumb-size: 18px;
+    --thumb-border: 2px solid #fff;
+    --thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .duration-slider-value {
@@ -1239,24 +1185,26 @@ body.dark-mode .table-delete-icon {
     background: var(--border-color);
 }
 
+/* A selector list with the thumb of another browser in it is invalid, so each
+   needs a rule of its own. */
 .duration-slider input[type=range]::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
+    width: var(--thumb-size);
+    height: var(--thumb-size);
     margin-top: -6px;
     border-radius: 50%;
     background: var(--accent);
-    border: 2px solid #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    border: var(--thumb-border);
+    box-shadow: var(--thumb-shadow);
 }
 
 .duration-slider input[type=range]::-moz-range-thumb {
-    width: 18px;
-    height: 18px;
+    width: var(--thumb-size);
+    height: var(--thumb-size);
     border-radius: 50%;
     background: var(--accent);
-    border: 2px solid #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    border: var(--thumb-border);
+    box-shadow: var(--thumb-shadow);
 }
 
 .duration-slider input[type=range]:focus-visible::-webkit-slider-thumb {
@@ -1276,10 +1224,8 @@ body.dark-mode .table-delete-icon {
 .wallet-rescan-btn,
 .bitaxe-add-btn,
 .block-reward-add-btn,
-.nostr-add-btn {
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
+.nostr-add-btn,
+.wallet-clear-cache-btn {
     padding: 8px 16px;
     border-radius: var(--radius-sm);
     cursor: pointer;
@@ -1288,6 +1234,16 @@ body.dark-mode .table-delete-icon {
     white-space: nowrap;
     transition: all var(--transition);
     text-shadow: none;
+}
+
+.wallet-add-btn,
+.wallet-rescan-btn,
+.bitaxe-add-btn,
+.block-reward-add-btn,
+.nostr-add-btn {
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
 }
 
 .wallet-add-btn:hover,
@@ -1303,14 +1259,6 @@ body.dark-mode .table-delete-icon {
     background: var(--bg-elevated);
     border: 1px solid var(--border-color);
     color: var(--text-secondary);
-    padding: 8px 16px;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    font-size: 0.82rem;
-    font-weight: 600;
-    white-space: nowrap;
-    transition: all var(--transition);
-    text-shadow: none;
 }
 
 .wallet-clear-cache-btn:hover {
@@ -1361,15 +1309,7 @@ body.dark-mode .table-delete-icon {
 }
 
 .modal-content {
-    background: var(--bg-card);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-xl);
-    padding: 28px;
     max-width: 500px;
-    width: 90%;
-    text-align: center;
-    box-shadow: var(--shadow-elevated);
 }
 
 .modal-content h3 {
@@ -1867,17 +1807,10 @@ body.dark-mode .icon-button.rename-dirty img {
 }
 
 .icon-button.rename-dirty::after {
-    content: '';
-    position: absolute;
     top: 2px;
     right: 2px;
     width: 8px;
     height: 8px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 6px rgba(247, 147, 26, 0.6);
-    animation: save-dot-pulse 2s ease-in-out infinite;
-    pointer-events: none;
 }
 
 /* Neutral ghost variant — transparent bg, icon color follows text */
@@ -2426,14 +2359,18 @@ body.dark-mode .wifi-badge-saved {
     margin-bottom: 12px;
 }
 
-.wifi-btn {
-    padding: 8px 14px;
+.wifi-btn,
+.device-control-btn {
     border-radius: var(--radius-md);
     border: 1px solid var(--border-color);
     background: var(--bg-input);
     color: var(--text-primary);
-    font-size: 0.8rem;
     cursor: pointer;
+}
+
+.wifi-btn {
+    padding: 8px 14px;
+    font-size: 0.8rem;
     transition: border-color var(--transition), background var(--transition), color var(--transition);
 }
 
@@ -2578,13 +2515,8 @@ body.dark-mode .wifi-badge-saved {
 .device-control-btn {
     flex: 1;
     padding: 10px 16px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-color);
-    background: var(--bg-input);
-    color: var(--text-primary);
     font-size: 0.85rem;
     font-weight: 500;
-    cursor: pointer;
     transition: border-color var(--transition), background var(--transition);
     display: flex;
     align-items: center;
@@ -3504,18 +3436,6 @@ body.dark-mode .preview-card-dark {
     font-size: 0.82rem;
 }
 
-.ssh-table thead th {
-    padding: 10px 8px;
-    text-align: left;
-    background: var(--bg-card) !important;
-    color: var(--text-secondary) !important;
-    font-weight: 600;
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    border: 1px solid var(--border-subtle);
-}
-
 .ssh-table td {
     padding: 8px;
     border: 1px solid var(--border-subtle);
@@ -3564,18 +3484,6 @@ body.dark-mode .preview-card-dark {
     font-size: 0.8rem;
     border-radius: var(--radius-sm) !important;
     box-sizing: border-box;
-}
-
-.ssh-key-input::placeholder {
-    color: var(--text-muted) !important;
-    font-style: italic;
-}
-
-.ssh-key-input:focus {
-    outline: none;
-    border-color: var(--accent) !important;
-    box-shadow: 0 0 0 2px var(--accent-dim);
-    background: var(--bg-elevated) !important;
 }
 
 .ssh-key-input.input-invalid:focus {

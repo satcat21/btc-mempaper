@@ -188,16 +188,7 @@ function showNameConflictDialog(file, existingSource, suggestedName, taken) {
     const extension = dot > 0 ? suggestedName.slice(dot) : '';
 
     return new Promise((resolve) => {
-        const modal = document.createElement('div');
-        modal.className = 'modal';
-        modal.style.display = 'flex';
-
-        const content = document.createElement('div');
-        content.className = 'modal-content';
-        content.style.maxWidth = '440px';
-
-        const heading = document.createElement('h3');
-        heading.textContent = t.upload_conflict_title || 'File name already exists';
+        const { modal, content } = createModal(t.upload_conflict_title || 'File name already exists', '440px');
 
         const info = document.createElement('p');
         info.style.cssText = 'margin-bottom: 12px; color: var(--text-secondary, #6a6a78); overflow-wrap: anywhere;';
@@ -241,8 +232,7 @@ function showNameConflictDialog(file, existingSource, suggestedName, taken) {
         confirmBtn.textContent = t.upload_conflict_upload || 'Upload with this name';
         buttons.append(skipBtn, confirmBtn);
 
-        content.append(heading, info, compare, label, input, warning, extNote, buttons);
-        modal.appendChild(content);
+        content.append(info, compare, label, input, warning, extNote, buttons);
         document.body.appendChild(modal);
 
         const candidate = () => input.value.trim() + extension;
@@ -279,16 +269,7 @@ function showDuplicateReview(kind, duplicates, localFiles) {
     const t = window.translations || {};
 
     return new Promise((resolve) => {
-        const modal = document.createElement('div');
-        modal.className = 'modal';
-        modal.style.display = 'flex';
-
-        const content = document.createElement('div');
-        content.className = 'modal-content';
-        content.style.maxWidth = '520px';
-
-        const heading = document.createElement('h3');
-        heading.textContent = t.upload_duplicates_title || 'Duplicates found';
+        const { modal, content } = createModal(t.upload_duplicates_title || 'Duplicates found', '520px');
 
         const intro = document.createElement('p');
         intro.style.cssText = 'margin-bottom: 10px; color: var(--text-secondary, #6a6a78);';
@@ -332,8 +313,7 @@ function showDuplicateReview(kind, duplicates, localFiles) {
         deleteBtn.className = 'confirm-modal-btn danger';
         buttons.append(keepBtn, deleteBtn);
 
-        content.append(heading, intro, list, buttons);
-        modal.appendChild(content);
+        content.append(intro, list, buttons);
         document.body.appendChild(modal);
 
         const selected = () => rows.filter(r => r.box.checked).map(r => r.filename);
@@ -390,7 +370,7 @@ async function _settleNames(files, storedNames, cfg) {
     const taken = new Set(storedNames);
     const queue = [];
     for (const file of files) {
-        let name = file.name;
+        let { name } = file;
         if (taken.has(name)) {
             // The thumbnail URL is built from the server's own copy of the name;
             // a clash with an earlier file of this batch has no thumbnail yet.

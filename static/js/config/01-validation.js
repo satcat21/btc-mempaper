@@ -297,7 +297,7 @@ function _addAddressMaskOverlay(inputEl) {
     `;
     overlay.title = window.translations?.click_to_reveal || 'Click to view/edit the full value';
 
-    function updateOverlay() {
+    const updateOverlay = () => {
         const val = inputEl.value.trim();
         if (val) {
             // inputEl stays laid out (only the overlay itself toggles display),
@@ -311,7 +311,7 @@ function _addAddressMaskOverlay(inputEl) {
             overlay.textContent = '';
         }
         overlay.style.display = (!val || document.activeElement === inputEl) ? 'none' : 'flex';
-    }
+    };
 
     inputEl.addEventListener('input', updateOverlay);
     inputEl.addEventListener('blur', updateOverlay);

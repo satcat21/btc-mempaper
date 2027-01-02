@@ -461,7 +461,7 @@ function createBlockHeightColorGroup() {
     let TIER_FEE = null;         // what this tier costs at the current tip
     let TIER_PREV_FEE = null;    // and what it cost at the block before it
 
-    function readTier() {
+    const readTier = () => {
         const d = live();
         // The flat keys are the saved tier's entry, kept as the fallback for a
         // payload from before `tiers` travelled.
@@ -474,7 +474,7 @@ function createBlockHeightColorGroup() {
         TIER_FEE = Number.isFinite(rec.current_fee) ? rec.current_fee : null;
         TIER_PREV_FEE = Number.isFinite(rec.previous_fee) ? rec.previous_fee : null;
         CHEAP_FLOOR = typeof d.cheap_floor === 'number' ? d.cheap_floor : 0;
-    }
+    };
     readTier();
 
     const parseHex = (hex) => {
@@ -687,7 +687,7 @@ function createBlockHeightColorGroup() {
     // injected once. Keeping them here rather than in config.css means the group
     // carries its own appearance, exactly as the rest of this panel does.
     const PANEL_STYLE_ID = 'fee-scale-slider-style';
-    function ensurePanelStyles() {
+    const ensurePanelStyles = () => {
         if (document.getElementById(PANEL_STYLE_ID)) return;
         const el = document.createElement('style');
         el.id = PANEL_STYLE_ID;
@@ -730,27 +730,27 @@ function createBlockHeightColorGroup() {
 .fee-tip-host:hover > .fee-tip,
 .fee-tip-host:focus-within > .fee-tip { opacity:1; visibility:visible; }`;
         document.head.appendChild(el);
-    }
+    };
 
     // The picked color paints the stretch where the fee says nothing - the
     // neutral band, and the whole of the constant scale. Which of the two
     // pickers is the honest answer depends on the theme the *config page* is in,
     // since that is the background the track is being read against.
     const baseInputs = {};
-    function neutralInk() {
+    const neutralInk = () => {
         const key = document.body && document.body.classList.contains('dark-mode')
             ? 'dark' : 'light';
         const input = baseInputs[key] || baseInputs.light || baseInputs.dark;
         const picked = input && input.getValue ? input.getValue() : null;
         if (parseHex(picked)) return picked;
         return key === 'dark' ? '#919191' : '#545454';
-    }
+    };
 
     // Enough samples that the piecewise ramps read as continuous; both scales
     // are linear between stops, so nothing is lost between them.
     const TRACK_SAMPLES = 60;
     let sliderEl = null;
-    function paintTrack() {
+    const paintTrack = () => {
         if (!sliderEl) return;
         const mode = modeSelect.value;
         const range = sliderRange(mode);
@@ -763,7 +763,7 @@ function createBlockHeightColorGroup() {
         }
         sliderEl.style.setProperty('--fee-scale-track',
             `linear-gradient(90deg,${stops.join(',')})`);
-    }
+    };
 
     // The tip the device is actually on, from the same fee cache the colors are
     // read out of. The literal below is a last resort for a page opened before
@@ -844,7 +844,7 @@ function createBlockHeightColorGroup() {
 
     // The line under the digits: what this fee reads as on the selected scale.
     // Says why the digits look the way they do, which a color alone cannot.
-    function readingFor(fee, mode) {
+    const readingFor = (fee, mode) => {
         if (mode === 'constant') return t.block_height_reading_constant || 'The fee is never consulted';
         if (mode === 'relative' && !BASELINE) {
             return t.block_height_median_pending
@@ -872,9 +872,9 @@ function createBlockHeightColorGroup() {
             return t.block_height_reading_ordinary || 'Ordinary — your base color';
         }
         return `${_fmtFee(Math.round(ratio * 100) / 100)}${t.block_height_reading_times || '× the median'}`;
-    }
+    };
 
-    function buildRow(themeLabel, themeKey, colorKey, colorVal, rowBg, previewBg, slotClass) {
+    const buildRow = (themeLabel, themeKey, colorKey, colorVal, rowBg, previewBg, slotClass) => {
         const row = document.createElement('div');
         row.className = 'date-color-row';
         row.style.background = rowBg;
@@ -935,7 +935,7 @@ function createBlockHeightColorGroup() {
         preview.appendChild(reading);
         row.appendChild(preview);
 
-        function update() {
+        const update = () => {
             const mode = modeSelect.value;
             const base = (colorInput.getValue ? colorInput.getValue() : colorVal) || colorVal;
             // The base color is the whole of the constant scale and the neutral
@@ -963,13 +963,13 @@ function createBlockHeightColorGroup() {
             feeLine.textContent = `${feeTierLabel()}: ${_fmtFee(currFee)} sat/vB`;
             feeLine.style.color = bottom;
             reading.textContent = readingFor(currFee, mode);
-        }
+        };
         colorInput.addEventListener('input', () => { update(); paintTrack(); });
         rowUpdaters.push(update);
         update();
 
         return row;
-    }
+    };
 
     wrapper.appendChild(buildRow(
         t.holiday_color_light_theme || 'Light Theme', 'light',
@@ -1047,7 +1047,7 @@ function createBlockHeightColorGroup() {
 
     wrapper.appendChild(sliderWrap);
 
-    function syncSliderScale() {
+    const syncSliderScale = () => {
         const range = sliderRange(modeSelect.value);
         scaleMin.textContent = `${_fmtFee(range.min)} sat/vB`;
         scaleMid.textContent = _fmtFee(range.anchor);
@@ -1060,9 +1060,9 @@ function createBlockHeightColorGroup() {
         // The track is the scale, so it is repainted whenever the scale moves:
         // a new mode, a new range, or an edited threshold.
         paintTrack();
-    }
+    };
 
-    function syncMedianLine() {
+    const syncMedianLine = () => {
         const stats = BASELINE_STATS || {};
         if (!BASELINE) {
             medianLine.textContent = t.block_height_median_pending
@@ -1076,7 +1076,7 @@ function createBlockHeightColorGroup() {
             `${t.block_height_median || '30-day median'}: ${_fmtFee(BASELINE)} sat/vB`
             + ` · ${days}/${window} ${t.block_height_median_days || 'days collected'}`;
         medianLine.style.display = modeSelect.value === 'relative' ? '' : 'none';
-    }
+    };
 
     slider.addEventListener('input', () => {
         const range = sliderRange(modeSelect.value);
@@ -1142,7 +1142,7 @@ function createBlockHeightColorGroup() {
         });
     });
 
-    function syncMode() {
+    const syncMode = () => {
         const mode = modeSelect.value;
         manualWrap.style.display = mode === 'manual' ? 'grid' : 'none';
         modeHint.textContent = MODE_HINTS[mode] || '';
@@ -1152,7 +1152,7 @@ function createBlockHeightColorGroup() {
         syncSliderScale();
         syncMedianLine();
         rowUpdaters.forEach(fn => fn());
-    }
+    };
     modeSelect.addEventListener('change', syncMode);
     syncMode();
 
@@ -1225,46 +1225,15 @@ function _checkRebootWindowConflict(input) {
 }
 
 function createBooleanSwitch(value) {
-    const container = document.createElement('div');
-    container.className = 'boolean-switch';
-
-    // Ensure value is properly converted to boolean
-    const boolValue = typeof value === 'string' ? (value.toLowerCase() === 'true' || value === '1') : Boolean(value);
-
-    const switchEl = document.createElement('div');
-    switchEl.className = `switch ${boolValue ? 'active' : ''}`;
-
-    const thumb = document.createElement('div');
-    thumb.className = 'switch-thumb';
-    switchEl.appendChild(thumb);
-
-    const label = document.createElement('span');
-    label.textContent = boolValue ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
-
-    switchEl.addEventListener('click', () => {
-        const isActive = switchEl.classList.toggle('active');
-        label.textContent = isActive ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
-    });
-
-    container.appendChild(switchEl);
-    container.appendChild(label);
-
-    container.getValue = () => {
-        return switchEl.classList.contains('active');
+    const { row, switchEl, label } = createSwitch();
+    row.getValue = () => switchEl.classList.contains('active');
+    row.setValue = (on) => {
+        switchEl.classList.toggle('active', Boolean(on));
+        label.textContent = on ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
     };
-
-    // Add setter for value (useful for programmatic updates)
-    container.setValue = (newValue) => {
-        const boolValue = Boolean(newValue);
-        if (boolValue) {
-            switchEl.classList.add('active');
-        } else {
-            switchEl.classList.remove('active');
-        }
-        label.textContent = boolValue ? (window.translations?.enabled || 'Enabled') : (window.translations?.disabled || 'Disabled');
-    };
-
-    return container;
+    row.setValue(typeof value === 'string' ? value.toLowerCase() === 'true' || value === '1' : value);
+    switchEl.addEventListener('click', () => row.setValue(!row.getValue()));
+    return row;
 }
 
 function createToggleGroup(options, value) {

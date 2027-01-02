@@ -340,18 +340,11 @@ function _createNostrCopyButton(input) {
 // nothing worth reading, and those look best on the panel bare, like a meme.
 // Same classes as the settings form's switches. On: the post card.
 function _createNostrStyleSwitch(entry, row, onChange) {
-    const wrap = document.createElement('div');
-    wrap.className = 'boolean-switch nostr-style-switch';
+    const { row: wrap, switchEl, label } = createSwitch('nostr-style-switch');
     wrap.style.cssText = 'margin-left:auto; flex:none; display:flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--text-secondary); cursor:pointer;';
     wrap.title = _nt('nostr_style_hint', 'Show the post as a card with avatar, name and text, or only its image, like a meme.');
-    const switchEl = document.createElement('div');
-    switchEl.className = 'switch';
-    const thumb = document.createElement('div');
-    thumb.className = 'switch-thumb';
-    switchEl.appendChild(thumb);
-    const label = document.createElement('span');
     label.style.whiteSpace = 'nowrap';
-    wrap.append(label, switchEl);
+    wrap.prepend(label);   // the text comes first here
 
     const show = () => {
         label.textContent = switchEl.classList.contains('active')

@@ -281,6 +281,47 @@ function createPasswordForm(save, rules = []) {
     return container;
 }
 
+/** A form group with a title, to which the caller adds its content. */
+function createTitledGroup(title, className = '') {
+    const section = document.createElement('div');
+    section.className = `form-group ${className}`.trim();
+    const label = document.createElement('label');
+    label.className = 'form-label';
+    label.textContent = title;
+    section.appendChild(label);
+    return section;
+}
+
+/** The parts of an on/off switch with a text beside it. It is on while
+ *  switchEl has the class "active", which the caller toggles. */
+function createSwitch(className = '') {
+    const row = document.createElement('div');
+    row.className = `boolean-switch ${className}`.trim();
+    const switchEl = document.createElement('div');
+    switchEl.className = 'switch';
+    const thumb = document.createElement('div');
+    thumb.className = 'switch-thumb';
+    switchEl.appendChild(thumb);
+    const label = document.createElement('span');
+    row.append(switchEl, label);
+    return { row, switchEl, label };
+}
+
+/** An open dialog with a title, to whose content the caller adds the rest. */
+function createModal(title, maxWidth) {
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.display = 'flex';
+    const content = document.createElement('div');
+    content.className = 'modal-content';
+    content.style.maxWidth = maxWidth;
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    content.appendChild(heading);
+    modal.appendChild(content);
+    return { modal, content };
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     applyDarkModeFromStorage();
     loadConfiguration();

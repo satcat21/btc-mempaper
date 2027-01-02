@@ -177,7 +177,7 @@ function buildSectionNav(grid) {
     const pills = track.querySelectorAll('.section-nav-pill');
     let activePill = null;
 
-    function setActive(pill) {
+    const setActive = (pill) => {
         if (activePill === pill) return;
         // Read geometry BEFORE any classList writes to avoid forced reflow
         const trackRect = track.getBoundingClientRect();
@@ -188,12 +188,12 @@ function buildSectionNav(grid) {
         // Scroll pill into view within the track (without affecting page scroll)
         const offset = pillRect.left - trackRect.left - (trackRect.width / 2) + (pillRect.width / 2);
         track.scrollBy({ left: offset, behavior: 'smooth' });
-    }
+    };
 
     if (pills.length) setActive(pills[0]);
 
     // Scroll-based active tracking — find the last section whose top has scrolled past the nav
-    function updateActiveFromScroll() {
+    const updateActiveFromScroll = () => {
         // If scrolled to the bottom of the page, activate the last section
         if ((window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 30)) {
             const lastSec = sections[sections.length - 1];
@@ -213,7 +213,7 @@ function buildSectionNav(grid) {
             }
         }
         if (bestPill) setActive(bestPill);
-    }
+    };
 
     let _scrollTick = false;
     window.addEventListener('scroll', () => {
@@ -531,7 +531,7 @@ function renderConfigurationForm() {
     // Phase 3: render remaining sections lazily during browser idle time
     let _lazyIdx = 0;
     const _lazyQueue = categories.slice(1);
-    function _processLazyQueue(deadline) {
+    const _processLazyQueue = (deadline) => {
         while (_lazyIdx < _lazyQueue.length) {
             if (deadline && deadline.timeRemaining() < 8) break;
             const cat = _lazyQueue[_lazyIdx++];
@@ -545,7 +545,7 @@ function renderConfigurationForm() {
                 setTimeout(() => _processLazyQueue(null), 16);
             }
         }
-    }
+    };
     if ('requestIdleCallback' in window) {
         requestIdleCallback(_processLazyQueue, { timeout: 500 });
     } else {
@@ -709,10 +709,10 @@ function _mpaShowLogModal(checks, heading) {
     box.className = 'confirm-modal-dialog has-detail';
     box.style.maxWidth = '540px';
 
-    function close() {
+    const close = () => {
         overlay.remove();
         unlockPageScroll();
-    }
+    };
 
     const title = document.createElement('h3');
     title.className = 'confirm-modal-title';
@@ -1179,10 +1179,10 @@ function _createMempoolActions(field) {
     openBtn.addEventListener('click', () => {
         const hostEl = document.querySelector('[data-config-key="mempool_host"]');
         const httpsEl = document.querySelector('[data-config-key="mempool_use_https"]');
-        const host = (hostEl && hostEl.value.trim()) || (window.currentConfig || {})['mempool_host'] || '127.0.0.1';
+        const host = (hostEl && hostEl.value.trim()) || window.currentConfig?.mempool_host || '127.0.0.1';
         const useHttps = httpsEl && typeof httpsEl.getValue === 'function'
             ? httpsEl.getValue()
-            : !!(window.currentConfig || {})['mempool_use_https'];
+            : !!window.currentConfig?.mempool_use_https;
         openBtn.href = `${useHttps ? 'https' : 'http'}://${sanitizeHost(host)}`;
     });
 
@@ -1427,13 +1427,13 @@ function _getHolidayPreview(lang) {
     const holidays = window.btcHolidays || {};
     if (holidays[key]) {
         const entry = holidays[key];
-        const title = entry[lang] || entry['en'] || Object.values(entry)[0] || '';
+        const title = entry[lang] || entry.en || Object.values(entry)[0] || '';
         return { dateStr: _formatSpecificDate(today, lang), title, isToday: true };
     }
     const fb = holidays['10-31'] || {};
     return {
         dateStr: _formatSpecificDate(new Date(new Date().getFullYear(), 9, 31), lang),
-        title: fb[lang] || fb['en'] || 'Bitcoin Whitepaper Day',
+        title: fb[lang] || fb.en || 'Bitcoin Whitepaper Day',
         isToday: false,
     };
 }

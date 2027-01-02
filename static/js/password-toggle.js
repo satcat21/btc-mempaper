@@ -25,7 +25,7 @@
     const HIDDEN = '/static/icons/visibility_off.svg';
     const STYLE_ID = 'mempaper-password-toggle-style';
 
-    function injectStyles() {
+    const injectStyles = () => {
         if (document.getElementById(STYLE_ID)) return;
         const css = [
             '.pw-toggle-wrap{position:relative;display:block;width:100%}',
@@ -46,25 +46,25 @@
         el.id = STYLE_ID;
         el.textContent = css;
         (document.head || document.documentElement).appendChild(el);
-    }
+    };
 
-    function label(revealed) {
+    const label = (revealed) => {
         const t = window.translations || {};
         return revealed
             ? (t.hide_password || 'Hide password')
             : (t.show_password || 'Show password');
-    }
+    };
 
-    function paint(icon, btn, revealed) {
+    const paint = (icon, btn, revealed) => {
         const path = revealed ? HIDDEN : SHOWN;
         icon.style.webkitMaskImage = "url('" + path + "')";
         icon.style.maskImage = "url('" + path + "')";
         btn.title = label(revealed);
         btn.setAttribute('aria-label', btn.title);
         btn.setAttribute('aria-pressed', revealed ? 'true' : 'false');
-    }
+    };
 
-    function decorate(input) {
+    const decorate = (input) => {
         if (!input || input.dataset.pwToggle === '1') return;
         if (input.type !== 'password') return;
         // A field nobody can reach needs no control, and wrapping one that is
@@ -108,15 +108,15 @@
         });
 
         wrap.appendChild(btn);
-    }
+    };
 
-    function scan(root) {
+    const scan = (root) => {
         if (!root || !root.querySelectorAll) return;
         const found = root.querySelectorAll('input[type="password"]');
         for (let i = 0; i < found.length; i++) decorate(found[i]);
-    }
+    };
 
-    function start() {
+    const start = () => {
         injectStyles();
         scan(document);
         if (!window.MutationObserver) return;
@@ -145,7 +145,7 @@
             attributes: true,
             attributeFilter: ['type']
         });
-    }
+    };
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', start);

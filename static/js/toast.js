@@ -65,10 +65,10 @@
         '#17a2b8': '#0e7490', // info cyan
         '#ef4444': '#dc2626'  // red-500
     };
-    function _adaptTitleColor(color, isDark) {
+    const _adaptTitleColor = (color, isDark) => {
         if (isDark || !color) return color;
         return _lightModeColorMap[color.toLowerCase()] || color;
-    }
+    };
 
     // Build the 16px icon used in toast titles. It takes the color of the
     // surrounding text. `variant` is kept as a class for callers that style it.
@@ -83,7 +83,7 @@
     // Append content to `parent`: strings become text nodes, DOM nodes are
     // appended as-is, arrays are appended entry by entry. Nothing is ever
     // parsed as HTML, so no caller has to escape anything.
-    function _appendContent(parent, value) {
+    const _appendContent = (parent, value) => {
         if (value === null || value === undefined) return;
         if (Array.isArray(value)) {
             value.forEach(entry => _appendContent(parent, entry));
@@ -99,11 +99,11 @@
         } else {
             parent.appendChild(document.createTextNode(String(value)));
         }
-    }
+    };
 
     // Bodies passed as an array render one line per entry; anything else goes
     // into the body as-is, which is how callers compose a single mixed line.
-    function _appendBody(bodyEl, body) {
+    const _appendBody = (bodyEl, body) => {
         if (!Array.isArray(body)) {
             _appendContent(bodyEl, body);
             return;
@@ -113,7 +113,7 @@
             _appendContent(line, entry);
             bodyEl.appendChild(line);
         });
-    }
+    };
 
     // Build and display a glass-card toast in the shared upper-right container
     //
@@ -125,10 +125,8 @@
     // rewrite its content in place, so progress replaces the card instead of
     // stacking a new one. Omitted arguments keep their current value; a
     // positive autoDismissMs (re)starts the dismiss timer, 0 cancels it.
-    window._buildLiveToast = function (title, body, titleColor, autoDismissMs, onClick) {
-        if (autoDismissMs === undefined) autoDismissMs = 6000;
+    window._buildLiveToast = function (title, body, titleColor, autoDismissMs = 6000, onClick = undefined) {
         const isDark      = document.body.classList.contains('dark-mode');
-        titleColor = _adaptTitleColor(titleColor, isDark);
         const toastBg     = isDark ? 'rgba(30, 30, 36, 0.92)'  : 'rgba(255, 255, 255, 0.95)';
         const toastColor  = isDark ? '#e8e8ec'                  : '#1a1a2e';
         const toastBorder = isDark ? 'rgba(255, 255, 255, 0.08)': 'rgba(0, 0, 0, 0.1)';
@@ -203,7 +201,7 @@
         // get one line per entry. Strings are always rendered as text, so
         // values read back out of the DOM or off the wire stay literal.
         const titleEl = document.createElement('div');
-        titleEl.style.cssText = `font-weight:600;font-size:14px;margin-bottom:5px;color:${titleColor};`;
+        titleEl.style.cssText = `font-weight:600;font-size:14px;margin-bottom:5px;color:${_adaptTitleColor(titleColor, isDark)};`;
         _appendContent(titleEl, title);
 
         const bodyEl = document.createElement('div');
@@ -310,9 +308,7 @@
         warning: { name: 'error', variant: 'accent' }
     };
 
-    window.showNotification = function (message, type, duration) {
-        if (!type) type = 'info';
-        if (!duration) duration = 5000;
+    window.showNotification = function (message, type = 'info', duration = 5000) {
         const t = window.translations || {};
         const color = _notifyColors[type] || _notifyColors.info;
         const titles = {
